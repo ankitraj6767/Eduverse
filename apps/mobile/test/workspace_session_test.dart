@@ -278,6 +278,79 @@ void main() {
     expect(second, 2);
   });
 
+  test('confirmed scope cleanup survives rotation and fires once synchronously', () async {
+    await session.restore();
+    await session.signIn();
+    final lease = await session.access();
+    var first = 0, second = 0, removed = 0, blocked = false;
+    var bearer = 0, notifications = 0;
+    session.addListener(() => notifications++);
+    session.registerAccessCleanup(lease, () => bearer++);
+    late void Function() removeSecond;
+    session.registerProtectedScopeCleanup(lease, () {
+      first++;
+      removeSecond();
+      try {
+        session.registerProtectedScopeCleanup(lease, () => removed++);
+      } on NoWorkspaceSession {
+        blocked = true;
+      }
+      throw StateError('synthetic cleanup failure');
+    });
+    removeSecond =
+        session.registerProtectedScopeCleanup(lease, () => second++);
+    final unregister = session.registerProtectedScopeCleanup(
+      lease, () => removed++,
+    );
+    unregister();
+    unregister();
+    final rotated = await session.access(rejected: lease);
+    expect(bearer, 1);
+    expect(first, 0);
+    expect(second, 0);
+    expect(notifications, 0);
+    expect(() => session.registerProtectedScopeCleanup(lease, () {}),
+        throwsA(isA<NoWorkspaceSession>()));
+    final epoch = session.suspendProtectedReads();
+    expect(first, 1);
+    expect(second, 1);
+    expect(removed, 0);
+    expect(blocked, isTrue);
+    expect(notifications, 0);
+    expect(() => session.registerProtectedScopeCleanup(rotated, () {}),
+        throwsA(isA<NoWorkspaceSession>()));
+    await session.resumeProtectedReads(epoch, revalidate: false);
+    final current = await session.access();
+    session.registerProtectedScopeCleanup(current, () => second++);
+    final logout = session.signOut();
+    expect(second, 2);
+    await logout;
+    session.dispose();
+    expect(first, 1);
+    expect(second, 2);
+  });
+
+  test('scope cleanup rejects foreign owners and expires on disposal', () async {
+    await session.restore();
+    await session.signIn();
+    final foreign = WorkspaceSession(FakeAuth(), MemoryVault(), now: () => now);
+    try {
+      await foreign.restore();
+      await foreign.signIn();
+      final lease = await session.access();
+      expect(() => foreign.registerProtectedScopeCleanup(lease, () {}),
+          throwsA(isA<NoWorkspaceSession>()));
+      var calls = 0;
+      foreign.registerProtectedScopeCleanup(await foreign.access(), () => calls++);
+      foreign.dispose();
+      expect(calls, 1);
+      foreign.dispose();
+      expect(calls, 1);
+    } finally {
+      foreign.dispose();
+    }
+  });
+
   test('foreign lease cannot own cleanup in another matching session', () async {
     await session.restore();
     await session.signIn();

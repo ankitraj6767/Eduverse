@@ -912,6 +912,114 @@ void main() {
     },
   );
 
+  for (final (rotateFirst, settleEarly) in [
+    (false, false),
+    (true, false),
+    (true, true),
+  ]) {
+    testWidgets(
+      'raw suspension after reviewed PUT detaches without usable receipt locator (rotate first: $rotateFirst, settle before tick: $settleEarly)',
+      (tester) async {
+        final wire = Completer<(int, Object?)>();
+        final adapter = DirectoryAdapter((r) {
+          if (r.path == _reviewed && r.method == 'PUT') return wire.future;
+          return _standard(r);
+        });
+        await openOfficial(tester, adapter);
+        await markReviewed(tester, confirm: false);
+        await tap(tester, find.text('Confirm and save 1 mark'), settle: false);
+        for (
+          var i = 0;
+          i < 25 && adapter.requests.last.path != _reviewed;
+          i++
+        ) {
+          await tester.pump(const Duration(milliseconds: 25));
+        }
+        final write = adapter.requests.last;
+        expect((write.method, write.path), ('PUT', _reviewed));
+        final before = adapter.requests.length;
+        if (rotateFirst) {
+          final generation = session.generation;
+          final old = await session.access();
+          await session.access(rejected: old);
+          expect(session.generation, generation);
+          expect(session.isCurrentBearer(old), isFalse);
+          await tester.pump();
+          expect(write.cancelToken?.isCancelled, isFalse);
+          expect(adapter.requests, hasLength(before));
+        }
+        final epoch = session.suspendProtectedReads();
+
+        void expectUnknown() {
+          expect(
+            find.text('Attendance save outcome unavailable'),
+            findsOneWidget,
+          );
+          expect(
+            find.textContaining('may have reached the school'),
+            findsOneWidget,
+          );
+          expect(
+            find.textContaining('Current marks do not prove'),
+            findsOneWidget,
+          );
+          expect(find.text('Synthetic student 001'), findsNothing);
+          expect(find.byType(ChoiceChip), findsNothing);
+          expect(find.text('Check whether saved'), findsNothing);
+          expect(find.textContaining('Receipt confirmed'), findsNothing);
+          expect(find.textContaining('Nothing was saved'), findsNothing);
+          expect(find.text('Discard unsent selections?'), findsNothing);
+        }
+
+        if (settleEarly) {
+          // No fake time advances after the raw epoch changes. The held PUT
+          // settles before the next periodic tick, after raw resume.
+          expect(write.cancelToken?.isCancelled, isFalse);
+          await session.resumeProtectedReads(epoch, revalidate: false);
+          wire.complete((503, null));
+          for (var i = 0; i < 5; i++) {
+            await tester.pump();
+          }
+          expectUnknown();
+          expect(adapter.requests, hasLength(before));
+        } else {
+          await tester.pump(const Duration(milliseconds: 150));
+          await tester.pumpAndSettle();
+          expectUnknown();
+          expect(write.cancelToken?.isCancelled, isFalse);
+          await tester.tap(find.byTooltip('Back'));
+          await tester.pumpAndSettle();
+          await tap(tester, find.text('Return to official attendance'));
+          expectUnknown();
+          expect(adapter.requests, hasLength(before));
+          expect(write.cancelToken?.isCancelled, isFalse);
+          // Even a late error cannot create a receipt locator for a changed
+          // protected epoch or make the former write eligible for a resend.
+          wire.complete((503, null));
+          await tester.pumpAndSettle();
+          expectUnknown();
+          expect(adapter.requests, hasLength(before));
+          await session.resumeProtectedReads(epoch, revalidate: false);
+          await tester.pumpAndSettle();
+          expectUnknown();
+          expect(adapter.requests, hasLength(before));
+        }
+        await tap(tester, find.text('Return to official attendance'));
+        expect(
+          adapter.requests.skip(before).map((r) => (r.method, r.path)),
+          [('GET', myClassesPath), ('GET', projection28)],
+        );
+        expect(find.text('Check whether saved'), findsNothing);
+        expect(find.textContaining('Receipt confirmed'), findsNothing);
+        expect(
+          adapter.requests.where((r) => r.method != 'GET').map((r) => r.path),
+          [_reviewed],
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
   testWidgets(
     'reviewed receipt survives both Back controls and an unconfirmed exit',
     (tester) async {

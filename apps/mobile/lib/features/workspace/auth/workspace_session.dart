@@ -64,6 +64,8 @@ class WorkspaceSession extends ChangeNotifier {
   bool _browserLogoutUnconfirmed = false;
   final _accessCleanups = <Object, VoidCallback>{};
   bool _invalidatingAccess = false;
+  final _protectedScopeCleanups = <Object, VoidCallback>{};
+  bool _invalidatingProtectedScope = false;
 
   SessionPhase get phase => _phase;
   int get generation => _generation;
@@ -167,6 +169,7 @@ class WorkspaceSession extends ChangeNotifier {
   int suspendProtectedReads() {
     _readsSuspended = true;
     ++_readEpoch;
+    _invalidateProtectedScopeCleanups();
     _invalidateAccessCleanups();
     return _readEpoch;
   }
@@ -219,6 +222,41 @@ class WorkspaceSession extends ChangeNotifier {
     final key = Object();
     _accessCleanups[key] = cleanup;
     return () { _accessCleanups.remove(key); };
+  }
+
+  /// Own presentation cleanup for a confirmed operation's generation and
+  /// protected-read epoch, rather than its rotating bearer. Registration
+  /// requires a current exact bearer. This is not an authorization lease.
+  VoidCallback registerProtectedScopeCleanup(
+    AccessLease lease,
+    VoidCallback cleanup,
+  ) {
+    if (_invalidatingProtectedScope ||
+        _invalidatingAccess ||
+        !isCurrentBearer(lease)) {
+      throw const NoWorkspaceSession();
+    }
+    final key = Object();
+    _protectedScopeCleanups[key] = cleanup;
+    return () { _protectedScopeCleanups.remove(key); };
+  }
+
+  void _invalidateProtectedScopeCleanups() {
+    if (_invalidatingProtectedScope || _protectedScopeCleanups.isEmpty) return;
+    _invalidatingProtectedScope = true;
+    final callbacks = _protectedScopeCleanups.values.toList(growable: false);
+    _protectedScopeCleanups.clear();
+    try {
+      for (final cleanup in callbacks) {
+        try {
+          cleanup();
+        } catch (_) {
+          // One owner cannot suppress another, and callback data is private.
+        }
+      }
+    } finally {
+      _invalidatingProtectedScope = false;
+    }
   }
 
   void _invalidateAccessCleanups() {
@@ -340,6 +378,7 @@ class WorkspaceSession extends ChangeNotifier {
     _accessToken = null;
     _expiresAt = null;
     _refreshToken = null;
+    _invalidateProtectedScopeCleanups();
     _invalidateAccessCleanups();
   }
 

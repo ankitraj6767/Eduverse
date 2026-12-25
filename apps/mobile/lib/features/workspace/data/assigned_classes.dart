@@ -170,6 +170,34 @@ extension AssignedClassDirectory on SchoolDirectory {
     return page;
   }
 
+  /// Explicit read-only return after a confirmed save lost its protected
+  /// scope. The old assignment is a locator, not current authority.
+  Future<({AssignedClass assignment,AttendancePage page})> recoverInterruptedAssignedAttendance(
+    SchoolMembership school,AssignedClass old,DateTime date,AccessLease lease,
+    {required CancelToken cancel}
+  )async{
+    void current(){
+      if(cancel.isCancelled||!_session.isCurrentBearer(lease)||
+          !identical(old._authority,_assignmentAuthority)||old._schoolId!=school.id||
+          old._sessionGeneration!=_session.generation||old._privacyEpoch==_session.protectedReadEpoch){
+        throw _forbidden;
+      }
+    }
+    current();
+    final day=DateTime.utc(date.year,date.month,date.day);
+    if(!old.attendanceAvailable||day.isBefore(old.startsOn)||day.isAfter(old.endsOn))throw _forbidden;
+    final rows=await _readAssignedClasses(school,cancel:cancel,requireCompleteResponse:true,retryUnauthorized:false);
+    current();
+    final fresh=rows.where((row)=>row.yearId==old.yearId&&row.classId==old.classId).singleOrNull;
+    if(fresh==null||!fresh.attendanceAvailable||fresh.startsOn!=old.startsOn||fresh.endsOn!=old.endsOn||
+        fresh.label!=old.label||fresh.section!=old.section||fresh.yearLabel!=old.yearLabel){
+      throw _forbidden;
+    }
+    final page=await assignedClassAttendance(school,fresh,day,cancel:cancel);
+    current();_assignedPath(school,fresh);
+    return (assignment:fresh,page:page);
+  }
+
   Future<AttendancePage> assignedClassAttendance(
     SchoolMembership school,
     AssignedClass assigned,

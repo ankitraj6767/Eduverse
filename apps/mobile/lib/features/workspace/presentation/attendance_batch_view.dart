@@ -11,6 +11,7 @@ typedef _BatchTools = ({
     AttendanceBatchSheet,
     Map<AttendanceBatchLearner, AttendanceStatus>,
     CancelToken,
+    VoidCallback,
   )
   save,
   Future<AttendancePage> Function(DateTime, OrdinaryAttendanceSave, CancelToken)
@@ -26,6 +27,7 @@ class _AttendanceBatchView extends StatefulWidget {
     required this.date,
     required this.onSaved,
     required this.exitAndRefresh,
+    required this.exitAfterInterrupted,
     this.reviewed,
     this.onReviewedSaved,
     super.key,
@@ -39,7 +41,7 @@ class _AttendanceBatchView extends StatefulWidget {
   final String section;
   final DateTime date;
   final ValueChanged<OrdinaryAttendanceSave> onSaved;
-  final VoidCallback exitAndRefresh;
+  final VoidCallback exitAndRefresh,exitAfterInterrupted;
 
   @override
   State<_AttendanceBatchView> createState() => _AttendanceBatchViewState();
@@ -66,6 +68,10 @@ class _AttendanceBatchViewState extends State<_AttendanceBatchView> {
   VoidCallback? _draftCleanup;
   Map<AttendanceBatchLearner, AttendanceStatus>? _retainingRefreshDraft;
   bool _draftAccessChanged = false;
+  bool _confirmationInterrupted = false;
+  VoidCallback? _confirmationScopeCleanup;
+  CancelToken? _confirmationScopeOwner;
+  bool _confirmationDispatched = false;
 
   @override
   void initState() {
@@ -94,10 +100,64 @@ class _AttendanceBatchViewState extends State<_AttendanceBatchView> {
     _draftLease = null;
   }
 
+  bool get _openingScopeCurrent =>
+      widget.session.phase == SessionPhase.signedIn &&
+      widget.session.generation == _openingAccount &&
+      widget.session.protectedReadEpoch == _openingEpoch &&
+      !widget.session.protectedReadsSuspended;
+
+  void _stopConfirmationScopeWatch([CancelToken? owner]) {
+    if (owner != null && !identical(owner, _confirmationScopeOwner)) return;
+    _confirmationScopeCleanup?.call();
+    _confirmationScopeCleanup = null;
+    _confirmationScopeOwner = null;
+    _confirmationDispatched = false;
+  }
+
+  void _markConfirmationDispatched(CancelToken request) {
+    if (identical(_confirmationScopeOwner, request) &&
+        identical(_request, request)) {
+      _confirmationDispatched = true;
+    }
+  }
+
+  // A confirmed operation outlives same-epoch bearer rotation, but not
+  // a raw protected-scope loss. Own a synchronous generation/epoch cleanup
+  // before preflight begins, independent of the exact-bearer draft hook.
+  void _watchConfirmationScope(CancelToken request, AccessLease lease) {
+    _stopConfirmationScopeWatch();
+    _confirmationScopeOwner = request;
+    _confirmationScopeCleanup =
+        widget.session.registerProtectedScopeCleanup(lease, () {
+          if (mounted &&
+              identical(_request, request) &&
+              _saving &&
+              _pendingProof == null) {
+            setState(() => _clearDraftAccess(scopeInvalidated: true));
+          }
+        });
+  }
+
   // Scrub owned draft data synchronously even if the parent receives no
-  // session notification. An already confirmed save/receipt keeps its
-  // existing result or uncertainty path; never reinterpret it as unsent.
-  void _clearDraftAccess() {
+  // session notification. Same-epoch bearer rotation keeps a confirmed
+  // save's existing result or uncertainty path. Lost protected scope cannot
+  // expose its result or reopen its original reviewed plan.
+  void _clearDraftAccess({bool scopeInvalidated = false}) {
+    if (_saving &&
+        _pendingProof == null &&
+        _request != null &&
+        (scopeInvalidated || !_openingScopeCurrent)) {
+      // Before the exact data-layer HTTP boundary, preserve the existing
+      // preflight cancellation. Once that boundary was entered, the result
+      // is uncertain and presentation must not cancel the transport.
+      if (!_confirmationDispatched) _request?.cancel();
+      // Late callbacks cannot match the detached request.
+      _stopConfirmationScopeWatch(_request);
+      _confirmationInterrupted = true;
+      _saving = false;
+      _request = null;
+      _saveError = null;
+    }
     _releaseDraftLease();
     _retainingRefreshDraft?.clear();
     _retainingRefreshDraft = null;
@@ -108,14 +168,20 @@ class _AttendanceBatchViewState extends State<_AttendanceBatchView> {
     _reviewing = false;
     _discardPrompt = false;
     _draftAccessChanged = true;
-    if (!_saving && _pendingProof == null) {
+    if (!_saving && _pendingProof == null && !_confirmationInterrupted) {
       _request?.cancel();
       _request = null;
     }
   }
 
   void _forget() {
-    _request?.cancel();
+    final lostDispatchedConfirmation =
+        _saving &&
+        _pendingProof == null &&
+        _confirmationDispatched &&
+        !_openingScopeCurrent;
+    _stopConfirmationScopeWatch();
+    if (!lostDispatchedConfirmation) _request?.cancel();
     _releaseDraftLease();
     _retainingRefreshDraft?.clear();
     _retainingRefreshDraft = null;
@@ -164,6 +230,7 @@ class _AttendanceBatchViewState extends State<_AttendanceBatchView> {
       'Online only. Unsaved selections are lost when this screen closes.';
 
   bool _handleBack() {
+    if (_confirmationInterrupted) return true;
     // Keep the exact reviewed operation in this session until it resolves or
     // the staff member explicitly chooses to return without checking it.
     if (widget.reviewed != null && (_saving || _pendingProof != null)) {
@@ -312,9 +379,15 @@ class _AttendanceBatchViewState extends State<_AttendanceBatchView> {
       _saving = true;
     });
     try {
+      _watchConfirmationScope(request, _draftLease!);
       final reviewed = widget.reviewed;
       if (reviewed == null) {
-        final saved = await widget.tools.save(sheet, choices, request);
+        final saved = await widget.tools.save(
+          sheet,
+          choices,
+          request,
+          () => _markConfirmationDispatched(request),
+        );
         if (!_current(request, account, epoch)) return;
         _request = null;
         _releaseDraftLease();
@@ -322,7 +395,12 @@ class _AttendanceBatchViewState extends State<_AttendanceBatchView> {
         _draft = {};
         widget.onSaved(saved);
       } else {
-        final receipt = await reviewed.save(sheet, choices, request);
+        final receipt = await reviewed.save(
+          sheet,
+          choices,
+          request,
+          () => _markConfirmationDispatched(request),
+        );
         if (!_current(request, account, epoch)) return;
         _request = null;
         _releaseDraftLease();
@@ -349,6 +427,17 @@ class _AttendanceBatchViewState extends State<_AttendanceBatchView> {
     } catch (_) {
       if (!_current(request, account, epoch)) return;
       _failed(AttendanceBatchIssue.unconfirmed);
+    } finally {
+      // Finalize lost scope before releasing this request's cleanup, even
+      // if the operation settled during a transition. Never attach a late result.
+      if (mounted &&
+          identical(_request, request) &&
+          _saving &&
+          _pendingProof == null &&
+          !_openingScopeCurrent) {
+        setState(_clearDraftAccess);
+      }
+      _stopConfirmationScopeWatch(request);
     }
   }
 
@@ -490,6 +579,7 @@ class _AttendanceBatchViewState extends State<_AttendanceBatchView> {
     // Expiry has no notification of its own. A rebuild must not reveal a
     // stale draft or prompt even before another access call refreshes it.
     if (_draftLease != null && !_draftLeaseCurrent) _clearDraftAccess();
+    if (_confirmationInterrupted) return _interruptedConfirmationNotice();
     if (_saving) return const _Busy();
     if (_receiptRequiresSignIn) {
       return Semantics(
@@ -656,6 +746,33 @@ class _AttendanceBatchViewState extends State<_AttendanceBatchView> {
       },
     );
   }
+
+  void _returnAfterInterruptedConfirmation() {
+    // A raw resume does not notify this widget. The explicit action checks
+    // the current account and unlock state again, and the official roster
+    // performs its normal fresh online authorization/read.
+    if (!_confirmationInterrupted ||
+        widget.session.generation != _openingAccount ||
+        widget.session.phase != SessionPhase.signedIn ||
+        widget.session.protectedReadsSuspended) {
+      return;
+    }
+    widget.exitAfterInterrupted();
+  }
+
+  Widget _interruptedConfirmationNotice() => Semantics(
+    liveRegion: true,
+    child: _Notice(
+      'Attendance save outcome unavailable',
+      'The request may have reached the school. Its result is no longer '
+          'available here. After current access returns, check official '
+          'attendance before making another change. Current marks do not '
+          'prove what happened to this save.',
+      actions: [
+        ('Return to official attendance', _returnAfterInterruptedConfirmation),
+      ],
+    ),
+  );
 
   Widget _discardNotice() {
     final count = _draft.length;

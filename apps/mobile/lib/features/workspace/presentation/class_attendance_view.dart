@@ -251,6 +251,7 @@ class _ClassAttendanceView extends StatefulWidget {
     required this.endsOn,
     required this.session,
     required this.load,
+    this.recoverInterrupted,
     this.corrections,
     this.batch,
     this.reviewedAttendance,
@@ -263,6 +264,7 @@ class _ClassAttendanceView extends StatefulWidget {
   final DateTime endsOn;
   final WorkspaceSession session;
   final Future<AttendancePage> Function(DateTime, String?, CancelToken) load;
+  final Future<AttendancePage> Function(DateTime,AccessLease,CancelToken)? recoverInterrupted;
   final _AssignedCorrectionTools? corrections;
   final _BatchTools? batch;
   final _ReviewedAttendanceTools? reviewedAttendance;
@@ -285,6 +287,7 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
   AccessLease? _rosterLease;
   VoidCallback? _rosterCleanup;
   bool _rosterAccessChanged = false;
+  bool _recoverInterrupted = false;
   int? _historicalConfirmationGeneration;
   AttendanceCorrectionDay? _correctionDay;
   AttendanceEntry? _chosenCorrection;
@@ -318,6 +321,12 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
       _reviewedMode = null;
     });
     _refreshOfficialMarks(saved: saved, receipt: receipt);
+  }
+
+  void _leaveInterruptedBatch(){
+    if(widget.recoverInterrupted==null)return;
+    _recoverInterrupted=true;
+    _leaveBatch();
   }
 
   void _enterBatch({ReviewedAttendanceAccess? reviewed}) {
@@ -604,7 +613,10 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
       });
       final receipt = _reloadReviewedPage ? _reviewedReceipt : null;
       final saved = _reloadOrdinaryPage ? _ordinarySave : null;
-      final page = switch ((receipt, saved)) {
+      final recovering=_recoverInterrupted;
+      final page = recovering
+        ? await widget.recoverInterrupted!(date,lease,request)
+        : switch ((receipt, saved)) {
         (final receipt?, _) => await widget.reviewedAttendance!.official(
           date,
           receipt,
@@ -626,6 +638,7 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
         throw const DirectoryFailure(DirectoryFailureKind.invalidResponse);
       }
       setState(() {
+        _recoverInterrupted=false;
         _reloadReviewedPage = false;
         _reloadOrdinaryPage = false;
         _entries.addAll(page.entries);
@@ -683,6 +696,7 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
         onReviewedSaved: (receipt) => _leaveBatch(receipt: receipt),
         onSaved: (count) => _leaveBatch(saved: count),
         exitAndRefresh: _leaveBatch,
+        exitAfterInterrupted: _leaveInterruptedBatch,
       );
     }
     final tools = widget.corrections;

@@ -22,6 +22,7 @@ typedef _ReviewedBatchActions = ({
     AttendanceBatchSheet,
     Map<AttendanceBatchLearner, AttendanceStatus>,
     CancelToken,
+    VoidCallback,
   )
   save,
   Future<ReviewedAttendanceReceipt?> Function(

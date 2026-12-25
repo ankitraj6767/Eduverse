@@ -193,6 +193,7 @@ extension AssignedAttendanceBatchDirectory on SchoolDirectory {
     AttendanceBatchSheet reviewed,
     Map<AttendanceBatchLearner, AttendanceStatus> choices, {
     required CancelToken cancel,
+    void Function()? onDispatch,
   }) async {
     final date = reviewed._scope.$7;
     final scope = _batchScope(school, assigned, date);
@@ -262,6 +263,7 @@ extension AssignedAttendanceBatchDirectory on SchoolDirectory {
     };
     final root = _assignedPath(school, assigned);
     try {
+      onDispatch?.call();
       final response = await _dio.put<Object?>(
         '$root/attendance/${_schoolDatePath(date)}/batch',
         data: {

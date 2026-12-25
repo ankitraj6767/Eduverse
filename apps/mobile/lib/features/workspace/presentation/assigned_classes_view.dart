@@ -125,13 +125,14 @@ extension _AssignedClassesRoutes on _SchoolPickerState {
                       after: after,
                       cancel: cancel,
                     ),
-                save: (sheet, draft, cancel) =>
+                save: (sheet, draft, cancel, onDispatch) =>
                     runtime.directory.saveAssignedAttendanceBatch(
                       school,
                       assigned,
                       sheet,
                       draft,
                       cancel: cancel,
+                      onDispatch: onDispatch,
                     ),
                 official: (date, saved, cancel) =>
                     runtime.directory.currentRosterAfterOrdinaryAttendance(
@@ -162,7 +163,7 @@ extension _AssignedClassesRoutes on _SchoolPickerState {
                         after: after,
                         cancel: cancel,
                       ),
-                  save: (sheet, draft, cancel) {
+                  save: (sheet, draft, cancel, onDispatch) {
                     final plan = runtime.directory.sealReviewedAttendance(
                       school,
                       assigned,
@@ -180,6 +181,7 @@ extension _AssignedClassesRoutes on _SchoolPickerState {
                       assigned,
                       plan,
                       cancel: cancel,
+                      onDispatch: onDispatch,
                     );
                   },
                   verify: (pending, cancel) =>
@@ -222,6 +224,17 @@ extension _AssignedClassesRoutes on _SchoolPickerState {
                     ),
               )
             : null,
+        recoverInterrupted: (date,lease,cancel) async {
+          final recovered=await runtime.directory.recoverInterruptedAssignedAttendance(
+            school,assigned,date,lease,cancel:cancel);
+          if(!mounted||cancel.isCancelled||!runtime.session.isCurrentBearer(lease)||
+              !identical(widget.runtime,runtime)||!identical(_school,school)||
+              !identical(_assigned,assigned)||_classTool!=_ClassTool.attendance){
+            throw const DirectoryFailure(DirectoryFailureKind.forbidden);
+          }
+          _selectAssigned(recovered.assignment);
+          return recovered.page;
+        },
         load: (date, after, cancel) =>
             runtime.directory.currentAssignedClassAttendance(
               school,

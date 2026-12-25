@@ -349,6 +349,23 @@ void main() {
     },
   );
 
+  test('interrupted recovery treats prior assignment only as locator and rejects lost current assignment', () async {
+    var revoked=false;
+    final adapter=DirectoryAdapter((r){
+      if(r.path==myClassesPath&&revoked)return (200,[]);
+      return setupResponse(r);
+    });
+    final (assigned,_)=await initial(adapter);
+    final epoch=session.suspendProtectedReads();
+    await session.resumeProtectedReads(epoch,revalidate:false);
+    final lease=await session.access(),before=adapter.requests.length;
+    revoked=true;
+    await expectLater(directory.recoverInterruptedAssignedAttendance(school,assigned,date,lease,cancel:CancelToken()),
+      failure(DirectoryFailureKind.forbidden));
+    expect(adapter.requests.skip(before).map((r)=>(r.method,r.path)),[('GET',myClassesPath)]);
+    expect(adapter.requests.where((r)=>r.method=='PUT'),isEmpty);
+  });
+
   testWidgets(
     'each mark requires selection and review, Back from preview makes no write',
     (tester) async {
@@ -957,6 +974,118 @@ void main() {
       expect(adapter.requests.where((r) => r.method != 'GET'), isEmpty);
     },
   );
+
+  for (final (rotateFirst, settleEarly) in [
+    (false, false),
+    (true, false),
+    (true, true),
+  ]) {
+    testWidgets(
+      'raw suspension after ordinary PUT detaches the unknown outcome without resend (rotate first: $rotateFirst, settle before tick: $settleEarly)',
+      (tester) async {
+        final wire = Completer<(int, Object?)>();
+        var committed = false;
+        final adapter = DirectoryAdapter((r) {
+          if (r.path == _batch && r.method == 'PUT') return wire.future;
+          if (r.path == projection28 && committed) {
+            return (200, [entry(1, status: 'PRESENT', revision: 1)]);
+          }
+          return setupResponse(r);
+        });
+        await mount(tester, adapter);
+        await tapFinder(
+          tester,
+          find.widgetWithText(ChoiceChip, 'Present').first,
+        );
+        await tapFinder(tester, find.text('Review selected marks'), step: -110);
+        await tap(tester, 'Confirm and save 1 mark', settle: false);
+        for (var i = 0; i < 25 && adapter.requests.last.path != _batch; i++) {
+          await tester.pump(const Duration(milliseconds: 25));
+        }
+        final write = adapter.requests.last;
+        expect((write.method, write.path), ('PUT', _batch));
+        final before = adapter.requests.length;
+        if (rotateFirst) {
+          final generation = session.generation;
+          final old = await session.access();
+          await session.access(rejected: old);
+          expect(session.generation, generation);
+          expect(session.isCurrentBearer(old), isFalse);
+          await tester.pump();
+          expect(write.cancelToken?.isCancelled, isFalse);
+          expect(adapter.requests, hasLength(before));
+        }
+        final epoch = session.suspendProtectedReads();
+
+        void expectUnknown() {
+          expect(
+            find.text('Attendance save outcome unavailable'),
+            findsOneWidget,
+          );
+          expect(
+            find.textContaining('may have reached the school'),
+            findsOneWidget,
+          );
+          expect(
+            find.textContaining('Current marks do not prove'),
+            findsOneWidget,
+          );
+          expect(find.text('Synthetic student 001'), findsNothing);
+          expect(find.byType(ChoiceChip), findsNothing);
+          expect(find.textContaining('Saved 1 attendance'), findsNothing);
+          expect(find.textContaining('Nothing was saved'), findsNothing);
+          expect(find.text('Check whether saved'), findsNothing);
+          expect(find.text('Confirm and save 1 mark'), findsNothing);
+        }
+
+        if (settleEarly) {
+          // No fake time advances after the raw epoch changes. The held PUT
+          // settles before the next periodic tick, after raw resume.
+          expect(write.cancelToken?.isCancelled, isFalse);
+          await session.resumeProtectedReads(epoch, revalidate: false);
+          committed = true;
+          wire.complete(setupResponse(write));
+          for (var i = 0; i < 5; i++) {
+            await tester.pump();
+          }
+          expectUnknown();
+          expect(adapter.requests, hasLength(before));
+        } else {
+          await tester.pump(const Duration(milliseconds: 150));
+          await tester.pumpAndSettle();
+          expectUnknown();
+          expect(write.cancelToken?.isCancelled, isFalse);
+          await tester.binding.handlePopRoute();
+          await tester.pumpAndSettle();
+          await tap(tester, 'Return to official attendance');
+          expectUnknown();
+          expect(adapter.requests, hasLength(before));
+          expect(write.cancelToken?.isCancelled, isFalse);
+
+          // Late successful server acknowledgement cannot reattach to a lost
+          // presentation epoch or prove the original outcome to this screen.
+          committed = true;
+          wire.complete(setupResponse(write));
+          await tester.pumpAndSettle();
+          expectUnknown();
+          expect(adapter.requests, hasLength(before));
+          await session.resumeProtectedReads(epoch, revalidate: false);
+          await tester.pumpAndSettle();
+          expectUnknown();
+          expect(adapter.requests, hasLength(before));
+        }
+        await tap(tester, 'Return to official attendance');
+        expect(
+          adapter.requests.skip(before).map((r) => (r.method, r.path)),
+          [('GET', myClassesPath), ('GET', projection28)],
+        );
+        expect(find.text('Attendance: Present'), findsOneWidget);
+        expect(find.textContaining('Saved 1 attendance'), findsNothing);
+        expect(adapter.requests.where((r) => r.method != 'GET'), hasLength(1));
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
 
   testWidgets(
     'app background during confirmation preflight cancels and makes no write',

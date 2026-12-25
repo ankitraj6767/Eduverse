@@ -247,6 +247,7 @@ extension ReviewedAttendanceDirectory on SchoolDirectory {
     AssignedClass assigned,
     ReviewedAttendancePlan plan, {
     required CancelToken cancel,
+    void Function()? onDispatch,
   }) async {
     final scope = plan._access._scope;
     if (plan._claimed || scope != _batchScope(school, assigned, scope.$7)) {
@@ -316,6 +317,7 @@ extension ReviewedAttendanceDirectory on SchoolDirectory {
         current: current,
         stale: _signedOut,
         expected: (code) => code == 200 || code == 201,
+        onDispatch: onDispatch,
       );
       if (!current()) throw _signedOut;
       return _matchingReviewedReceipt(
@@ -462,6 +464,7 @@ extension ReviewedAttendanceDirectory on SchoolDirectory {
     required bool Function() current,
     required DirectoryFailure stale,
     required ValidateStatus expected,
+    void Function()? onDispatch,
   }) async {
     if (!current()) throw stale;
     final transport = CancelToken();
@@ -478,6 +481,7 @@ extension ReviewedAttendanceDirectory on SchoolDirectory {
     }
 
     Future<String> read() async {
+      onDispatch?.call();
       final response = await _dio.request<ResponseBody>(
         path,
         data: plan._body(),
