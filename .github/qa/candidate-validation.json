@@ -1,18 +1,15 @@
 {
   "version": 1,
   "lane": "flutter",
-  "base": "2d1db11d0a29b069d5f434227453de135272b03e",
-  "candidate": "2586122f5cd74467b72f286017a7e8468f91e410",
-  "tree": "57f36ee0a10c124242a0d07eb17ee2349e66b3d4",
+  "base": "de2ab064284746243d3196f6fc4d5fdd30b8473c",
+  "candidate": "082a75049a176e48e657240be8560652d8a5559a",
+  "tree": "4c311a1ffdde52756370bf1c1280aa0800659029",
   "paths": [
-    "apps/mobile/lib/features/workspace/data/assigned_classes.dart",
-    "apps/mobile/lib/features/workspace/data/attendance_batch.dart",
-    "apps/mobile/lib/features/workspace/data/reviewed_attendance.dart",
-    "apps/mobile/lib/features/workspace/presentation/assigned_classes_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/attendance_batch_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/class_attendance_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/reviewed_attendance_entry.dart",
-    "apps/mobile/test/attendance_batch_test.dart",
-    "apps/mobile/test/reviewed_attendance_test.dart"
+    "apps/mobile/lib/features/workspace/data/school_directory.dart",
+    "apps/mobile/lib/features/workspace/data/school_setup_review.dart",
+    "apps/mobile/lib/features/workspace/presentation/academic_browse.dart",
+    "apps/mobile/lib/features/workspace/presentation/school_setup_review_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
+    "apps/mobile/test/school_setup_review_test.dart"
   ]
 }
