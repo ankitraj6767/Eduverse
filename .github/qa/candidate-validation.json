@@ -1,18 +1,12 @@
 {
   "version": 1,
   "lane": "flutter",
-  "base": "ab6f5ebf8bbbf6642d1ebf1abe7888874b7c5f52",
-  "candidate": "dc60d013313a85c0ddd1d01e704baa67fd41a2df",
-  "tree": "060c9a249736e68e1f7fe7db8568b5d7fdf7e9a1",
+  "base": "69a655f4144a5b4688ac829c0776dcbba3cd3ddf",
+  "candidate": "27b0fab3bfc90d7ab78abc16a4f36222968ecb22",
+  "tree": "43c87e86bce5ec911426c33e8e5f07ec29f35ea9",
   "paths": [
-    "apps/mobile/lib/features/workspace/data/reviewed_library_copy_creation.dart",
-    "apps/mobile/lib/features/workspace/data/reviewed_library_title_withdrawal.dart",
-    "apps/mobile/lib/features/workspace/data/reviewed_operational_template_configuration.dart",
-    "apps/mobile/lib/features/workspace/data/reviewed_staff_survey_creation.dart",
-    "apps/mobile/lib/features/workspace/data/school_directory.dart",
-    "apps/mobile/test/reviewed_library_copy_creation_test.dart",
-    "apps/mobile/test/reviewed_library_title_withdrawal_test.dart",
-    "apps/mobile/test/reviewed_operational_template_configuration_test.dart",
-    "apps/mobile/test/reviewed_staff_survey_creation_test.dart"
+    "apps/mobile/lib/features/workspace/presentation/attendance_batch_view.dart",
+    "apps/mobile/test/attendance_batch_test.dart",
+    "apps/mobile/test/reviewed_attendance_test.dart"
   ]
 }
