@@ -1,7 +1,7 @@
 part of 'workspace_screen.dart';
 
-// A deliberate, read-only author surface. No paper or answer-key request is
-// made by opening the selected course or listing its quiz records.
+// Author inspection is separate from deliberate blank DRAFT creation. No paper
+// or answer-key request is made by opening the selected course or listing its quizzes.
 class _AssignedQuizAuthorView extends StatefulWidget {
   const _AssignedQuizAuthorView({
     super.key,
@@ -35,6 +35,10 @@ class _AssignedQuizAuthorViewState extends State<_AssignedQuizAuthorView> {
   bool _closed = false;
   bool _failed = false;
   bool _point = false;
+  bool _creation = false, _confirmed = false, _attempted = false, _invalidTitle = false;
+  final _newTitle = TextEditingController();
+  ReviewedAssignedQuizCreation? _creationReview;
+  StaffQuizCreationOutcome? _creationOutcome;
 
   bool get _current => mounted && !_closed &&
       identical(widget.school, _school) &&
@@ -77,6 +81,9 @@ class _AssignedQuizAuthorViewState extends State<_AssignedQuizAuthorView> {
     _page?.dispose();
     _page = null;
     _point = false;
+    _creation = false; _confirmed = false; _attempted = false; _invalidTitle = false;
+    _creationReview?.forget(); _creationReview = null; _creationOutcome = null;
+    _newTitle.clear();
   }
 
   void _invalidate() {
@@ -96,6 +103,7 @@ class _AssignedQuizAuthorViewState extends State<_AssignedQuizAuthorView> {
     _expiryCheck?.cancel();
     _unregister?.call();
     _dropOwned();
+    _newTitle.dispose();
     super.dispose();
   }
 
@@ -103,7 +111,7 @@ class _AssignedQuizAuthorViewState extends State<_AssignedQuizAuthorView> {
       identical(_pending, request) && !request.isCancelled;
 
   Future<void> _list({bool next = false}) async {
-    if (!_current || _pending != null) return;
+    if (!_current || _creation || _pending != null) return;
     final previous = _page;
     if (next && !(previous?.hasNext ?? false)) return;
     final request = CancelToken();
@@ -138,7 +146,7 @@ class _AssignedQuizAuthorViewState extends State<_AssignedQuizAuthorView> {
   }
 
   Future<void> _open(StaffQuizAuthorSelection selection) async {
-    if (!_current || _pending != null ||
+    if (!_current || _creation || _pending != null ||
         !(_page?.isCurrent ?? false) || !selection.canOpenPaper) {
       return;
     }
@@ -187,6 +195,92 @@ class _AssignedQuizAuthorViewState extends State<_AssignedQuizAuthorView> {
     widget.onBack();
   }
 
+
+  void _enterCreation() {
+    if (!_current || _pending != null || _point || _creation ||
+        !_runtime.directory.canReviewAssignedQuizCreation(_school, _course)) {
+      return;
+    }
+    setState(() { _dropOwned(); _creation = true; _failed = false; });
+  }
+
+  Future<void> _prepareCreation() async {
+    if (!_current || !_creation || _pending != null || _creationReview != null || _attempted) return;
+    final raw = _newTitle.text;
+    if (reviewAssignedQuizTitle(raw) == null) {
+      setState(() => _invalidTitle = true); return;
+    }
+    FocusScope.of(context).unfocus();
+    final request = CancelToken();
+    setState(() { _pending = request; _newTitle.clear(); _invalidTitle = false; });
+    ReviewedAssignedQuizCreation? review;
+    try {
+      review = await _runtime.directory.reviewAssignedQuizCreation(_school, _course,
+        _lease, raw, cancel: request);
+    } catch (_) { /* No private proposal on failed proof. */ }
+    if (!_accept(request) || !_creation) { review?.forget(); return; }
+    setState(() { _pending = null; _creationReview = review; _failed = review == null; });
+  }
+
+  Future<void> _finishCreation({required bool check}) async {
+    final review = _creationReview;
+    if (!_current || !_creation || _pending != null || review == null ||
+        (check ? (_creationOutcome != StaffQuizCreationOutcome.uncertain || !review.mayCheck) :
+          (_attempted || !_confirmed || !_runtime.directory.canConfirmAssignedQuizCreation(_school, review)))) {
+      return;
+    }
+    final request = CancelToken();
+    setState(() { _pending = request; _attempted = true; _confirmed = false; _newTitle.clear(); });
+    final outcome = check
+      ? await _runtime.directory.checkAssignedQuizCreation(_school, review, cancel: request)
+      : await _runtime.directory.confirmAssignedQuizCreation(_school, review, confirmed: true, cancel: request);
+    if (!_accept(request) || !_creation || !identical(_creationReview, review)) return;
+    setState(() {
+      _pending = null; _creationOutcome = outcome;
+      if (outcome != StaffQuizCreationOutcome.uncertain || !review.mayCheck) {
+        review.forget(); _creationReview = null;
+      }
+    });
+  }
+
+  Widget _creationView() {
+    final review = _creationReview, outcome = _creationOutcome;
+    return ListView(padding: const EdgeInsets.all(16), children: [
+      OutlinedButton(onPressed: _backToList, child: const Text('Return to private quiz review')),
+      _Heading('Create one private quiz draft', _course.title),
+      const Text('Blank draft only. No questions, answer keys, publication, grading or learner access are changed.'),
+      if (_pending != null) const LinearProgressIndicator(semanticsLabel: 'Checking exact quiz draft creation'),
+      if (_failed) const Text('The exact current creation review could not be verified.'),
+      if (_pending == null && review == null && outcome == null && !_attempted) ...[
+        TextField(controller: _newTitle, maxLength: 140, autocorrect: false, enableSuggestions: false,
+          decoration: const InputDecoration(labelText: 'New quiz title'),
+          onChanged: (_) { if (!_current) _invalidate(); }),
+        if (_invalidTitle) const Text('Enter a valid plain title within the displayed limit.'),
+        FilledButton(onPressed: _prepareCreation, child: const Text('Review exact new quiz')),
+      ],
+      if (_pending == null && review != null && outcome == null && !_attempted) ...[
+        const Text('Exact reviewed private DRAFT0'),
+        Text(review.title ?? ''),
+        CheckboxListTile(value: _confirmed, onChanged: (value) {
+          if (_current && _creation) setState(() => _confirmed = value == true);
+        }, title: const Text('I confirm creating this exact blank quiz draft once.')),
+        FilledButton(onPressed: _confirmed && _runtime.directory.canConfirmAssignedQuizCreation(_school, review)
+          ? () => _finishCreation(check: false) : null, child: const Text('Create reviewed private quiz')),
+      ],
+      if (_pending == null && outcome != null) ...[
+        Semantics(liveRegion: true, child: Text(switch (outcome) {
+          StaffQuizCreationOutcome.recorded => 'Exact blank private quiz draft confirmed by receipt and read-back.',
+          StaffQuizCreationOutcome.observed => 'Matching blank draft observed by its exact known reference. This does not prove which request created it.',
+          StaffQuizCreationOutcome.notSent => 'No creation request was sent from this confirmation. Return for fresh review.',
+          StaffQuizCreationOutcome.uncertain => 'Quiz creation could not be verified. Do not resend or search by title.',
+        })),
+        if (outcome == StaffQuizCreationOutcome.uncertain && review?.mayCheck == true)
+          OutlinedButton(onPressed: () => _finishCreation(check: true),
+            child: const Text('Check exact known quiz draft only')),
+      ],
+    ]);
+  }
+
   static String _stateName(StaffQuizAuthorState? state) => switch (state) {
     StaffQuizAuthorState.draft => 'Draft',
     StaffQuizAuthorState.published => 'Published',
@@ -202,6 +296,7 @@ class _AssignedQuizAuthorViewState extends State<_AssignedQuizAuthorView> {
         TextButton(onPressed: _leave, child: const Text('Return to class courses')),
       ]);
     }
+    if (_creation) return _creationView();
     final page = _page;
     final paper = _paper;
     final children = <Widget>[
@@ -252,6 +347,8 @@ class _AssignedQuizAuthorViewState extends State<_AssignedQuizAuthorView> {
             TextButton(onPressed: () => _list(next: true),
               child: const Text('Next private author page')),
         ],
+        if (_runtime.directory.canReviewAssignedQuizCreation(_school, _course))
+          OutlinedButton(onPressed: _enterCreation, child: const Text('Review new blank quiz draft')),
       ],
       TextButton(onPressed: _leave, child: const Text('Return to class courses')),
     ];

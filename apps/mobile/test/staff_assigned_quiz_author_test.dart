@@ -9,7 +9,7 @@ import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
 import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart' show AppLifecycleState, Offset, Scrollable, SizedBox;
+import 'package:material_ui/material_ui.dart' show AppLifecycleState, FilledButton, Offset, Scrollable, SizedBox, TextField;
 
 import 'academic_browse_test.dart' show firstId;
 import 'assigned_classes_test.dart' show firstAssignment, membershipPath, myClassesPath;
@@ -25,6 +25,7 @@ String _id(int n) => '887d917d-3da8-42dd-879c-${n.toString().padLeft(12, '0')}';
 String get _quizzes => '$_courses/${_id(1)}/quizzes';
 String get _capability => '$_quizzes/capabilities';
 String get _paper => '$_quizzes/${_id(3)}';
+String get _created => '$_quizzes/${_id(5)}';
 final _course = {
   'id': _id(1), 'subjectId': _id(2), 'subjectLabel': 'Science',
   'title': 'Synthetic course', 'summary': 'Synthetic description',
@@ -45,6 +46,16 @@ class _Fixture implements HttpClientAdapter {
   String mode = 'good';
   bool revoked = false;
   bool paged = false;
+  bool allowCreation = false;
+  int writes = 0, knownReads = 0, createStatus = 201, knownStatus = 200;
+  String createdTitle = '';
+  Completer<void>? heldCreation;
+  RequestOptions? pendingCreation;
+  String? silentPath;
+  bool rejectedSilentEnvelope = false;
+  RequestOptions? pendingSilent;
+  StreamController<Uint8List>? silentBody;
+  Completer<void>? silentDetached;
   String quizState = 'PUBLISHED';
   int quizRevision = 2;
   int questionCount = 1;
@@ -65,10 +76,35 @@ class _Fixture implements HttpClientAdapter {
   @override
   Future<ResponseBody> fetch(RequestOptions request, Stream<Uint8List>? data,
       Future<void>? cancelFuture) async {
+    if (allowCreation && request.path == _quizzes && request.method == 'POST') {
+      expect(request.queryParameters,isEmpty);
+      expect(request.headers['Cache-Control'],'no-store');
+      expect(request.followRedirects,isFalse);
+      final body=request.data as Map<String,Object?>;
+      expect(body.keys,['title']);
+      createdTitle=body['title'] as String;
+      writes++; pendingCreation=request; paths.add(request.path);
+      await heldCreation?.future;
+      return reply({'id': _id(5), 'title': createdTitle, 'state':'DRAFT', 'revision':0},
+        status:createStatus,private:mode!='public creation');
+    }
     expect(request.method, 'GET');
     expect(request.data, isNull);
     expect(request.headers['Cache-Control'], 'no-store');
     paths.add(request.path);
+    if (allowCreation && request.path == silentPath) {
+      pendingSilent = request;
+      final detached = silentDetached = Completer<void>();
+      final body = silentBody = StreamController<Uint8List>(onCancel: () {
+        if (!detached.isCompleted) detached.complete();
+      });
+      if (request.path == _created) knownReads++;
+      body.add(Uint8List.fromList(utf8.encode('{"partial":')));
+      return ResponseBody(body.stream, 200, headers: {
+        'content-type': ['application/json; charset=utf-8'],
+        'cache-control': [rejectedSilentEnvelope ? 'public' : 'no-store'],
+      });
+    }
     if (request.path == membershipPath) {
       return reply([{
         ...allowedSchool,
@@ -117,6 +153,11 @@ class _Fixture implements HttpClientAdapter {
       }
       expect(after, isNull);
       return reply([_quiz()]);
+    }
+    if (allowCreation && request.path == _created) {
+      knownReads++;
+      return reply({'quiz': {'id': _id(5), 'title': createdTitle, 'state':'DRAFT', 'revision':0},
+        'questions': mode=='contradictory creation'?[_question()]:[]},status:knownStatus);
     }
     if (request.path == _paper) {
       pendingPaper = request;
@@ -557,5 +598,203 @@ void main() {
     expect(fixture.paths.where((path) => path == _paper), hasLength(2));
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpAndSettle();
+  });
+
+
+  Future<ReviewedAssignedQuizCreation> reviewCreation({String title=' New synthetic quiz '}) async {
+    fixture.allowCreation=true;
+    final lease=await session.access();
+    return directory.reviewAssignedQuizCreation(school,course,lease,title,cancel:CancelToken());
+  }
+  Future<StaffQuizCreationOutcome> confirmCreation(ReviewedAssignedQuizCreation review,{bool confirmed=true}) =>
+    directory.confirmAssignedQuizCreation(school,review,confirmed:confirmed,cancel:CancelToken());
+  Future<StaffQuizCreationOutcome> checkCreation(ReviewedAssignedQuizCreation review) =>
+    directory.checkAssignedQuizCreation(school,review,cancel:CancelToken());
+
+  test('exact assigned blank quiz creation has one private201 and known empty point only',() async {
+    final review=await reviewCreation(), competing=await reviewCreation();
+    expect(review.title,'New synthetic quiz');
+    final count=fixture.paths.length;
+    expect(await confirmCreation(review,confirmed:false),StaffQuizCreationOutcome.notSent);
+    expect(fixture.paths.length,count);
+    expect(await confirmCreation(review),StaffQuizCreationOutcome.recorded);
+    expect(fixture.writes,1); expect(fixture.knownReads,1);
+    expect(await confirmCreation(review),StaffQuizCreationOutcome.notSent);
+    expect(await confirmCreation(competing),StaffQuizCreationOutcome.notSent);
+    expect(fixture.paths.where((path)=>path==_quizzes),hasLength(1));
+    expect(fixture.paths,isNot(contains(_paper)));
+  });
+
+  test('current exact assignment, grant and title grammar are not broadened',() async {
+    for(final invalid in ['', 'Bad\u0000title','Bad\ttitle',List.filled(141,'x').join()]) {
+      await expectLater(reviewCreation(title:invalid),throwsA(isA<DirectoryFailure>()));
+    }
+    expect(fixture.paths,isEmpty);
+    final review=await reviewCreation();
+    fixture.assigned=false; fixture.academics=true;
+    expect(await confirmCreation(review),StaffQuizCreationOutcome.notSent);
+    expect(fixture.writes,0);
+  });
+
+  for(final known in [true,false]) {
+    test('uncertain blank quiz creation known=$known has no scan or resend',() async {
+      final review=await reviewCreation();
+      if (known) { fixture.knownStatus=503; } else { fixture.createStatus=503; }
+      expect(await confirmCreation(review),StaffQuizCreationOutcome.uncertain);
+      expect(review.mayCheck,known);
+      fixture.knownStatus=200;
+      expect(await checkCreation(review),known?StaffQuizCreationOutcome.observed:StaffQuizCreationOutcome.uncertain);
+      expect(await confirmCreation(review),StaffQuizCreationOutcome.notSent);
+      expect(fixture.writes,1); expect(fixture.knownReads,known?2:0);
+      expect(fixture.paths.where((path)=>path==_quizzes),hasLength(1));
+    });
+  }
+
+  test('wrong private receipt or contradictory nonempty known draft never proves creation',() async {
+    final review=await reviewCreation();
+    fixture.mode='public creation';
+    expect(await confirmCreation(review),StaffQuizCreationOutcome.uncertain);
+    expect(review.mayCheck,isFalse); expect(fixture.knownReads,0);
+    final next=await reviewCreation(title:'Second synthetic quiz');
+    fixture.mode='contradictory creation';
+    expect(await confirmCreation(next),StaffQuizCreationOutcome.uncertain);
+    expect(next.mayCheck,isFalse); expect(fixture.knownReads,1); expect(fixture.writes,2);
+  });
+
+  Future<void> waitSilent() async {
+    for (var i = 0; i < 100 && fixture.pendingSilent == null; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 2));
+    }
+    expect(fixture.pendingSilent, isNotNull);
+  }
+
+  for (final target in [membershipPath, myClassesPath, _module, _capability, _created]) {
+    for (final loss in ['raw suspension', 'rotation']) {
+      test('creation owned partial GET detaches on $loss at $target without retry', () async {
+        final review = await reviewCreation();
+        final caller = CancelToken();
+        fixture.silentPath = target;
+        final result = directory.confirmAssignedQuizCreation(school, review,
+          confirmed: true, cancel: caller);
+        await waitSilent();
+        await Future<void>.delayed(Duration.zero);
+        if (loss == 'raw suspension') {
+          session.suspendProtectedReads();
+        } else {
+          await session.access(rejected: await session.access());
+        }
+        final body = fixture.silentBody!;
+        expect(await result.timeout(const Duration(seconds: 2)),
+          target == _created ? StaffQuizCreationOutcome.uncertain : StaffQuizCreationOutcome.notSent);
+        await fixture.silentDetached!.future.timeout(const Duration(seconds: 2));
+        expect(fixture.pendingSilent?.cancelToken?.isCancelled, isTrue);
+        expect(caller.isCancelled, isFalse);
+        expect(review.title, isNull);
+        expect(review.mayCheck, isFalse);
+        final before = List<String>.of(fixture.paths);
+        body.add(Uint8List.fromList(utf8.encode('null}')));
+        await body.close();
+        expect(await confirmCreation(review), StaffQuizCreationOutcome.notSent);
+        expect(fixture.paths, before);
+        expect(fixture.writes, target == _created ? 1 : 0);
+      });
+    }
+  }
+
+  test('creation initial held proof and rejected private GET detach without caller cancellation', () async {
+    fixture.allowCreation = true;
+    fixture.silentPath = membershipPath;
+    final caller = CancelToken();
+    final result = directory.reviewAssignedQuizCreation(school, course,
+      await session.access(), 'Synthetic draft', cancel: caller);
+    final failed = expectLater(result, throwsA(isA<DirectoryFailure>()));
+    await waitSilent();
+    session.suspendProtectedReads();
+    await failed.timeout(const Duration(seconds: 2));
+    await fixture.silentDetached!.future.timeout(const Duration(seconds: 2));
+    expect(caller.isCancelled, isFalse);
+    expect(fixture.writes, 0);
+    await fixture.silentBody!.close();
+  });
+
+  test('creation rejected post-header private envelope detaches without caller cancellation', () async {
+    final review = await reviewCreation();
+    fixture.silentPath = _created;
+    fixture.rejectedSilentEnvelope = true;
+    final caller = CancelToken();
+    final outcome = await directory.confirmAssignedQuizCreation(school, review,
+      confirmed: true, cancel: caller).timeout(const Duration(seconds: 2));
+    expect(outcome, StaffQuizCreationOutcome.uncertain);
+    await fixture.silentDetached!.future.timeout(const Duration(seconds: 2));
+    expect(caller.isCancelled, isFalse);
+    expect(await confirmCreation(review), StaffQuizCreationOutcome.notSent);
+    expect(fixture.writes, 1);
+    expect(fixture.knownReads, 1);
+    await fixture.silentBody!.close();
+  });
+
+  Future<void> openCreation(WidgetTester tester) async {
+    fixture.allowCreation=true;
+    await openCourse(tester);
+    await tapText(tester,'Open private quiz author review');
+    await tapText(tester,'Review new blank quiz draft');
+  }
+  Future<void> prepareCreation(WidgetTester tester) async {
+    await openCreation(tester);
+    await tester.enterText(find.widgetWithText(TextField,'New quiz title'),' New synthetic quiz ');
+    await tester.pumpAndSettle();
+    await tapText(tester,'Review exact new quiz');
+    expect(find.text('New synthetic quiz'),findsOneWidget);
+  }
+
+  testWidgets('author explicitly confirms one blank quiz without listing or paper key', (tester) async {
+    await prepareCreation(tester);
+    expect(fixture.writes,0);
+    final button=find.widgetWithText(FilledButton,'Create reviewed private quiz');
+    expect(tester.widget<FilledButton>(button).onPressed,isNull);
+    await tapText(tester,'I confirm creating this exact blank quiz draft once.');
+    await tapText(tester,'Create reviewed private quiz');
+    expect(find.text('Exact blank private quiz draft confirmed by receipt and read-back.'),findsOneWidget);
+    expect(fixture.writes,1); expect(fixture.knownReads,1);
+    expect(fixture.paths.where((path)=>path==_quizzes),hasLength(1));
+    expect(find.textContaining('Correct answer'),findsNothing);
+  });
+
+  for(final loss in ['raw suspension','rotation','expiry']) {
+    testWidgets('blank quiz review clears on $loss without a write', (tester) async {
+      await prepareCreation(tester);
+      final before=List<String>.of(fixture.paths);
+      if(loss=='raw suspension') {
+        session.suspendProtectedReads();
+      } else if(loss=='rotation') {
+        await session.access(rejected:await session.access());
+      } else {
+        injectedNow=now.add(const Duration(minutes:5,seconds:1));
+        await tester.pump(const Duration(seconds:2));
+      }
+      await tester.pumpAndSettle();
+      expect(find.text('New synthetic quiz'),findsNothing);
+      expect(find.text('Create reviewed private quiz'),findsNothing);
+      expect(find.byType(TextField),findsNothing);
+      expect(fixture.writes,0); expect(fixture.paths,before);
+    });
+  }
+
+  testWidgets('held quiz create raw relock cancels exact owned request and hides late receipt', (tester) async {
+    await prepareCreation(tester);
+    await tapText(tester,'I confirm creating this exact blank quiz draft once.');
+    final held=Completer<void>(); fixture.heldCreation=held;
+    addTearDown(() { if(!held.isCompleted)held.complete(); });
+    await tester.tap(find.text('Create reviewed private quiz').hitTestable());
+    for(var i=0;i<40&&fixture.pendingCreation==null;i++) {
+      await tester.pump(const Duration(milliseconds:25));
+    }
+    expect(fixture.pendingCreation,isNotNull);
+    session.suspendProtectedReads(); await tester.pump();
+    expect(fixture.pendingCreation?.cancelToken?.isCancelled,isTrue);
+    held.complete(); await tester.pumpAndSettle();
+    expect(find.textContaining('confirmed by receipt'),findsNothing);
+    expect(find.text('Check exact known quiz draft only'),findsNothing);
+    expect(fixture.writes,1); expect(fixture.knownReads,0);
   });
 }
