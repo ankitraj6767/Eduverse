@@ -1,12 +1,14 @@
 {
   "version": 1,
-  "lane": "api",
-  "base": "fd2082cc9fb7e1b18dc64757cd9c7c96dc7f3df5",
-  "candidate": "9378ef8d7da9c8055ff58da770b407ca1f4dc0f6",
-  "tree": "3ef38e43934ca5b2d4b188546f48a3376733e685",
+  "lane": "flutter",
+  "base": "700f501d7d9b439a5416488175d15a740ee11791",
+  "candidate": "5fd664cea41351bfa1edc2442e777a564d949cbf",
+  "tree": "3cc6dbfcda2c8dfb5cf21021be4ca17bfd502c05",
   "paths": [
-    "apps/api/src/main/java/com/eduverse/SchoolConferences.java",
-    "apps/api/src/test/java/com/eduverse/OwnConferenceScheduleTest.java",
-    "contracts/openapi/own-assigned-conference-schedule.yaml"
+    "apps/mobile/lib/features/workspace/data/reviewed_class_notice_creation.dart",
+    "apps/mobile/lib/features/workspace/data/school_directory.dart",
+    "apps/mobile/lib/features/workspace/presentation/staff_class_announcements_view.dart",
+    "apps/mobile/test/reviewed_class_notice_creation_test.dart",
+    "apps/mobile/test/staff_class_announcements_test.dart"
   ]
 }
