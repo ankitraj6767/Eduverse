@@ -774,3 +774,327 @@ Future<void> _detachQuizCreationBody(ResponseBody body) async {
     await subscription.cancel();
   } catch (_) { /* Owner operation abort already requested. */ }
 }
+
+enum StaffQuizAppendOutcome { notSent, uncertain, recorded, observed }
+
+typedef ReviewedQuizQuestion = ({String prompt, List<String> choices, int correctIndex});
+
+ReviewedQuizQuestion? reviewAssignedQuizQuestion(String rawPrompt, List<String> rawChoices, int correctIndex) {
+  String? text(String raw, int max) {
+    if (raw.codeUnits.any((unit) => unit <= 0x1f || unit >= 0x7f && unit <= 0x9f)) {
+      return null;
+    }
+    final value = _classCreationCanonical(raw, max);
+    if (value == null) return null;
+    try { return _quizAuthorText({'text': value}, 'text', max); }
+    catch (_) { return null; }
+  }
+  if (rawChoices.length < 2 || rawChoices.length > 6 ||
+      correctIndex < 0 || correctIndex >= rawChoices.length) {
+    return null;
+  }
+  final prompt = text(rawPrompt, 1000);
+  if (prompt == null) return null;
+  final choices = <String>[];
+  final distinct = <String>{};
+  for (final raw in rawChoices) {
+    final value = text(raw, 280);
+    if (value == null || !distinct.add(value.toLowerCase())) return null;
+    choices.add(value);
+  }
+  // The server additionally enforces NFC equivalence; all server denial
+  // responses remain unverified rather than an inferred successful append.
+  return (prompt: prompt, choices: List.unmodifiable(choices), correctIndex: correctIndex);
+}
+
+String _quizQuestionDigest(List<_QuizAuthorQuestion> rows) =>
+    sha256.convert(utf8.encode(jsonEncode([
+      for (final row in rows) [row.id, row.position, row.prompt, row.choices, row.correctIndex],
+    ]))).toString();
+
+final _quizAppendFences = Expando<_ReportTemplateVersionFence>();
+
+final class ReviewedAssignedQuizAppend {
+  ReviewedAssignedQuizAppend._(this._directory, this._school, this._course,
+      this._lease, this._before, this._prefix, this._proposal, this._fence, this._claim);
+  final SchoolDirectory _directory;
+  SchoolMembership? _school;
+  StaffAssignedCourse? _course;
+  AccessLease? _lease;
+  _QuizAuthorRow? _before;
+  String? _prefix, _receiptId;
+  ReviewedQuizQuestion? _proposal;
+  final _ReportTemplateVersionFence _fence;
+  final int _claim;
+  CancelToken? _operation;
+  void Function()? _unregister;
+  void Function()? _detachLifetime;
+  bool _attempted = false, _busy = false, _finished = false, _contradiction = false;
+
+  bool get _current {
+    final lease = _lease;
+    if (lease == null || !_directory._session.isCurrentBearer(lease)) forget();
+    return _proposal != null && _before != null && _course != null;
+  }
+  String? get prompt => _current ? _proposal?.prompt : null;
+  int get choiceCount => _current ? _proposal?.choices.length ?? 0 : 0;
+  String? choiceAt(int index) => !_current || index < 0 || index >= choiceCount
+      ? null : _proposal?.choices[index];
+  int? get correctIndex => _current ? _proposal?.correctIndex : null;
+  int? get expectedRevision => _current ? _before?.revision : null;
+  String? get quizTitle => _current ? _before?.title : null;
+  bool get mayCheck => _current && _attempted && !_busy && !_finished && !_contradiction;
+
+  void forget() {
+    _detachLifetime?.call(); _detachLifetime = null;
+    _unregister?.call(); _unregister = null;
+    _school = null; _course = null; _lease = null; _before = null;
+    _prefix = null; _receiptId = null; _proposal = null;
+    final operation = _operation; _operation = null;
+    if (operation != null && !operation.isCancelled) operation.cancel();
+  }
+
+  Future<T> _run<T>(CancelToken caller, Future<T> Function(CancelToken) run) async {
+    if (!_current || caller.isCancelled || _operation != null) throw _forbidden;
+    final operation = _operation = CancelToken();
+    CancelToken? forward = operation;
+    unawaited(caller.whenCancel.then<void>((_) => forward?.cancel()));
+    try {
+      return await Future.any<T>([
+        run(operation), operation.whenCancel.then<T>((_) => throw _signedOut),
+      ]).timeout(const Duration(seconds: 30), onTimeout: () {
+        if (!operation.isCancelled) operation.cancel();
+        throw _unavailable;
+      });
+    } finally {
+      forward = null;
+      if (identical(_operation, operation)) _operation = null;
+    }
+  }
+}
+
+typedef _QuizAppendPaper = ({_QuizAuthorRow row, List<_QuizAuthorQuestion> questions});
+
+_QuizAppendPaper _quizAppendPaper(String raw) {
+  final wire = _StaffCategoryWire(raw);
+  final fields = wire._object(2, (key) => switch (key) {
+    'quiz' => _quizAuthorRow(wire), 'questions' => _quizAuthorQuestions(wire),
+    _ => throw _invalid,
+  });
+  wire._end();
+  return (row: fields['quiz'] as _QuizAuthorRow,
+    questions: fields['questions'] as List<_QuizAuthorQuestion>);
+}
+
+extension ReviewedAssignedQuizAppendDirectory on SchoolDirectory {
+  bool canReviewAssignedQuizAppend(SchoolMembership school, StaffAssignedCourse course,
+      StaffQuizAuthorPaper paper, AccessLease lease) =>
+    _session.isCurrentBearer(lease) && paper.isCurrent &&
+    identical(paper._session, _session) && _session.isCurrentBearer(paper._lease) &&
+    identical(paper._selection._page._course, course) &&
+    canReviewAssignedQuizCreation(school, course) &&
+    paper.state == StaffQuizAuthorState.draft && paper._data.length < 50 &&
+    paper._selection._row?.revision == paper._data.length;
+
+  _ReportTemplateVersionFence _quizAppendFence() {
+    var fence = _quizAppendFences[this];
+    if (fence == null || fence.generation != _session.generation) {
+      fence = _ReportTemplateVersionFence(_session.generation);
+      _quizAppendFences[this] = fence;
+    }
+    return fence;
+  }
+
+  bool _quizAppendCurrent(SchoolMembership school, ReviewedAssignedQuizAppend review) =>
+    identical(review._directory, this) && identical(review._school, school) &&
+    review._current && canReviewAssignedQuizCreation(school, review._course!) &&
+    identical(review._fence, _quizAppendFence());
+
+  Future<_QuizAppendPaper> _quizAppendPoint(SchoolMembership school, StaffAssignedCourse course,
+      AccessLease lease, CancelToken operation, String id) async {
+    final root = await _proveQuizCreation(school, course, lease, operation);
+    final point = await _readQuizCreation('$root/$id', lease, operation, _quizAppendPaper,
+      maxBytes: 1024 * 1024);
+    await _proveQuizCreation(school, course, lease, operation);
+    _quizAuthorCurrent(lease, operation);
+    return point;
+  }
+
+  Future<ReviewedAssignedQuizAppend> reviewAssignedQuizAppend(SchoolMembership school,
+      StaffAssignedCourse course, StaffQuizAuthorPaper paper, AccessLease lease,
+      String rawPrompt, List<String> rawChoices, int correctIndex, {required CancelToken cancel}) async {
+    final proposal = reviewAssignedQuizQuestion(rawPrompt, rawChoices, correctIndex);
+    if (proposal == null || cancel.isCancelled || !canReviewAssignedQuizAppend(school, course, paper, lease)) {
+      throw _forbidden;
+    }
+    final before = paper._selection._row!;
+    final digest = _quizQuestionDigest(paper._data);
+    final fence = _quizAppendFence();
+    final claim = Object.hash(fence.salt, school.id, course._row.id, before.id, before.revision);
+    if (!fence.available(claim)) throw _forbidden;
+    final operation = CancelToken();
+    CancelToken? forward = operation;
+    void Function()? unregister;
+    try {
+      unregister = _session.registerAccessCleanup(lease, operation.cancel);
+      unawaited(cancel.whenCancel.then<void>((_) => forward?.cancel()));
+      final fresh = await Future.any<_QuizAppendPaper>([
+        _quizAppendPoint(school, course, lease, operation, before.id),
+        operation.whenCancel.then<_QuizAppendPaper>((_) => throw _signedOut),
+      ]).timeout(const Duration(seconds: 15), onTimeout: () {
+        if (!operation.isCancelled) operation.cancel();
+        throw _unavailable;
+      });
+      if (fresh.row != before || _quizQuestionDigest(fresh.questions) != digest) throw _invalid;
+    } on NoWorkspaceSession {
+      throw _signedOut;
+    } finally {
+      forward = null; unregister?.call();
+      if (!operation.isCancelled) operation.cancel();
+    }
+    if (cancel.isCancelled || !canReviewAssignedQuizAppend(school, course, paper, lease) ||
+        !identical(fence, _quizAppendFence()) || !fence.available(claim)) {
+      throw _forbidden;
+    }
+    final review = ReviewedAssignedQuizAppend._(this, school, course, lease,
+      before, digest, proposal, fence, claim);
+    try {
+      review._unregister = _session.registerAccessCleanup(lease, review.forget);
+      ReviewedAssignedQuizAppend? lifetimeOwner = review;
+      review._detachLifetime = () => lifetimeOwner = null;
+      unawaited(cancel.whenCancel.then<void>((_) => lifetimeOwner?.forget()));
+      if (cancel.isCancelled || !canConfirmAssignedQuizAppend(school, review)) {
+        review.forget(); throw _forbidden;
+      }
+      return review;
+    } on NoWorkspaceSession {
+      review.forget(); throw _signedOut;
+    }
+  }
+
+  bool canConfirmAssignedQuizAppend(SchoolMembership school, ReviewedAssignedQuizAppend review) =>
+    _quizAppendCurrent(school, review) && !review._attempted && !review._busy &&
+    !review._finished && review._fence.available(review._claim);
+
+  String? _matchQuizAppend(ReviewedAssignedQuizAppend review, _QuizAppendPaper point) {
+    final before = review._before, proposal = review._proposal;
+    if (before == null || proposal == null) throw _signedOut;
+    final row = point.row, questions = point.questions;
+    if (row.id != before.id || row.title != before.title || row.state != StaffQuizAuthorState.draft ||
+        row.revision != before.revision + 1 || questions.length != row.revision ||
+        _quizQuestionDigest(questions.take(before.revision).toList()) != review._prefix) {
+      return null;
+    }
+    final appended = questions.last;
+    if (appended.position != row.revision || appended.prompt != proposal.prompt ||
+        appended.correctIndex != proposal.correctIndex || appended.choices.length != proposal.choices.length ||
+        !List.generate(appended.choices.length, (i) => appended.choices[i] == proposal.choices[i]).every((same) => same) ||
+        !RegExp(r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$').hasMatch(appended.id) ||
+        (review._receiptId != null && review._receiptId != appended.id)) {
+      return null;
+    }
+    return appended.id;
+  }
+
+  Future<void> _observeQuizAppend(SchoolMembership school, ReviewedAssignedQuizAppend review,
+      StaffAssignedCourse course, AccessLease lease, CancelToken operation) async {
+    final before = review._before;
+    if (before == null || review._contradiction) throw _forbidden;
+    final point = await _quizAppendPoint(school, course, lease, operation, before.id);
+    if (!_quizAppendCurrent(school, review)) throw _signedOut;
+    if (_matchQuizAppend(review, point) == null) {
+      final unchanged = point.row == before && _quizQuestionDigest(point.questions) == review._prefix;
+      if (!unchanged || review._receiptId != null) review._contradiction = true;
+      throw _invalid;
+    }
+  }
+
+  Future<StaffQuizAppendOutcome> confirmAssignedQuizAppend(SchoolMembership school,
+      ReviewedAssignedQuizAppend review, {required bool confirmed, required CancelToken cancel}) async {
+    final course = review._course, lease = review._lease;
+    if (!confirmed || cancel.isCancelled || course == null || lease == null ||
+        !canConfirmAssignedQuizAppend(school, review)) {
+      return StaffQuizAppendOutcome.notSent;
+    }
+    review._busy = true;
+    try {
+      await review._run(cancel, (operation) async {
+        void current() {
+          _quizAuthorCurrent(lease, operation);
+          if (!_quizAppendCurrent(school, review)) throw _forbidden;
+        }
+        current();
+        final before = review._before!, proposal = review._proposal!;
+        final point = await _quizAppendPoint(school, course, lease, operation, before.id);
+        current();
+        if (point.row != before || _quizQuestionDigest(point.questions) != review._prefix) throw _forbidden;
+        final root = await _proveQuizCreation(school, course, lease, operation);
+        current();
+        if (review._attempted || !review._fence.claim(review._claim)) throw _forbidden;
+        review._attempted = true;
+        ResponseBody? remaining;
+        final _QuizAppendPaper receipt;
+        try {
+          final reply = await _dio.request<ResponseBody>('$root/${before.id}/questions',
+            data: {'prompt': proposal.prompt, 'choices': proposal.choices,
+              'correctIndex': proposal.correctIndex, 'expectedRevision': before.revision},
+            cancelToken: operation, options: Options(method: 'POST', contentType: Headers.jsonContentType,
+              responseType: ResponseType.stream, followRedirects: false, receiveDataWhenStatusError: false,
+              validateStatus: (status) => status == 201, headers: {
+                'Authorization': 'Bearer ${lease.token}', 'Accept': 'application/json', 'Cache-Control': 'no-store',
+              }));
+          remaining = reply.data;
+          current();
+          final body = remaining, envelope = _classCreationEnvelope(reply.headers, 1024 * 1024);
+          if (reply.statusCode != 201 || body == null) throw _invalid;
+          remaining = null;
+          final raw = await readBoundedUtf8Body(body.stream, maxBytes: 1024 * 1024,
+            ensureCurrent: current, abort: operation.cancel, cancellation: operation.whenCancel);
+          if (envelope.identity && envelope.length != null && utf8.encode(raw).length != envelope.length) throw _invalid;
+          receipt = _quizAppendPaper(raw);
+        } finally {
+          if (remaining case final body?) {
+            if (!operation.isCancelled) operation.cancel();
+            unawaited(_detachQuizCreationBody(body));
+          }
+        }
+        current();
+        final id = _matchQuizAppend(review, receipt);
+        if (id == null) { review._contradiction = true; throw _invalid; }
+        // An authenticated exact receipt pins its successor before any
+        // subsequent proof can fail. Scope cleanup still erases this ID.
+        review._receiptId = id;
+        await _proveQuizCreation(school, course, lease, operation);
+        current();
+        await _observeQuizAppend(school, review, course, lease, operation);
+        current();
+      });
+      if (cancel.isCancelled || !_quizAppendCurrent(school, review) || review._contradiction) {
+        return StaffQuizAppendOutcome.uncertain;
+      }
+      review._finished = true;
+      return StaffQuizAppendOutcome.recorded;
+    } catch (_) {
+      return review._attempted ? StaffQuizAppendOutcome.uncertain : StaffQuizAppendOutcome.notSent;
+    } finally { review._busy = false; }
+  }
+
+  Future<StaffQuizAppendOutcome> checkAssignedQuizAppend(SchoolMembership school,
+      ReviewedAssignedQuizAppend review, {required CancelToken cancel}) async {
+    final course = review._course, lease = review._lease;
+    if (course == null || lease == null || cancel.isCancelled || !review.mayCheck ||
+        !_quizAppendCurrent(school, review)) {
+      return StaffQuizAppendOutcome.uncertain;
+    }
+    review._busy = true;
+    try {
+      await review._run(cancel, (operation) => _observeQuizAppend(school, review, course, lease, operation));
+      if (cancel.isCancelled || !_quizAppendCurrent(school, review) || review._contradiction) {
+        return StaffQuizAppendOutcome.uncertain;
+      }
+      review._finished = true;
+      return StaffQuizAppendOutcome.observed;
+    } catch (_) { return StaffQuizAppendOutcome.uncertain; }
+    finally { review._busy = false; }
+  }
+}

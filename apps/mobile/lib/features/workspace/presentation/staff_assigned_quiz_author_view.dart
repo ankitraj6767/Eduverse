@@ -39,6 +39,12 @@ class _AssignedQuizAuthorViewState extends State<_AssignedQuizAuthorView> {
   final _newTitle = TextEditingController();
   ReviewedAssignedQuizCreation? _creationReview;
   StaffQuizCreationOutcome? _creationOutcome;
+  bool _append = false, _appendConfirmed = false, _appendAttempted = false, _invalidQuestion = false;
+  final _prompt = TextEditingController();
+  final _choices = List.generate(6, (_) => TextEditingController());
+  int _choiceCount = 2, _correctIndex = -1;
+  ReviewedAssignedQuizAppend? _appendReview;
+  StaffQuizAppendOutcome? _appendOutcome;
 
   bool get _current => mounted && !_closed &&
       identical(widget.school, _school) &&
@@ -84,6 +90,15 @@ class _AssignedQuizAuthorViewState extends State<_AssignedQuizAuthorView> {
     _creation = false; _confirmed = false; _attempted = false; _invalidTitle = false;
     _creationReview?.forget(); _creationReview = null; _creationOutcome = null;
     _newTitle.clear();
+    _append = false; _appendConfirmed = false; _appendAttempted = false; _invalidQuestion = false;
+    _appendReview?.forget(); _appendReview = null; _appendOutcome = null;
+    _clearQuestion();
+  }
+
+  void _clearQuestion() {
+    _prompt.clear();
+    for (final controller in _choices) { controller.clear(); }
+    _choiceCount = 2; _correctIndex = -1;
   }
 
   void _invalidate() {
@@ -104,6 +119,8 @@ class _AssignedQuizAuthorViewState extends State<_AssignedQuizAuthorView> {
     _unregister?.call();
     _dropOwned();
     _newTitle.dispose();
+    _prompt.dispose();
+    for (final controller in _choices) { controller.dispose(); }
     super.dispose();
   }
 
@@ -111,7 +128,7 @@ class _AssignedQuizAuthorViewState extends State<_AssignedQuizAuthorView> {
       identical(_pending, request) && !request.isCancelled;
 
   Future<void> _list({bool next = false}) async {
-    if (!_current || _creation || _pending != null) return;
+    if (!_current || _creation || _append || _pending != null) return;
     final previous = _page;
     if (next && !(previous?.hasNext ?? false)) return;
     final request = CancelToken();
@@ -146,7 +163,7 @@ class _AssignedQuizAuthorViewState extends State<_AssignedQuizAuthorView> {
   }
 
   Future<void> _open(StaffQuizAuthorSelection selection) async {
-    if (!_current || _creation || _pending != null ||
+    if (!_current || _creation || _append || _pending != null ||
         !(_page?.isCurrent ?? false) || !selection.canOpenPaper) {
       return;
     }
@@ -281,6 +298,122 @@ class _AssignedQuizAuthorViewState extends State<_AssignedQuizAuthorView> {
     ]);
   }
 
+
+  void _enterAppend() {
+    final paper = _paper;
+    if (!_current || _pending != null || !_point || _append || paper == null ||
+        !_runtime.directory.canReviewAssignedQuizAppend(_school, _course, paper, _lease)) {
+      return;
+    }
+    setState(() { _append = true; _failed = false; _clearQuestion(); });
+  }
+
+  Future<void> _prepareAppend() async {
+    final paper = _paper;
+    if (!_current || !_append || _pending != null || _appendReview != null ||
+        _appendAttempted || paper == null) {
+      return;
+    }
+    final prompt = _prompt.text, choices = [for (var i = 0; i < _choiceCount; i++) _choices[i].text];
+    final correct = _correctIndex;
+    if (reviewAssignedQuizQuestion(prompt, choices, correct) == null) {
+      setState(() => _invalidQuestion = true); return;
+    }
+    FocusScope.of(context).unfocus();
+    final request = CancelToken();
+    setState(() { _pending = request; _clearQuestion(); _invalidQuestion = false; });
+    ReviewedAssignedQuizAppend? review;
+    try {
+      review = await _runtime.directory.reviewAssignedQuizAppend(_school, _course,
+        paper, _lease, prompt, choices, correct, cancel: request);
+    } catch (_) { /* No unverified proposal. */ }
+    if (!_accept(request) || !_append) { review?.forget(); return; }
+    setState(() {
+      _pending = null; _appendReview = review; _failed = review == null;
+      _paper?.dispose(); _paper = null; _page?.dispose(); _page = null;
+    });
+  }
+
+  Future<void> _finishAppend({required bool check}) async {
+    final review = _appendReview;
+    if (!_current || !_append || _pending != null || review == null ||
+        (check ? (_appendOutcome != StaffQuizAppendOutcome.uncertain || !review.mayCheck) :
+          (_appendAttempted || !_appendConfirmed || !_runtime.directory.canConfirmAssignedQuizAppend(_school, review)))) {
+      return;
+    }
+    final request = CancelToken();
+    setState(() { _pending = request; _appendAttempted = true; _appendConfirmed = false; _clearQuestion(); });
+    final outcome = check
+      ? await _runtime.directory.checkAssignedQuizAppend(_school, review, cancel: request)
+      : await _runtime.directory.confirmAssignedQuizAppend(_school, review, confirmed: true, cancel: request);
+    if (!_accept(request) || !_append || !identical(_appendReview, review)) return;
+    setState(() {
+      _pending = null; _appendOutcome = outcome;
+      if (outcome != StaffQuizAppendOutcome.uncertain || !review.mayCheck) {
+        review.forget(); _appendReview = null;
+      }
+    });
+  }
+
+  Widget _appendView() {
+    final review = _appendReview, outcome = _appendOutcome;
+    return ListView(padding: const EdgeInsets.all(16), children: [
+      OutlinedButton(onPressed: _backToList, child: const Text('Return for fresh private quiz review')),
+      _Heading('Append one private quiz question', _paper?.title ?? review?.quizTitle ?? 'Selected draft'),
+      const Text('One question with 2–6 choices and one correct answer. The quiz stays a draft; no publication or learner access changes.'),
+      if (_pending != null) const LinearProgressIndicator(semanticsLabel: 'Checking exact quiz question append'),
+      if (_failed) const Text('The exact current question review could not be verified. Return for fresh review.'),
+      if (_pending == null && review == null && outcome == null && !_appendAttempted && !_failed) ...[
+        TextField(controller: _prompt, maxLength: 1000, autocorrect: false, enableSuggestions: false,
+          decoration: const InputDecoration(labelText: 'Question prompt'),
+          onChanged: (_) { if (!_current) _invalidate(); }),
+        for (var i = 0; i < _choiceCount; i++) ...[
+          TextField(controller: _choices[i], maxLength: 280, autocorrect: false, enableSuggestions: false,
+            decoration: InputDecoration(labelText: 'Choice ${i+1}'),
+            onChanged: (_) { if (!_current) _invalidate(); }),
+          CheckboxListTile(value: _correctIndex == i, onChanged: (value) {
+            if (_current && _append) setState(() => _correctIndex = value == true ? i : -1);
+          }, title: Text('Choice ${i+1} is correct')),
+        ],
+        if (_choiceCount < 6) OutlinedButton(onPressed: () {
+          if (_current && _append) setState(() => _choiceCount++);
+        }, child: const Text('Add another choice')),
+        if (_choiceCount > 2) OutlinedButton(onPressed: () {
+          if (_current && _append) {
+            setState(() {
+              _choices[--_choiceCount].clear();
+              if (_correctIndex >= _choiceCount) _correctIndex = -1;
+            });
+          }
+        }, child: const Text('Remove last choice')),
+        if (_invalidQuestion) const Text('Enter a valid question, distinct choices and one correct answer.'),
+        FilledButton(onPressed: _prepareAppend, child: const Text('Review exact new question')),
+      ],
+      if (_pending == null && review != null && outcome == null && !_appendAttempted) ...[
+        Text('Exact reviewed draft revision ${review.expectedRevision}'),
+        Text(review.prompt ?? ''),
+        for (var i = 0; i < review.choiceCount; i++)
+          Text('${review.choiceAt(i) ?? ''}${review.correctIndex == i ? ' · Correct answer' : ''}'),
+        CheckboxListTile(value: _appendConfirmed, onChanged: (value) {
+          if (_current && _append) setState(() => _appendConfirmed = value == true);
+        }, title: const Text('I confirm appending this exact question once.')),
+        FilledButton(onPressed: _appendConfirmed && _runtime.directory.canConfirmAssignedQuizAppend(_school, review)
+          ? () => _finishAppend(check: false) : null, child: const Text('Append reviewed private question')),
+      ],
+      if (_pending == null && outcome != null) ...[
+        Semantics(liveRegion: true, child: Text(switch (outcome) {
+          StaffQuizAppendOutcome.recorded => 'Exact private question append confirmed by receipt and read-back.',
+          StaffQuizAppendOutcome.observed => 'Matching question observed in the exact selected draft. This does not prove which request appended it.',
+          StaffQuizAppendOutcome.notSent => 'No append request was sent from this confirmation. Return for fresh review.',
+          StaffQuizAppendOutcome.uncertain => 'Question append could not be verified. Do not resend.',
+        })),
+        if (outcome == StaffQuizAppendOutcome.uncertain && review?.mayCheck == true)
+          OutlinedButton(onPressed: () => _finishAppend(check: true),
+            child: const Text('Check exact selected draft only')),
+      ],
+    ]);
+  }
+
   static String _stateName(StaffQuizAuthorState? state) => switch (state) {
     StaffQuizAuthorState.draft => 'Draft',
     StaffQuizAuthorState.published => 'Published',
@@ -296,6 +429,7 @@ class _AssignedQuizAuthorViewState extends State<_AssignedQuizAuthorView> {
         TextButton(onPressed: _leave, child: const Text('Return to class courses')),
       ]);
     }
+    if (_append) return _appendView();
     if (_creation) return _creationView();
     final page = _page;
     final paper = _paper;
@@ -325,6 +459,8 @@ class _AssignedQuizAuthorViewState extends State<_AssignedQuizAuthorView> {
               ),
             ),
           ),
+        if (_runtime.directory.canReviewAssignedQuizAppend(_school, _course, paper, _lease))
+          OutlinedButton(onPressed: _enterAppend, child: const Text('Review append one private question')),
         TextButton(onPressed: _backToList, child: const Text('Back to private quiz list')),
       ] else if (_pending == null && !_point) ...[
         OutlinedButton(

@@ -48,6 +48,12 @@ class _Fixture implements HttpClientAdapter {
   bool paged = false;
   bool allowCreation = false;
   int writes = 0, knownReads = 0, createStatus = 201, knownStatus = 200;
+  bool allowAppend = false, appendRecorded = false, dropAppendReceipt = false;
+  bool failPostAppendProof = false, unchangedAppendPoint = false, differentAppendId = false;
+  int appendWrites = 0;
+  Map<String,Object?>? appended;
+  Completer<void>? heldAppend;
+  RequestOptions? pendingAppend;
   String createdTitle = '';
   Completer<void>? heldCreation;
   RequestOptions? pendingCreation;
@@ -76,6 +82,23 @@ class _Fixture implements HttpClientAdapter {
   @override
   Future<ResponseBody> fetch(RequestOptions request, Stream<Uint8List>? data,
       Future<void>? cancelFuture) async {
+    if (allowAppend && request.path == '$_paper/questions' && request.method == 'POST') {
+      expect(request.queryParameters,isEmpty);
+      expect(request.headers['Cache-Control'],'no-store');
+      expect(request.followRedirects,isFalse);
+      final body=request.data as Map<String,Object?>;
+      expect(body.keys,['prompt','choices','correctIndex','expectedRevision']);
+      expect(body['expectedRevision'],quizRevision);
+      appendWrites++; pendingAppend=request; paths.add(request.path);
+      await heldAppend?.future;
+      appended={'id':_id(200), 'position':quizRevision+1, 'prompt':body['prompt'],
+        'choices':body['choices'],'correctIndex':body['correctIndex']};
+      appendRecorded=true;
+      return dropAppendReceipt?reply(null,status:503):reply({
+        'quiz':{..._quiz(),'revision':quizRevision+1},
+        'questions':[for(var i=1;i<=questionCount;i++) _question(i),appended],
+      },status:201);
+    }
     if (allowCreation && request.path == _quizzes && request.method == 'POST') {
       expect(request.queryParameters,isEmpty);
       expect(request.headers['Cache-Control'],'no-store');
@@ -106,6 +129,9 @@ class _Fixture implements HttpClientAdapter {
       });
     }
     if (request.path == membershipPath) {
+      if (allowAppend && appendRecorded && failPostAppendProof) {
+        failPostAppendProof=false; return reply(null,status:503);
+      }
       return reply([{
         ...allowedSchool,
         'permissions': [
@@ -160,6 +186,14 @@ class _Fixture implements HttpClientAdapter {
         'questions': mode=='contradictory creation'?[_question()]:[]},status:knownStatus);
     }
     if (request.path == _paper) {
+      if (allowAppend && appendRecorded && !unchangedAppendPoint) {
+        return reply({
+          'quiz':{..._quiz(),'revision':quizRevision+1},
+          'questions':[for(var i=1;i<=questionCount;i++) _question(i),
+            if(mode=='wrong appended') {...appended!,'prompt':'Contradictory'}
+            else if(differentAppendId) {...appended!,'id':_id(201)} else appended],
+        });
+      }
       pendingPaper = request;
       await deferPaper?.future;
       if (mode == 'late paper revoke') revoked = true;
@@ -797,4 +831,210 @@ void main() {
     expect(find.text('Check exact known quiz draft only'),findsNothing);
     expect(fixture.writes,1); expect(fixture.knownReads,0);
   });
+  Future<StaffQuizAuthorPaper> existingDraft() async {
+    fixture.allowAppend = true;
+    fixture.quizState = 'DRAFT'; fixture.quizRevision = 1; fixture.questionCount = 1;
+    return paper((await list()).rows.single);
+  }
+  Future<ReviewedAssignedQuizAppend> reviewQuestion(StaffQuizAuthorPaper selected, {CancelToken? cancel}) async =>
+    directory.reviewAssignedQuizAppend(school, course, selected, await session.access(),
+      ' New prompt ', [' First choice ', 'Second choice'], 1, cancel: cancel ?? CancelToken());
+  Future<StaffQuizAppendOutcome> confirmQuestion(ReviewedAssignedQuizAppend review, {bool confirmed = true}) =>
+    directory.confirmAssignedQuizAppend(school, review, confirmed: confirmed, cancel: CancelToken());
+  Future<StaffQuizAppendOutcome> checkQuestion(ReviewedAssignedQuizAppend review) =>
+    directory.checkAssignedQuizAppend(school, review, cancel: CancelToken());
+
+  test('reviewed exact DRAFT author append sends one CAS, verifies immutable prefix and own successor', () async {
+    final selected = await existingDraft();
+    final review = await reviewQuestion(selected), competing = await reviewQuestion(selected);
+    expect(review.prompt,'New prompt'); expect(review.choiceAt(0),'First choice');
+    expect(review.expectedRevision,1); expect(review.correctIndex,1);
+    final before = List<String>.of(fixture.paths);
+    expect(await confirmQuestion(review,confirmed:false),StaffQuizAppendOutcome.notSent);
+    expect(fixture.paths,before);
+    expect(await confirmQuestion(review),StaffQuizAppendOutcome.recorded);
+    expect(fixture.appendWrites,1);
+    expect(fixture.paths.where((x)=>x=='$_paper/questions'),hasLength(1));
+    expect(await confirmQuestion(competing),StaffQuizAppendOutcome.notSent);
+    expect(await confirmQuestion(review),StaffQuizAppendOutcome.notSent);
+    expect(fixture.appendWrites,1);
+  });
+
+  test('append denies published or changed exact paper and no broader assignment access',() async {
+    final selected = await existingDraft();
+    final lease = await session.access();
+    expect(directory.canReviewAssignedQuizAppend(school,course,selected,lease),isTrue);
+    final review = await reviewQuestion(selected);
+    fixture.assigned = false; fixture.academics = true;
+    expect(await confirmQuestion(review),StaffQuizAppendOutcome.notSent);
+    expect(fixture.appendWrites,0);
+    fixture.assigned=true;
+    fixture.quizState='PUBLISHED'; fixture.quizRevision=2;
+    final published=await paper((await list()).rows.single);
+    expect(directory.canReviewAssignedQuizAppend(school,course,published,lease),isFalse);
+    expect(fixture.appendWrites,0);
+  });
+
+  test('append grammar rejects blank duplicate, out-of-range index and controls before network',() async {
+    final selected=await existingDraft();
+    final lease=await session.access();
+    final count=fixture.paths.length;
+    for(final input in [
+      (prompt:'', choices:['A','B'], correct:0),
+      (prompt:'Valid', choices:['A','a'], correct:0),
+      (prompt:'Valid', choices:['A','B'], correct:2),
+      (prompt:'Bad\u0000prompt', choices:['A','B'], correct:0),
+    ]) {
+      await expectLater(directory.reviewAssignedQuizAppend(school,course,selected,lease,
+        input.prompt,input.choices,input.correct,cancel:CancelToken()),throwsA(isA<DirectoryFailure>()));
+    }
+    expect(fixture.paths.length,count); expect(fixture.appendWrites,0);
+  });
+
+  test('lost receipt permits exact selected point only, never causal success or duplicate append',() async {
+    final selected=await existingDraft(), review=await reviewQuestion(selected);
+    fixture.dropAppendReceipt=true;
+    expect(await confirmQuestion(review),StaffQuizAppendOutcome.uncertain);
+    expect(review.mayCheck,isTrue);
+    final before=fixture.paths.length;
+    expect(await checkQuestion(review),StaffQuizAppendOutcome.observed);
+    expect(fixture.paths.skip(before).where((x)=>x==_paper),hasLength(1));
+    expect(fixture.paths.skip(before),isNot(contains(_quizzes)));
+    expect(await confirmQuestion(review),StaffQuizAppendOutcome.notSent);
+    expect(fixture.appendWrites,1);
+  });
+
+  test('authenticated append receipt pins ID before a transient post-receipt proof failure',() async {
+    final review=await reviewQuestion(await existingDraft());
+    fixture.failPostAppendProof=true;
+    expect(await confirmQuestion(review),StaffQuizAppendOutcome.uncertain);
+    expect(review.mayCheck,isTrue);
+    fixture.differentAppendId=true;
+    expect(await checkQuestion(review),StaffQuizAppendOutcome.uncertain);
+    expect(review.mayCheck,isFalse);
+    final before=List<String>.of(fixture.paths);
+    fixture.differentAppendId=false;
+    expect(await checkQuestion(review),StaffQuizAppendOutcome.uncertain);
+    expect(await confirmQuestion(review),StaffQuizAppendOutcome.notSent);
+    expect(fixture.paths,before); expect(fixture.appendWrites,1);
+  });
+
+  for(final receiptKnown in [true,false]) {
+    test('unchanged predecessor only permits GET recovery without authenticated receipt=$receiptKnown',() async {
+      final review=await reviewQuestion(await existingDraft());
+      fixture.dropAppendReceipt=!receiptKnown;
+      fixture.unchangedAppendPoint=true;
+      expect(await confirmQuestion(review),StaffQuizAppendOutcome.uncertain);
+      // The missing receipt means the first attempt has not observed a point.
+      if(!receiptKnown) {
+        expect(await checkQuestion(review),StaffQuizAppendOutcome.uncertain);
+      }
+      expect(review.mayCheck,!receiptKnown);
+      fixture.unchangedAppendPoint=false;
+      expect(await checkQuestion(review),receiptKnown?StaffQuizAppendOutcome.uncertain:StaffQuizAppendOutcome.observed);
+      expect(await confirmQuestion(review),StaffQuizAppendOutcome.notSent);
+      expect(fixture.appendWrites,1);
+    });
+  }
+
+  test('contradictory subsequent known paper latches no further resolution or resend',() async {
+    final selected=await existingDraft(), review=await reviewQuestion(selected);
+    fixture.mode='wrong appended';
+    expect(await confirmQuestion(review),StaffQuizAppendOutcome.uncertain);
+    expect(review.mayCheck,isFalse);
+    final before=List<String>.of(fixture.paths);
+    fixture.mode='good';
+    expect(await checkQuestion(review),StaffQuizAppendOutcome.uncertain);
+    expect(await confirmQuestion(review),StaffQuizAppendOutcome.notSent);
+    expect(fixture.paths,before); expect(fixture.appendWrites,1);
+  });
+
+  test('append original review lifetime cancellation aborts held owned POST and erases answer proposal',() async {
+    final selected=await existingDraft(), lifetime=CancelToken(), caller=CancelToken();
+    final review=await reviewQuestion(selected,cancel:lifetime);
+    fixture.heldAppend=Completer<void>();
+    final pending=directory.confirmAssignedQuizAppend(school,review,confirmed:true,cancel:caller);
+    for(var i=0;i<100&&fixture.pendingAppend==null;i++) {
+      await Future<void>.delayed(const Duration(milliseconds:2));
+    }
+    expect(fixture.pendingAppend,isNotNull);
+    lifetime.cancel();
+    expect(await pending.timeout(const Duration(seconds:2)),StaffQuizAppendOutcome.uncertain);
+    expect(fixture.pendingAppend?.cancelToken?.isCancelled,isTrue);
+    expect(caller.isCancelled,isFalse);
+    expect(review.prompt,isNull); expect(review.choiceCount,0); expect(review.correctIndex,isNull);
+    fixture.heldAppend!.complete();
+    await Future<void>.delayed(Duration.zero);
+    expect(await confirmQuestion(review),StaffQuizAppendOutcome.notSent);
+    expect(fixture.appendWrites,1);
+  });
+
+  for (final loss in ['raw suspension','rotation']) {
+    test('append owned exact predispatch paper detaches on $loss with no POST',() async {
+      final selected=await existingDraft(), review=await reviewQuestion(selected);
+      fixture.allowCreation=true; fixture.silentPath=_paper;
+      final caller=CancelToken();
+      final outcome=directory.confirmAssignedQuizAppend(school,review,confirmed:true,cancel:caller);
+      await waitSilent();
+      await Future<void>.delayed(Duration.zero);
+      if(loss=='raw suspension') {
+        session.suspendProtectedReads();
+      } else {
+        await session.access(rejected:await session.access());
+      }
+      expect(await outcome.timeout(const Duration(seconds:2)),StaffQuizAppendOutcome.notSent);
+      await fixture.silentDetached!.future.timeout(const Duration(seconds:2));
+      expect(caller.isCancelled,isFalse); expect(review.prompt,isNull); expect(review.correctIndex,isNull);
+      expect(fixture.appendWrites,0);
+      await fixture.silentBody!.close();
+    });
+  }
+
+  Future<void> openAppend(WidgetTester tester) async {
+    fixture.allowAppend=true; fixture.quizState='DRAFT'; fixture.quizRevision=1; fixture.questionCount=1;
+    await openAuthorList(tester);
+    await tapText(tester,'Synthetic quiz');
+    await tapText(tester,'Review append one private question');
+    Future<void> enter(String label,String value) async {
+      final target=find.widgetWithText(TextField,label);
+      for(var i=0;i<12&&target.hitTestable().evaluate().isEmpty;i++) {
+        await tester.drag(find.byType(Scrollable).first,const Offset(0,-120));
+        await tester.pumpAndSettle();
+      }
+      expect(target.hitTestable(),findsOneWidget);
+      await tester.enterText(target.hitTestable(),value);
+      await tester.pumpAndSettle();
+    }
+    await enter('Question prompt','New prompt');
+    await enter('Choice 1','First choice');
+    await enter('Choice 2','Second choice');
+    await tapText(tester,'Choice 2 is correct');
+    await tapText(tester,'Review exact new question');
+    expect(find.text('New prompt'),findsOneWidget);
+    expect(find.text('Second choice · Correct answer'),findsOneWidget);
+  }
+
+  testWidgets('reviewed private append UI requires deliberate single confirmation', (tester) async {
+    await openAppend(tester);
+    expect(fixture.appendWrites,0);
+    expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton,'Append reviewed private question')).onPressed,isNull);
+    await tapText(tester,'I confirm appending this exact question once.');
+    await tapText(tester,'Append reviewed private question');
+    expect(find.text('Exact private question append confirmed by receipt and read-back.'),findsOneWidget);
+    expect(find.text('Second choice · Correct answer'),findsNothing);
+    expect(fixture.appendWrites,1);
+    expect(find.text('Publish quiz'),findsNothing);
+  });
+
+  testWidgets('raw suspension erases reviewed answer and no append is sent',(tester) async {
+    await openAppend(tester);
+    final before=List<String>.of(fixture.paths);
+    session.suspendProtectedReads();
+    await tester.pumpAndSettle();
+    expect(find.text('Second choice · Correct answer'),findsNothing);
+    expect(find.text('New prompt'),findsNothing);
+    expect(find.text('Append reviewed private question'),findsNothing);
+    expect(fixture.paths,before); expect(fixture.appendWrites,0);
+  });
+
 }
