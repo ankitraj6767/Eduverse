@@ -1,9 +1,9 @@
 {
   "version": 1,
   "lane": "flutter",
-  "base": "50d667b8fa53f2357492f983e13eb972aa0ae682",
-  "candidate": "ca9d4ff0e49001d3711228ec82a0336363248a27",
-  "tree": "24adc66d684c356930b40638228c35f5d4d3fea2",
+  "base": "66f492c10484266df728fd95f6a771b28d20af0a",
+  "candidate": "7a995ce84e93ab255baefd1760d81bdec22cf458",
+  "tree": "66e80c3088cc6ba0fa0047ccf395333a7a7e02e5",
   "paths": [
     "apps/mobile/lib/features/workspace/data/reviewed_fee_draft_creation.dart",
     "apps/mobile/lib/features/workspace/data/reviewed_helpdesk_category.dart",
