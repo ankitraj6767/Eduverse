@@ -1,16 +1,11 @@
 {
   "version": 1,
-  "lane": "flutter",
-  "base": "d9634767f770ce3927a5897c5a31cd5872fd0030",
-  "candidate": "0b5babdafab0751f921f2918626a07410e931285",
-  "tree": "2451b1d08db28c3cefb33181184d5d7735cd98ee",
+  "lane": "api",
+  "base": "5bf823352de97b05cf192a82beac67617c30a36f",
+  "candidate": "8f1a0301115fee0365e692be2bf13b278e6c2f79",
+  "tree": "2e5485e7b3b7fe21c0fbbba09e1f6d080cf69d86",
   "paths": [
-    "apps/mobile/lib/features/workspace/data/own_assigned_conference_schedule.dart",
-    "apps/mobile/lib/features/workspace/data/school_directory.dart",
-    "apps/mobile/lib/features/workspace/presentation/assigned_classes_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/class_attendance_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/own_assigned_conference_schedule_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
-    "apps/mobile/test/own_assigned_conference_schedule_test.dart"
+    "apps/api/src/main/java/com/eduverse/SchoolStudentRecognition.java",
+    "apps/api/src/test/java/com/eduverse/RecognitionReviewCurrentAuthorityTest.java"
   ]
 }
