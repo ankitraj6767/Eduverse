@@ -1,20 +1,18 @@
 {
   "version": 1,
   "lane": "flutter",
-  "base": "8ec33123e44bf93ce0da7f8f832065350a0113ee",
-  "candidate": "cc3d68052c3fc3549840fd120e61f98c7cdeb1bb",
-  "tree": "0cfca4bb7d99578f57a00337147277d182da7e66",
+  "base": "2d1db11d0a29b069d5f434227453de135272b03e",
+  "candidate": "2586122f5cd74467b72f286017a7e8468f91e410",
+  "tree": "57f36ee0a10c124242a0d07eb17ee2349e66b3d4",
   "paths": [
-    "apps/mobile/lib/features/workspace/data/bounded_utf8_body.dart",
-    "apps/mobile/lib/features/workspace/data/reviewed_library_copy_creation.dart",
-    "apps/mobile/lib/features/workspace/presentation/operational_checklists_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/operational_template_order_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/staff_library_catalog_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/staff_survey_draft_editor_view.dart",
-    "apps/mobile/test/bounded_utf8_body_test.dart",
-    "apps/mobile/test/operational_checklists_test.dart",
-    "apps/mobile/test/reviewed_library_copy_creation_test.dart",
-    "apps/mobile/test/reviewed_library_title_withdrawal_test.dart",
-    "apps/mobile/test/staff_survey_creation_view_test.dart"
+    "apps/mobile/lib/features/workspace/data/assigned_classes.dart",
+    "apps/mobile/lib/features/workspace/data/attendance_batch.dart",
+    "apps/mobile/lib/features/workspace/data/reviewed_attendance.dart",
+    "apps/mobile/lib/features/workspace/presentation/assigned_classes_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/attendance_batch_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/class_attendance_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/reviewed_attendance_entry.dart",
+    "apps/mobile/test/attendance_batch_test.dart",
+    "apps/mobile/test/reviewed_attendance_test.dart"
   ]
 }
