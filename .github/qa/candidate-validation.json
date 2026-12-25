@@ -1,16 +1,13 @@
 {
   "version": 1,
   "lane": "flutter",
-  "base": "7f4b55267840ac9e12d7f9ef47ca35439a680f82",
-  "candidate": "1b73915be136bb4695c439e5af77b4415c77e735",
-  "tree": "66bed161c5307134b2b2ea3cea7da48691c85ae7",
+  "base": "1535d6e1ff396a9294b846578c6f01c38f39a68a",
+  "candidate": "ac7fefcc52ac51ecb830ab5f912dd2d2fd8dad4f",
+  "tree": "393bfa76fab51b463499a07c25b2674c715d4412",
   "paths": [
-    "apps/mobile/lib/features/workspace/data/own_assigned_conference_schedule.dart",
+    "apps/mobile/lib/features/workspace/data/reviewed_canteen_draft_creation.dart",
     "apps/mobile/lib/features/workspace/data/school_directory.dart",
-    "apps/mobile/lib/features/workspace/presentation/assigned_classes_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/class_attendance_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/own_assigned_conference_schedule_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
-    "apps/mobile/test/own_assigned_conference_schedule_test.dart"
+    "apps/mobile/lib/features/workspace/presentation/staff_canteen_view.dart",
+    "apps/mobile/test/reviewed_canteen_draft_creation_test.dart"
   ]
 }
