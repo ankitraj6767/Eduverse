@@ -1,0 +1,164 @@
+name: Exact QA-only mobile SQLCipher native static geometry
+# Two exact terminal receipts; no native execution or package/toolchain invocation.
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/qa/offline-sqlcipher-mobile-geometry.json
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native-geometry-only:
+    if: github.repository == 'ankitraj6767/Eduverse' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.created == false && github.event.deleted == false && github.event.forced == false && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          path: control
+          fetch-depth: 0
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: ankitraj6767/Eduverse
+          ref: 6c8a3955f016bed8d8416beae00d3f7e71fca1de
+          path: candidate
+          fetch-depth: 2
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Verify exact one-use guard and both prior terminal receipts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set +x
+          set -euo pipefail
+          token="$GH_TOKEN"
+          unset GH_TOKEN
+          printf '%s' "$token" | /usr/bin/python3 -B -I control/scripts/qa/offline_sqlcipher_mobile_geometry.py --control "$GITHUB_WORKSPACE/control" --candidate "$GITHUB_WORKSPACE/candidate"
+          unset token
+      - name: Authenticate exact public native bytes and inspect static geometry only
+        shell: bash
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          ulimit -c 0
+          [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
+          private=$(mktemp -d "$RUNNER_TEMP/eduverse-native-geometry.XXXXXX")
+          cleanup() {
+            status=$?
+            rm -rf -- "$private" >/dev/null 2>&1 || status=1
+            if [[ -e "$private" || -L "$private" ]]; then
+              printf '%s\n' 'NATIVE_GEOMETRY_SCRATCH_CLEANUP FAILED'
+              status=1
+            else
+              printf '%s\n' 'NATIVE_GEOMETRY_SCRATCH_CLEANUP SUCCESS'
+            fi
+            exit "$status"
+          }
+          trap cleanup EXIT
+          trap 'exit 1' HUP INT TERM
+          mkdir -m 700 "$private/home" "$private/tmp" "$private/assets"
+          local_env=(/usr/bin/env -i PATH=/usr/bin:/bin HOME="$private/home" TMPDIR="$private/tmp" LANG=C.UTF-8)
+          source="$GITHUB_WORKSPACE/candidate/qa/offline_sqlcipher_mobile_geometry"
+          [[ "$("${local_env[@]}" /usr/bin/git hash-object --no-filters "$source/verify_geometry.py")" == '5480f996b06919001407f6b0b133c55c3b43a57e' ]]
+          [[ "$("${local_env[@]}" /usr/bin/git hash-object --no-filters "$source/test_geometry.py")" == 'a82e37ec91e3d78f02ddbfec42cda97f84c56774' ]]
+          "${local_env[@]}" /usr/bin/python3 -I -B "$source/test_geometry.py" >"$private/tests.log" 2>&1
+          printf '%s\n' 'NATIVE_GEOMETRY_SYNTHETIC_TESTS SUCCESS'
+          "${local_env[@]}" /usr/bin/python3 -I -B - "$private/assets" <<'PY'
+          import hashlib
+          from pathlib import Path
+          import re
+          import signal
+          import sys
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+
+          LIMIT = 12_000_000
+          ASSETS = {
+              "libsqlcipher4.arm.android.so": "05a19f280abf1826efde2a2bf137ff96fc4d580a8ae069e2e6b6bad30ec9b020",
+              "libsqlcipher4.arm64.android.so": "3bf44cf74b12b0fca8d03db67b8c9f1698cdc88f0459cc4543837669888fe44e",
+              "libsqlcipher4.x64.android.so": "a0754b0ea73603beb5361c90c4b91e5386cfec2244506e4da3c9a707b14dec12",
+              "libsqlcipher4.arm64.ios.dylib": "e5946fbb87eef722357928c488814e27f495f2d1ac2811e6763dae5f8a190652",
+          }
+          PREFIX = "https://github.com/simolus3/sqlite3.dart/releases/download/sqlite3-3.9.4/"
+          def require(v):
+              if not v:
+                  raise ValueError("public native artifact refused")
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs):
+                  return None
+          def request(url):
+              return urllib.request.Request(url,headers={
+                  "User-Agent":"Eduverse-QA-native-geometry",
+                  "Accept":"application/octet-stream",
+                  "Accept-Encoding":"identity"})
+          def validate_location(location):
+              require(type(location) is str and 0 < len(location) <= 16384
+                      and all(0x21 <= ord(c) <= 0x7e for c in location))
+              parsed = urllib.parse.urlsplit(location)
+              require(parsed.scheme == "https" and parsed.netloc == "release-assets.githubusercontent.com"
+                      and parsed.hostname == "release-assets.githubusercontent.com"
+                      and parsed.username is None and parsed.password is None and parsed.port is None
+                      and parsed.path.startswith("/") and parsed.query and not parsed.fragment
+                      and "\\" not in location)
+              return location
+          def open_asset(opener, url):
+              try:
+                  return opener.open(request(url),timeout=15),url
+              except urllib.error.HTTPError as error:
+                  try:
+                      require(error.code == 302 and error.geturl() == url)
+                      locations = error.headers.get_all("Location",[])
+                      require(len(locations) == 1)
+                      destination = validate_location(locations[0])
+                  finally:
+                      error.close()
+              # Exactly one provider-required redirect. No automatic redirect
+              # handler, cookies, auth, proxy, arbitrary destination or logs.
+              return opener.open(request(destination),timeout=15),destination
+          def deadline(*args):
+              raise TimeoutError("native artifact timeout")
+          try:
+              signal.signal(signal.SIGALRM,deadline)
+              private = Path(sys.argv[1])
+              require(private.is_absolute() and private.resolve(strict=True) == private
+                      and private.is_dir() and not list(private.iterdir()))
+              opener = urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect())
+              for name,digest in ASSETS.items():
+                  signal.alarm(90)
+                  response,expected_url = open_asset(opener,PREFIX+name)
+                  with response:
+                      require(response.status == 200 and response.geturl() == expected_url
+                              and response.headers.get("Content-Encoding","identity") == "identity")
+                      lengths = response.headers.get_all("Content-Length",[])
+                      require(len(lengths) <= 1)
+                      if lengths:
+                          require(re.fullmatch(r"[0-9]+",lengths[0]) is not None
+                                  and 0 < int(lengths[0]) <= LIMIT)
+                      payload = response.read(LIMIT+1)
+                      require(not lengths or len(payload) == int(lengths[0]))
+                  signal.alarm(0)
+                  require(0 < len(payload) <= LIMIT and hashlib.sha256(payload).hexdigest() == digest)
+                  with (private/name).open("xb") as stream:
+                      stream.write(payload)
+                  del payload
+          except Exception:
+              sys.exit("Public native artifact refusal; no qualification claim.")
+          print("NATIVE_GEOMETRY_PUBLIC_DIGESTS VERIFIED")
+          PY
+          "${local_env[@]}" /usr/bin/python3 -I -B "$source/verify_geometry.py" "$private/assets" "$GITHUB_WORKSPACE/candidate"
+          [[ -z "$(git -C "$GITHUB_WORKSPACE/control" status --porcelain --untracked-files=all)" ]]
+          [[ -z "$(git -C "$GITHUB_WORKSPACE/candidate" status --porcelain --untracked-files=all)" ]]
+          rm -rf -- "$private" >/dev/null 2>&1
+          [[ ! -e "$private" && ! -L "$private" ]]
+          trap - EXIT HUP INT TERM
+          printf '%s\n' 'NATIVE_GEOMETRY_SCRATCH_CLEANUP SUCCESS'
+          printf '%s\n' 'NATIVE_STATIC_GEOMETRY_WITNESS_PASS four exact attested artifact geometry checks only; no APK/AAB alignment, product, graph, legal, target build, runtime or device claim.'
