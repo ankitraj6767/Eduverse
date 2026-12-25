@@ -356,4 +356,37 @@ void main() {
     expect(posts(), 1);
     expect(points(), 1);
   });
+  test('explicit confirmed creation handoff independently rechecks the exact current private draft', () async {
+    final lease = await session.access();
+    await directory.verifySchoolNoticeCreationAccess(school, lease, cancel: CancelToken());
+    expect(posts(), 0);
+    expect(points(), 0);
+    final selected = await review();
+    expect(await confirm(selected), SchoolNoticeCreationOutcome.recorded);
+    final handoff = await directory.openCreatedSchoolNoticeDraftForEdit(school, selected, cancel: CancelToken());
+    expect(handoff.title, _title);
+    expect(handoff.body, _body);
+    expect(posts(), 1);
+    expect(points(), 2);
+    fixture.schoolWide = false;
+    await expectLater(directory.openCreatedSchoolNoticeDraftForEdit(
+      school, selected, cancel: CancelToken()), throwsA(isA<DirectoryFailure>()));
+    expect(posts(), 1);
+    expect(points(), 2);
+  });
+
+  test('created draft handoff cannot revive changed or different current record', () async {
+    final selected = await review();
+    expect(await confirm(selected), SchoolNoticeCreationOutcome.recorded);
+    fixture.mode = 'point different revision';
+    await expectLater(directory.openCreatedSchoolNoticeDraftForEdit(
+      school, selected, cancel: CancelToken()), throwsA(isA<DirectoryFailure>()));
+    expect(selected.verifiedDraft, isNull);
+    fixture.mode = 'good';
+    await expectLater(directory.openCreatedSchoolNoticeDraftForEdit(
+      school, selected, cancel: CancelToken()), throwsA(isA<DirectoryFailure>()));
+    expect(posts(), 1);
+    expect(points(), 2);
+  });
+
 }

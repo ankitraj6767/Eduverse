@@ -74,14 +74,16 @@ void main() {
   late Dio dio;
   late SchoolDirectory directory;
   late WorkspaceSession session;
+  late DateTime clock;
   final a = SchoolMembership.fromJson(_a);
   final b = SchoolMembership.fromJson(_b);
 
   setUp(() {
     dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'));
+    clock = now;
     session = WorkspaceSession(
       FakeAuth()..onRefresh = (_) => issued('grade-rotated', expires: 600),
-      MemoryVault(), now: () => now,
+      MemoryVault(), now: () => clock,
     );
     dio.interceptors.add(InterceptorsWrapper(onResponse: (response, handler) {
       response.headers.set('Cache-Control', 'no-store');
@@ -300,8 +302,11 @@ void main() {
         await tester.enterText(find.byType(TextField).at(0), '100');
         await tester.enterText(find.byType(TextField).at(1), '100');
         final check = find.text('Check example grade');
-        await tester.ensureVisible(check);
-        await tester.tap(check);
+        await tester.pumpAndSettle();
+        await Scrollable.ensureVisible(tester.element(check), alignment: 0.5);
+        await tester.pumpAndSettle();
+        expect(check.hitTestable(), findsOneWidget);
+        await tester.tap(check.hitTestable());
         await tester.pumpAndSettle();
         expect(find.text('Example grade: Distinction'), findsOneWidget);
       }
@@ -634,4 +639,207 @@ void main() {
     expect(bands.map((b) => b.minimumPercent), ['66.01%','0%']);
     expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
   });
+  Future<void> tapGrade(WidgetTester tester, String text, {double step = 100}) async {
+    final target = find.text(text).hitTestable();
+    await tester.scrollUntilVisible(target, step, scrollable: find.byType(Scrollable).first);
+    await tester.tap(target);
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> enterGrade(WidgetTester tester, String label, String value) async {
+    final field = find.widgetWithText(TextField, label);
+    await tester.scrollUntilVisible(field, 100, scrollable: find.byType(Scrollable).first);
+    await tester.enterText(field, value);
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> fillGrade(WidgetTester tester, {required bool initial}) async {
+    if (initial) await enterGrade(tester, 'Scale key', 'new-scale');
+    await enterGrade(tester, 'New scale label', ' New scale ');
+    await enterGrade(tester, 'Band 1 minimum percent', '99.99');
+    await enterGrade(tester, 'Band 1 grade label', 'High');
+    await tapGrade(tester, 'Add grading band');
+    await enterGrade(tester, 'Band 2 minimum percent', '0');
+    await enterGrade(tester, 'Band 2 grade label', 'Base');
+    await tapGrade(tester, 'Review proposed version');
+  }
+
+  for (final initial in [true, false]) {
+    testWidgets('deliberate ${initial ? 'initial' : 'next'} grade version: exact review then one CAS', (tester) async {
+      Map<String, Object?>? saved;
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == membershipPath) return (200, [_a]);
+        if (r.path == _aList && r.method == 'GET') return (200, [_row(1)]);
+        if (r.path == _detail) return (200, _exact());
+        if (r.path == _aList && r.method == 'POST') {
+          final input = jsonDecode(r.data as String) as Map<String, Object?>;
+          saved = {
+            'id': _id(2), 'key': input['key'], 'label': input['label'],
+            'version': (input['expectedVersion'] as int) + 1, 'bands': input['bands'],
+          };
+          return (201, saved);
+        }
+        if (r.path == '$_aList/${_id(2)}') return (200, saved);
+        return (404, null);
+      });
+      await mount(tester, adapter);
+      await open(tester, 'Oak Grove');
+      if (initial) {
+        await tapGrade(tester, 'Review an initial grading scale version');
+      } else {
+        await tester.tap(find.text('School scale 1'));
+        await tester.pumpAndSettle();
+        await tapGrade(tester, 'Review a next grading scale version');
+        expect(find.textContaining('Selected existing version:'), findsOneWidget);
+        expect(find.widgetWithText(TextField, 'Scale key'), findsNothing);
+      }
+      await fillGrade(tester, initial: initial);
+      expect(find.text('Expected current version: ${initial ? 0 : 2}'), findsOneWidget);
+      expect(adapter.requests.where((r) => r.method == 'POST'), isEmpty);
+      await tapGrade(tester, 'I confirm this exact immutable version.');
+      await tapGrade(tester, 'Confirm version creation');
+      expect(find.text('New immutable grading scale version recorded.'), findsOneWidget);
+      final write = adapter.requests.singleWhere((r) => r.method == 'POST');
+      expect(jsonDecode(write.data as String), {
+        'key': initial ? 'new-scale' : 'scale-1', 'label': 'New scale',
+        'expectedVersion': initial ? 0 : 2,
+        'bands': [
+          {'minimumPercent': 99.99, 'gradeLabel': 'High'},
+          {'minimumPercent': 0, 'gradeLabel': 'Base'},
+        ],
+      });
+      expect(adapter.requests.where((r) => r.path == '$_aList/${_id(2)}'), hasLength(1));
+      expect(adapter.requests.where((r) => r.path == _aList && r.method == 'GET'), hasLength(1));
+      expect(find.text('Confirm version creation'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('uncertain grade receipt permits only known exact GET check', (tester) async {
+    Map<String, Object?>? saved;
+    var failPoint = true;
+    final adapter = DirectoryAdapter((r) {
+      if (r.path == membershipPath) return (200, [_a]);
+      if (r.path == _aList && r.method == 'GET') return (200, [_row(1)]);
+      if (r.path == _aList && r.method == 'POST') {
+        final input = jsonDecode(r.data as String) as Map<String, Object?>;
+        saved = {'id': _id(2), 'key': input['key'], 'label': input['label'], 'version': 1, 'bands': input['bands']};
+        return (201, saved);
+      }
+      if (r.path == '$_aList/${_id(2)}') return failPoint ? (503, null) : (200, saved);
+      return (404, null);
+    });
+    await mount(tester, adapter);
+    await open(tester, 'Oak Grove');
+    await tapGrade(tester, 'Review an initial grading scale version');
+    await fillGrade(tester, initial: true);
+    await tapGrade(tester, 'I confirm this exact immutable version.');
+    await tapGrade(tester, 'Confirm version creation');
+    expect(find.textContaining('Do not submit again.'), findsOneWidget);
+    expect(find.text('Confirm version creation'), findsNothing);
+    failPoint = false;
+    await tapGrade(tester, 'Check exact recorded version');
+    expect(find.textContaining('not proof of the original submission response'), findsOneWidget);
+    expect(adapter.requests.where((r) => r.method == 'POST'), hasLength(1));
+    expect(adapter.requests.where((r) => r.path == _aList && r.method == 'GET'), hasLength(1));
+    expect(adapter.requests.where((r) => r.path == '$_aList/${_id(2)}'), hasLength(2));
+    expect(find.text('Check exact recorded version'), findsNothing);
+  });
+
+  for (final loss in ['rotation', 'raw suspension', 'idle expiry']) {
+    testWidgets('reviewed grade proposal clears on $loss without a write or automatic read', (tester) async {
+      final adapter = DirectoryAdapter((r) => switch (r.path) {
+        membershipPath => (200, [_a]),
+        _aList => (200, [_row(1)]),
+        _detail => (200, _exact()),
+        _ => (404, null),
+      });
+      await mount(tester, adapter);
+      await open(tester, 'Oak Grove');
+      await tapGrade(tester, 'Review an initial grading scale version');
+      await fillGrade(tester, initial: true);
+      expect(find.text('Proposed label: New scale'), findsOneWidget);
+      final before = adapter.requests.length;
+      if (loss == 'rotation') {
+        final old = await session.access();
+        await session.access(rejected: old);
+      } else if (loss == 'raw suspension') {
+        session.suspendProtectedReads();
+      } else {
+        clock = clock.add(const Duration(days: 1));
+        await tester.pump(const Duration(milliseconds: 300));
+      }
+      await tester.pumpAndSettle();
+      expect(find.text('Grading scale review access changed'), findsOneWidget);
+      expect(find.text('Proposed label: New scale'), findsNothing);
+      expect(find.text('Confirm version creation'), findsNothing);
+      expect(find.byType(TextField), findsNothing);
+      expect(adapter.requests, hasLength(before));
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('invalid manual coverage cannot reach review or send', (tester) async {
+    final adapter = DirectoryAdapter((r) => switch (r.path) {
+      membershipPath => (200, [_a]),
+      _aList => (200, [_row(1)]),
+      _ => (404, null),
+    });
+    await mount(tester, adapter);
+    await open(tester, 'Oak Grove');
+    await tapGrade(tester, 'Review an initial grading scale version');
+    await enterGrade(tester, 'Scale key', 'new-scale');
+    await enterGrade(tester, 'New scale label', 'New scale');
+    await enterGrade(tester, 'Band 1 minimum percent', '90.01');
+    await enterGrade(tester, 'Band 1 grade label', 'High');
+    final before = adapter.requests.length;
+    await tapGrade(tester, 'Review proposed version');
+    expect(find.textContaining('Review unavailable.'), findsOneWidget);
+    expect(find.text('Confirm version creation'), findsNothing);
+    expect(adapter.requests, hasLength(before));
+  });
+
+  testWidgets('held version POST after bearer rotation cannot expose receipt or resend', (tester) async {
+    final held = Completer<(int, Object?)>();
+    Map<String, Object?>? saved;
+    final adapter = DirectoryAdapter((r) {
+      if (r.path == membershipPath) return (200, [_a]);
+      if (r.path == _aList && r.method == 'GET') return (200, [_row(1)]);
+      if (r.path == _aList && r.method == 'POST') {
+        final input = jsonDecode(r.data as String) as Map<String, Object?>;
+        saved = {'id': _id(2), 'key': input['key'], 'label': input['label'], 'version': 1, 'bands': input['bands']};
+        return held.future;
+      }
+      if (r.path == '$_aList/${_id(2)}') return (200, saved);
+      return (404, null);
+    });
+    await mount(tester, adapter);
+    await open(tester, 'Oak Grove');
+    await tapGrade(tester, 'Review an initial grading scale version');
+    await fillGrade(tester, initial: true);
+    await tapGrade(tester, 'I confirm this exact immutable version.');
+    final button = find.text('Confirm version creation').hitTestable();
+    await tester.scrollUntilVisible(button, 100, scrollable: find.byType(Scrollable).first);
+    await tester.tap(button);
+    for (var i = 0; i < 20 && adapter.requests.last.method != 'POST'; i++) {
+      await tester.pump(const Duration(milliseconds: 25));
+    }
+    final write = adapter.requests.last;
+    expect(write.method, 'POST');
+    final before = adapter.requests.length;
+    final old = await session.access();
+    await session.access(rejected: old);
+    await tester.pumpAndSettle();
+    expect(find.text('Grading scale review access changed'), findsOneWidget);
+    held.complete((201, saved));
+    await tester.pumpAndSettle();
+    expect(find.text('New immutable grading scale version recorded.'), findsNothing);
+    expect(find.text('Confirm version creation'), findsNothing);
+    expect(find.text('Check exact recorded version'), findsNothing);
+    expect(adapter.requests, hasLength(before));
+    expect(adapter.requests.where((r) => r.method == 'POST'), hasLength(1));
+    expect(adapter.requests.where((r) => r.path == '$_aList/${_id(2)}'), isEmpty);
+  });
+
 }

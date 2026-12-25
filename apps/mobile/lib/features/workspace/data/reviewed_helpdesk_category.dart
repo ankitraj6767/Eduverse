@@ -510,6 +510,22 @@ extension ReviewedHelpdeskCategoryCreationDirectory on SchoolDirectory {
     }
   }
 
+  /// Gate a separate creation pane before any user input or review is shown.
+  Future<void> verifyHelpdeskCategoryCreationAccess(
+    SchoolMembership school, AccessLease lease, {
+      required CancelToken cancel,
+    }) async {
+    final scope = _categoryEditScope(school);
+    await _withStaffFollowupTransport(cancel, (request) async {
+      final reader = _HelpdeskCategoryCreationReader(this, school, scope, lease, request);
+      await reader.prove();
+    });
+    if (cancel.isCancelled || scope != _categoryEditScope(school) ||
+        !_session.isCurrentBearer(lease)) {
+      throw _forbidden;
+    }
+  }
+
   bool canConfirmHelpdeskCategoryCreation(
     SchoolMembership school, ReviewedHelpdeskCategoryCreation review,
   ) => !review._attempted && !review._busy && !review._finished &&

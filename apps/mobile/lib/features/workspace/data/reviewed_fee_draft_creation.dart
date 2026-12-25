@@ -1,5 +1,6 @@
 part of 'school_directory.dart';
 
+typedef FeeDraftCurrency = FeeCurrency;
 typedef FeeDraftInstallment = ({String label,String dueOn,int amountMinor});
 enum FeeDraftCreationOutcome {notSent,uncertain,recorded,observed}
 
@@ -157,6 +158,26 @@ extension ReviewedFeeDraftCreationDirectory on SchoolDirectory{
     try{return await _session.access();}
     on NoWorkspaceSession{throw _signedOut;}
   }
+  Future<({List<AcademicYear> years,List<FeeCurrency> currencies})> feeDraftCreationOptions(
+      SchoolMembership school,AccessLease lease,{required CancelToken cancel})async{
+    final reader=_FeeDraftCreationReader(this,school,lease,cancel);
+    await reader.prove();
+    final years=await reader.years(),currencies=await reader.currencies();
+    await reader.prove();reader.current();
+    return (years:years,currencies:currencies);
+  }
+  Future<List<AcademicClass>> feeDraftCreationClasses(SchoolMembership school,AccessLease lease,
+      AcademicYear year,{required CancelToken cancel})async{
+    final reader=_FeeDraftCreationReader(this,school,lease,cancel);
+    await reader.prove();
+    if(year._schoolId!=school.id||year._discoveryScope!=_academicDiscoveryScope(school)){
+      throw _forbidden;
+    }
+    await reader.proveYear(year);
+    final rows=await reader.classes(year);
+    await reader.prove();reader.current();
+    return rows;
+  }
   Future<List<FeeCurrency>> feeDraftCreationCurrencies(SchoolMembership school,{required CancelToken cancel})async{
     if(!canReviewFeeDraftCreation(school))throw _forbidden;
     final lease=await _feeDraftAccess();
@@ -275,21 +296,27 @@ final class _FeeDraftCreationReader{
     wire._end();current();
     return List.unmodifiable(rows);
   }
+  Future<List<AcademicYear>> years()async{
+    final scope=directory._academicDiscoveryScope(school);
+    return _AcademicCatalogueWire(await read('$schoolBase/academic-years',262144))
+      .read(const {'id','label','startsOn','endsOn'},200,(row)=>AcademicYear._parse(scope,school.id,row));
+  }
+  Future<void> proveYear(AcademicYear year)async{
+    final exact=(await years()).where((y)=>y.id==year.id);
+    // Positive exact selection only: a missing row in a bounded catalogue is not an absence proof.
+    if(exact.length!=1||exact.single.label!=year.label||exact.single.startsOn!=year.startsOn||
+        exact.single.endsOn!=year.endsOn){throw _forbidden;}
+  }
+  Future<List<AcademicClass>> classes(AcademicYear year)async=>
+    _AcademicCatalogueWire(await read('$schoolBase/academic-years/${_comparisonId(year.id)}/classes',524288))
+      .read(const {'id','yearId','label','section'},400,(row)=>AcademicClass._parse(year,row));
   Future<void> proveSelection(ReviewedFeeDraftProposal p)async{
     await prove();
     if(!directory._feeDraftSelected(school,p))throw _forbidden;
-    final scope=p.year._discoveryScope;
-    final years=_AcademicCatalogueWire(await read('$schoolBase/academic-years',262144))
-      .read(const {'id','label','startsOn','endsOn'},200,(row)=>AcademicYear._parse(scope,school.id,row));
-    final exact=years.where((y)=>y.id==p.year.id);
-    // A positive exact selection only: a missing row in a bounded catalogue is not an absence proof.
-    if(exact.length!=1||exact.single.label!=p.year.label||exact.single.startsOn!=p.year.startsOn||
-        exact.single.endsOn!=p.year.endsOn){throw _forbidden;}
+    await proveYear(p.year);
     final selected=p.selectedClass;
     if(selected!=null){
-      final classes=_AcademicCatalogueWire(await read('$schoolBase/academic-years/${_comparisonId(p.year.id)}/classes',524288))
-        .read(const {'id','yearId','label','section'},400,(row)=>AcademicClass._parse(p.year,row));
-      final matches=classes.where((c)=>c.id==selected.id);
+      final matches=(await classes(p.year)).where((c)=>c.id==selected.id);
       if(matches.length!=1||matches.single.label!=selected.label||matches.single.section!=selected.section)throw _forbidden;
     }
     final choices=await currencies();

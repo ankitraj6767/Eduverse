@@ -1,5 +1,9 @@
 import 'dart:async';
 import 'package:dio/dio.dart';
+import 'package:eduverse_mobile/app/eduverse_app.dart';
+import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart' show Scrollable, ScrollableState, TextField, FilledButton, OutlinedButton;
 import 'package:eduverse_mobile/features/workspace/auth/workspace_session.dart';
 import 'package:eduverse_mobile/features/workspace/data/fee_currency.dart';
 import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
@@ -27,6 +31,8 @@ const _wireLines=[
 
 void main(){
   late WorkspaceSession session;
+  late DateTime clock;
+  bool allowList=false;
   late SchoolDirectory directory;
   late Dio dio;
   late DirectoryAdapter api;
@@ -42,13 +48,15 @@ void main(){
   Completer<void>? postStarted;
 
   setUp(()async{
-    session=WorkspaceSession(FakeAuth()..onRefresh=(_)=>issued('access-rotated',expires:600),MemoryVault(),now:()=>now);
+    clock=now;allowList=false;
+    session=WorkspaceSession(FakeAuth()..onRefresh=(_)=>issued('access-rotated',expires:600),MemoryVault(),now:()=>clock);
     dio=Dio(BaseOptions(baseUrl:'https://api.example.test'));directory=SchoolDirectory(dio,session);
     members=[_manage];years=[_yearRow];classes=[_classRow];currencies=[..._currencyRows];
     saved=null;receiptOverride=null;pointOverride=null;postStatus=201;pointStatus=200;unsafePost=false;downgradePost=false;
     cancelAtLastProof=null;reviewProofResponses=0;
     heldPost=null;postStarted=null;
     api=DirectoryAdapter((r){
+      if(r.path==_base&&r.method=='GET'&&allowList)return (200,[]);
       if(r.path==_base&&r.method=='POST'){
         final body=r.data as Map<String,Object?>;
         final lines=(body['lines']! as List).cast<Map<String,Object?>>();
@@ -279,5 +287,203 @@ void main(){
     expect(await pending,FeeDraftCreationOutcome.uncertain);
     expect(r.mayCheck,isFalse);expect(await check(r),FeeDraftCreationOutcome.uncertain);
     expect(posts(),1);expect(points(),0);expect(scans(),0);
+  });
+
+  Future<Finder> visible(WidgetTester tester,Finder finder,{double step=120})async{
+    if(finder.hitTestable().evaluate().isEmpty){
+      if(finder.evaluate().length==1){
+        await tester.ensureVisible(finder);await tester.pump();
+      }else{
+        await tester.scrollUntilVisible(finder,step,scrollable:find.byType(Scrollable).first,maxScrolls:100);
+        await tester.pump();
+      }
+    }
+    expect(finder.hitTestable(),findsOneWidget);
+    return finder.hitTestable();
+  }
+  Future<void> tap(WidgetTester tester,String label,{double step=120})async{
+    await tester.tap(await visible(tester,find.text(label),step:step));
+    await tester.pumpAndSettle();
+  }
+  Future<void> enter(WidgetTester tester,String label,String value)async{
+    await tester.enterText(await visible(tester,find.widgetWithText(TextField,label)),value);
+    await tester.pumpAndSettle();
+  }
+  Future<void> mountCreation(WidgetTester tester,{bool open=true})async{
+    allowList=true;
+    await tester.pumpWidget(ProviderScope(overrides:[
+      workspaceProvider.overrideWithValue(WorkspaceRuntime(session,directory)),
+    ],child:const EduverseApp(initialLocation:'/workspace')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Oak Grove'));await tester.pumpAndSettle();
+    await tap(tester,'Fee plans');
+    if(open){await tap(tester,'Review new fee plan draft');}
+  }
+  Future<void> choose(WidgetTester tester,{bool withClass=true})async{
+    await tap(tester,'Select exact academic year');
+    await tap(tester,'Reviewed academic year');
+    if(withClass){await tap(tester,'Select exact class');}
+    await tap(tester,withClass?'Reviewed class · A':'Choose whole selected year');
+    await tap(tester,'Select verified currency');
+    await tap(tester,'INR · 2 decimals');
+  }
+  Future<void> form(WidgetTester tester,{bool two=true})async{
+    await enter(tester,'Draft fee plan label',' New tuition ');
+    await enter(tester,'Installment 1 label',' First installment ');
+    await enter(tester,'Installment 1 due date (YYYY-MM-DD)','2028-02-29');
+    await enter(tester,'Installment 1 amount (INR)','123.45');
+    if(two){
+      await tap(tester,'Add installment');
+      await enter(tester,'Installment 2 label','Second installment');
+      await enter(tester,'Installment 2 due date (YYYY-MM-DD)','2028-06-01');
+      await enter(tester,'Installment 2 amount (INR)','2.50');
+    }
+    await tap(tester,'Review exact fee plan draft');
+    final scroll=tester.state<ScrollableState>(find.byType(Scrollable).first);
+    scroll.position.jumpTo(scroll.position.minScrollExtent);
+    await tester.pumpAndSettle();
+  }
+
+  for(final withClass in [true,false]){
+    testWidgets('exact ${withClass?'class':'year-only'} fee draft review and private receipt only',(tester)async{
+      await mountCreation(tester);
+      await choose(tester,withClass:withClass);
+      await form(tester);
+      expect(find.text('Exact reviewed unpublished plan'),findsOneWidget);
+      expect(find.text('Label: New tuition'),findsOneWidget);
+      await visible(tester,find.text('Planned total: INR 125.95'));
+      expect(posts(),0);
+      final button=find.widgetWithText(FilledButton,'Create reviewed fee plan draft');
+      await visible(tester,button);
+      expect(tester.widget<FilledButton>(button).onPressed,isNull);
+      await tap(tester,'I confirm creating this exact unpublished plan once.',step:-120);
+      await tap(tester,'Create reviewed fee plan draft');
+      expect(find.text('Exact unpublished fee plan draft confirmed by private receipt and read-back.'),findsOneWidget);
+      final write=api.requests.singleWhere((r)=>r.method=='POST');
+      expect(write.data,{
+        'yearId':_year,'classId':withClass?_class:null,'label':'New tuition','currency':'INR','lines':_wireLines,
+      });
+      expect(posts(),1);expect(points(),1);expect(scans(),1);
+      expect(find.text('Create reviewed fee plan draft'),findsNothing);
+      expect(find.text('Check exact known fee draft only'),findsNothing);
+    });
+  }
+
+  testWidgets('uncertain known fee draft allows exact point check only, no resend or scan',(tester)async{
+    await mountCreation(tester);await choose(tester);await form(tester);
+    pointStatus=503;
+    await tap(tester,'I confirm creating this exact unpublished plan once.');
+    await tap(tester,'Create reviewed fee plan draft');
+    expect(find.textContaining('Do not resend or search by label.'),findsOneWidget);
+    expect(posts(),1);expect(points(),1);expect(scans(),1);
+    pointStatus=200;
+    await tap(tester,'Check exact known fee draft only');
+    expect(find.textContaining('does not prove which request created it.'),findsOneWidget);
+    expect(posts(),1);expect(points(),2);expect(scans(),1);
+    expect(find.text('Create reviewed fee plan draft'),findsNothing);
+  });
+
+  testWidgets('unknown private receipt has no check or resend',(tester)async{
+    await mountCreation(tester);await choose(tester);await form(tester);
+    postStatus=503;
+    await tap(tester,'I confirm creating this exact unpublished plan once.');
+    await tap(tester,'Create reviewed fee plan draft');
+    expect(find.textContaining('Do not resend or search by label.'),findsOneWidget);
+    expect(find.text('Check exact known fee draft only'),findsNothing);
+    expect(find.text('Create reviewed fee plan draft'),findsNothing);
+    expect(posts(),1);expect(points(),0);expect(scans(),1);
+  });
+
+  for(final loss in ['raw suspension','rotation','idle expiry']){
+    testWidgets('fee draft review clears on $loss without traffic',(tester)async{
+      await mountCreation(tester);await choose(tester);await form(tester);
+      expect(find.text('Label: New tuition'),findsOneWidget);
+      final before=api.requests.length;
+      if(loss=='raw suspension'){
+        session.suspendProtectedReads();
+      }else if(loss=='rotation'){
+        final old=await session.access();await session.access(rejected:old);
+      }else{
+        clock=now.add(const Duration(days:1));
+        await tester.pump(const Duration(milliseconds:300));
+      }
+      await tester.pumpAndSettle();
+      expect(find.text('Label: New tuition'),findsNothing);
+      expect(find.text('Create reviewed fee plan draft'),findsNothing);
+      expect(find.byType(TextField),findsNothing);
+      expect(posts(),0);expect(api.requests.length,before);
+    });
+  }
+
+  testWidgets('close clears owned input before next frame and stale review is inert',(tester)async{
+    await mountCreation(tester);await choose(tester);
+    final label=find.widgetWithText(TextField,'Draft fee plan label');
+    await enter(tester,'Draft fee plan label','SECRET DRAFT');
+    final controller=tester.widget<TextField>(label).controller!;
+    final review=tester.widget<FilledButton>(await visible(tester,
+      find.widgetWithText(FilledButton,'Review exact fee plan draft'))).onPressed!;
+    final close=tester.widget<OutlinedButton>(await visible(tester,
+      find.widgetWithText(OutlinedButton,'Return to fee plans'),step:-120)).onPressed!;
+    final before=api.requests.length;
+    close();
+    expect(controller.text,isEmpty);
+    review();
+    expect(api.requests.length,before);expect(posts(),0);
+    await tester.pumpAndSettle();
+    expect(find.text('SECRET DRAFT'),findsNothing);
+  });
+
+  testWidgets('idle expiry clears owned draft before the next frame',(tester)async{
+    await mountCreation(tester);await choose(tester);
+    final label=find.widgetWithText(TextField,'Draft fee plan label');
+    await enter(tester,'Draft fee plan label','SECRET DRAFT');
+    final controller=tester.widget<TextField>(label).controller!;
+    final review=tester.widget<FilledButton>(await visible(tester,
+      find.widgetWithText(FilledButton,'Review exact fee plan draft'))).onPressed!;
+    final before=api.requests.length;
+    (String,int,int)? beforeFrame;
+    clock=now.add(const Duration(days:1));
+    Timer(const Duration(milliseconds:300),(){
+      final text=controller.text;
+      review();
+      beforeFrame=(text,api.requests.length,posts());
+    });
+    await tester.pump(const Duration(milliseconds:300));
+    expect(beforeFrame,('',before,0));
+    await tester.pumpAndSettle();
+    expect(find.byType(TextField),findsNothing);
+  });
+
+  testWidgets('raw access loss while exact year options expanded hides them and stale selection cannot read',(tester)async{
+    await mountCreation(tester);
+    await tap(tester,'Select exact academic year');
+    final choice=tester.widget<OutlinedButton>(await visible(tester,
+      find.widgetWithText(OutlinedButton,'Reviewed academic year'))).onPressed!;
+    final before=api.requests.length;
+    session.suspendProtectedReads();
+    choice();
+    await tester.pumpAndSettle();
+    expect(find.text('Reviewed academic year'),findsNothing);
+    expect(find.text('Select exact class'),findsNothing);
+    expect(find.byType(TextField),findsNothing);
+    expect(posts(),0);expect(api.requests.length,before);
+  });
+
+  testWidgets('read only cannot enter fee creation',(tester)async{
+    members=[_readOnly];
+    await mountCreation(tester,open:false);
+    expect(find.text('Review new fee plan draft'),findsNothing);
+    expect(posts(),0);
+    expect(api.requests.where((r)=>r.path==_years||r.path=='$_base/currencies'),isEmpty);
+  });
+
+  testWidgets('fresh gate revocation fails before displaying any proposal fields',(tester)async{
+    await mountCreation(tester,open:false);
+    members=[_readOnly];
+    await tap(tester,'Review new fee plan draft');
+    expect(find.text('Fee plan draft creation unavailable'),findsOneWidget);
+    expect(find.byType(TextField),findsNothing);
+    expect(posts(),0);
+    expect(api.requests.where((r)=>r.path==_years||r.path=='$_base/currencies'),isEmpty);
   });
 }

@@ -12,7 +12,10 @@ class _FeePlansWithReceiptSummary extends StatefulWidget {
 }
 
 class _FeePlansWithReceiptSummaryState extends State<_FeePlansWithReceiptSummary> {
-  bool _showSummary = false;
+  bool _showSummary = false, _showCreation = false;
+  final _creation = GlobalKey<_FeeDraftCreationPaneState>();
+
+  bool get _canCreate => widget.runtime.directory.canReviewFeeDraftCreation(widget.school);
 
   @override
   void didUpdateWidget(covariant _FeePlansWithReceiptSummary oldWidget) {
@@ -21,11 +24,27 @@ class _FeePlansWithReceiptSummaryState extends State<_FeePlansWithReceiptSummary
         !identical(oldWidget.runtime,widget.runtime) || !widget.school.permissions.contains('fees.read')) {
       _showSummary = false;
     }
+    if (!identical(oldWidget.school,widget.school) ||
+        !identical(oldWidget.runtime,widget.runtime) || !_canCreate) {
+      _creation.currentState?._retire();
+      _showCreation = false;
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final school = widget.school, runtime = widget.runtime;
+    if (_showCreation && !_canCreate) {
+      _creation.currentState?._retire();
+      _showCreation=false;
+    }
+    if (_showCreation && _canCreate) {
+      return _FeeDraftCreationPane(key:_creation,school:school,runtime:runtime,
+        close:(){
+          _creation.currentState?._retire();
+          if(mounted)setState(()=>_showCreation=false);
+        });
+    }
     if (_showSummary && school.permissions.contains('fees.read')) {
       return _RecordedFeeReceiptSummaryView(school:school,runtime:runtime,
         onBack:()=>setState(()=>_showSummary=false));
@@ -33,6 +52,7 @@ class _FeePlansWithReceiptSummaryState extends State<_FeePlansWithReceiptSummary
     return _FeePlansView(
       key:ValueKey(('fee-plans',school.id)),
       school:school,runtime:runtime,select:widget.select,
+      openCreation:_canCreate?()=>setState(()=>_showCreation=true):null,
       openSummary:school.permissions.contains('fees.read')
         ?()=>setState(()=>_showSummary=true):null);
   }
@@ -44,13 +64,14 @@ class _FeePlansView extends StatelessWidget {
     required this.runtime,
     required this.select,
     required this.openSummary,
+    required this.openCreation,
     super.key,
   });
 
   final SchoolMembership school;
   final WorkspaceRuntime runtime;
   final ValueChanged<FeePlanLink> select;
-  final VoidCallback? openSummary;
+  final VoidCallback? openSummary, openCreation;
 
   @override
   Widget build(BuildContext context) =>
@@ -63,13 +84,15 @@ class _FeePlansView extends StatelessWidget {
           count: data.plans.length + 3,
           item: (_, index) {
             if (index == 0) {
-              if (openSummary == null) {
+              if (openSummary == null && openCreation == null) {
                 return _Heading('Fee plans', '${school.displayName} · Read only');
               }
               return Column(crossAxisAlignment:CrossAxisAlignment.start,spacing:8,children:[
                 _Heading('Fee plans', '${school.displayName} · Read only'),
                 if(openSummary!=null)
                   OutlinedButton(onPressed:openSummary,child:const Text('Recorded offline receipt summary')),
+                if(openCreation!=null)
+                  OutlinedButton(onPressed:openCreation,child:const Text('Review new fee plan draft')),
               ]);
             }
             if (index == 1) {
@@ -352,3 +375,306 @@ class _FeePublicationPaneState extends State<_FeePublicationPane> {
     ]);
   }
 }
+
+class _FeeDraftLineFields {
+  final label=TextEditingController(), date=TextEditingController(), amount=TextEditingController();
+  void clear(){label.clear();date.clear();amount.clear();}
+  void dispose(){label.dispose();date.dispose();amount.dispose();}
+}
+
+class _FeeDraftCreationPane extends StatefulWidget {
+  const _FeeDraftCreationPane({super.key,required this.school,required this.runtime,required this.close});
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+  final VoidCallback close;
+  @override
+  State<_FeeDraftCreationPane> createState()=>_FeeDraftCreationPaneState();
+}
+
+class _FeeDraftCreationPaneState extends State<_FeeDraftCreationPane> {
+  late final _school=widget.school;
+  late final _runtime=widget.runtime;
+  late final _session=_runtime.session;
+  late final _generation=_session.generation;
+  late final _epoch=_session.protectedReadEpoch;
+  final _lifetime=CancelToken();
+  final _label=TextEditingController();
+  final _lines=<_FeeDraftLineFields>[_FeeDraftLineFields()];
+  List<AcademicYear> _years=[];
+  List<AcademicClass> _classes=[];
+  List<FeeDraftCurrency> _currencies=[];
+  AcademicYear? _year;
+  AcademicClass? _selectedClass;
+  FeeDraftCurrency? _currency;
+  AccessLease? _lease;
+  VoidCallback? _cleanup;
+  Timer? _expiry;
+  CancelToken? _pending;
+  ReviewedFeeDraftCreation? _review;
+  FeeDraftCreationOutcome? _outcome;
+  bool _retired=false,_loading=true,_wholeYear=false,_confirmed=false,_invalid=false,_attempted=false;
+  bool _showYears=false,_showClasses=false,_showCurrencies=false;
+
+  bool get _scope=>mounted&&!_retired&&!_lifetime.isCancelled&&
+    identical(widget.school,_school)&&identical(widget.runtime,_runtime)&&
+    _session.generation==_generation&&_session.protectedReadEpoch==_epoch&&
+    _runtime.directory.canReviewFeeDraftCreation(_school);
+  bool get _current=>_scope&&_lease!=null&&_session.isCurrentBearer(_lease!);
+  bool _owns(CancelToken request)=>_current&&identical(_pending,request)&&!request.isCancelled;
+
+  @override
+  void initState(){
+    super.initState();
+    _session.addListener(_changed);
+    WidgetsBinding.instance.addPostFrameCallback((_)=>_open());
+  }
+
+  void _clearInputs(){
+    _label.clear();
+    for(final line in _lines){line.clear();}
+    _confirmed=false;_invalid=false;
+  }
+
+  void _retire(){
+    if(_retired)return;
+    _retired=true;
+    _expiry?.cancel();_expiry=null;
+    _cleanup?.call();_cleanup=null;
+    _lifetime.cancel();
+    _pending?.cancel();_pending=null;
+    _review?.forget();_review=null;_outcome=null;
+    _lease=null;_year=null;_selectedClass=null;_currency=null;
+    _years=[];_classes=[];_currencies=[];_wholeYear=false;
+    _showYears=false;_showClasses=false;_showCurrencies=false;
+    _clearInputs();
+  }
+
+  void _changed(){
+    if(mounted&&!_retired&&(!_scope||(_lease!=null&&!_current))){
+      setState(_retire);
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _FeeDraftCreationPane oldWidget){
+    super.didUpdateWidget(oldWidget);
+    if(!_scope){_retire();}
+  }
+
+  @override
+  void dispose(){
+    _session.removeListener(_changed);
+    _retire();
+    _label.dispose();
+    for(final line in _lines){line.dispose();}
+    super.dispose();
+  }
+
+  void _close(){
+    if(!mounted)return;
+    _retire();
+    widget.close();
+  }
+
+  Future<void> _open()async{
+    if(!_scope)return;
+    try{
+      final lease=await _session.access();
+      if(!_scope||!_session.isCurrentBearer(lease)){throw const NoWorkspaceSession();}
+      _lease=lease;
+      _cleanup=_session.registerAccessCleanup(lease,(){
+        if(mounted&&!_retired)setState(_retire);
+      });
+      _expiry=Timer.periodic(const Duration(milliseconds:250),(_)=>_changed());
+      final options=await _runtime.directory.feeDraftCreationOptions(_school,lease,cancel:_lifetime);
+      if(!_current)return;
+      setState((){
+        _years=options.years;_currencies=options.currencies;_loading=false;
+      });
+    }catch(_){
+      if(mounted&&!_retired)setState(_retire);
+    }
+  }
+
+  Future<void> _chooseYear(AcademicYear? year)async{
+    if(!_current||_pending!=null||_review!=null||_attempted||year==null||
+        !_years.any((value)=>identical(value,year))){return;}
+    final lease=_lease!,request=CancelToken();
+    setState((){
+      _year=year;_classes=[];_selectedClass=null;_wholeYear=false;
+      _showYears=false;_showClasses=false;_clearInputs();_pending=request;
+    });
+    try{
+      final rows=await _runtime.directory.feeDraftCreationClasses(_school,lease,year,cancel:request);
+      if(!_owns(request))return;
+      setState((){_classes=rows;_pending=null;});
+    }catch(_){
+      if(_owns(request))setState(_retire);
+    }
+  }
+
+  void _chooseScope(AcademicClass? selected,{required bool wholeYear}){
+    if(!_current||_pending!=null||_review!=null||_attempted||_year==null||
+        (!wholeYear&&(selected==null||!_classes.any((value)=>identical(value,selected))))){return;}
+    setState((){
+      _selectedClass=selected;_wholeYear=wholeYear;_showClasses=false;_clearInputs();
+    });
+  }
+
+  void _chooseCurrency(FeeDraftCurrency? currency){
+    if(!_current||_pending!=null||_review!=null||_attempted||currency==null||
+        !_currencies.any((value)=>identical(value,currency))){return;}
+    setState((){_currency=currency;_showCurrencies=false;_clearInputs();});
+  }
+
+  Future<void> _prepare()async{
+    if(!_current||_pending!=null||_review!=null||_attempted)return;
+    final year=_year,currency=_currency;
+    if(year==null||currency==null||(!_wholeYear&&_selectedClass==null))return;
+    final proposed=<FeeDraftInstallment>[];
+    for(final line in _lines){
+      final minor=parseFeeDraftAmountMinor(currency,line.amount.text);
+      if(minor==null){setState(()=>_invalid=true);return;}
+      proposed.add((label:line.label.text,dueOn:line.date.text,amountMinor:minor));
+    }
+    final proposal=ReviewedFeeDraftProposal.prepare(year:year,selectedClass:_selectedClass,
+      currency:currency,label:_label.text,lines:proposed);
+    if(proposal==null){setState(()=>_invalid=true);return;}
+    FocusScope.of(context).unfocus();
+    final request=CancelToken();
+    setState((){_pending=request;_clearInputs();});
+    try{
+      final review=await _runtime.directory.reviewFeeDraftCreation(_school,proposal,cancel:request);
+      if(!_owns(request)){review.forget();return;}
+      setState((){_pending=null;_review=review;});
+    }catch(_){
+      if(_owns(request))setState(_retire);
+    }
+  }
+
+  Future<void> _finish({required bool check})async{
+    if(!_current||_pending!=null)return;
+    final review=_review;
+    if(review==null||
+      (check?(_outcome!=FeeDraftCreationOutcome.uncertain||!review.mayCheck):
+      (_attempted||!_confirmed||!_runtime.directory.canConfirmFeeDraftCreation(_school,review)))){return;}
+    final request=CancelToken();
+    setState((){
+      _pending=request;_attempted=true;_confirmed=false;_clearInputs();
+    });
+    final outcome=check
+      ?await _runtime.directory.checkFeeDraftCreation(_school,review,cancel:request)
+      :await _runtime.directory.confirmFeeDraftCreation(_school,review,confirmed:true,cancel:request);
+    if(!_owns(request))return;
+    setState((){
+      _pending=null;_outcome=outcome;
+      if(outcome!=FeeDraftCreationOutcome.uncertain||!review.mayCheck){review.forget();_review=null;}
+    });
+  }
+
+  Widget _field(TextEditingController controller,String label,{int max=100,bool amount=false})=>
+    TextField(controller:controller,maxLength:max,autocorrect:false,enableSuggestions:false,
+      keyboardType:amount?const TextInputType.numberWithOptions(decimal:true):TextInputType.text,
+      decoration:InputDecoration(labelText:label),
+      onChanged:(_){if(!_current&&!_retired){setState(_retire);}});
+
+  @override
+  Widget build(BuildContext context){
+    if(_lease!=null&&!_current){_retire();}
+    if(_retired){
+      return _Notice('Fee plan draft creation unavailable',
+        'Current access or the exact proposal could not be verified. Any dispatched creation may have been recorded. Nothing will be sent again automatically.',
+        actions:[('Return to fee plans',_close)]);
+    }
+    if(_loading)return const _Busy();
+    final year=_year,currency=_currency,review=_review,outcome=_outcome,busy=_pending!=null;
+    final proposal=review?.proposal;
+    return ListView(padding:const EdgeInsets.all(16),children:[
+      OutlinedButton(onPressed:busy?null:_close,child:const Text('Return to fee plans')),
+      const _Heading('Create one fee plan draft','Planned schedule only'),
+      const Text('This does not publish a plan, issue a bill, change a balance, record a payment or collect money.'),
+      if(busy)const LinearProgressIndicator(semanticsLabel:'Checking exact fee plan draft'),
+      if(!busy&&review==null&&outcome==null&&!_attempted)...[
+        if(_years.isEmpty)const Text('No current academic years are available to select.'),
+        if(_currencies.isEmpty)const Text('No verified currencies are available to select.'),
+        // Keep private choice labels inside the owned pane, not a modal route
+        // that could outlive lease retirement.
+        OutlinedButton(onPressed:_years.isEmpty?null:(){
+          if(_current)setState(()=>_showYears=!_showYears);
+        },child:Text(year==null?'Select exact academic year':'Selected year: ${year.label}')),
+        if(_showYears)
+          for(final item in _years)
+            OutlinedButton(onPressed:()=>_chooseYear(item),child:Text(item.label)),
+        if(year!=null)...[
+          Text('Allowed due dates: ${_feeDraftDate(year.startsOn)} to ${_feeDraftDate(year.endsOn)}'),
+          OutlinedButton(onPressed:()=>_chooseScope(null,wholeYear:true),
+            child:Text(_wholeYear?'Whole selected year (selected)':'Choose whole selected year')),
+          OutlinedButton(onPressed:_classes.isEmpty?null:(){
+            if(_current)setState(()=>_showClasses=!_showClasses);
+          },child:Text(_selectedClass==null?'Select exact class':'Selected class: ${_selectedClass!.label} · ${_selectedClass!.section}')),
+          if(_showClasses)
+            for(final item in _classes)
+              OutlinedButton(onPressed:()=>_chooseScope(item,wholeYear:false),
+                child:Text('${item.label} · ${item.section}${identical(_selectedClass,item)?' (selected)':''}')),
+        ],
+        OutlinedButton(onPressed:_currencies.isEmpty?null:(){
+          if(_current)setState(()=>_showCurrencies=!_showCurrencies);
+        },child:Text(currency==null?'Select verified currency':'Selected currency: ${currency.code} · ${currency.minorDigits} decimals')),
+        if(_showCurrencies)
+          for(final item in _currencies)
+            OutlinedButton(onPressed:()=>_chooseCurrency(item),child:Text('${item.code} · ${item.minorDigits} decimals')),
+        if(year!=null&&currency!=null&&(_wholeYear||_selectedClass!=null))...[
+          _field(_label,'Draft fee plan label'),
+          for(var i=0;i<_lines.length;i++)...[
+            _field(_lines[i].label,'Installment ${i+1} label'),
+            _field(_lines[i].date,'Installment ${i+1} due date (YYYY-MM-DD)',max:10),
+            _field(_lines[i].amount,'Installment ${i+1} amount (${currency.code})',max:24,amount:true),
+            if(_lines.length>1)
+              TextButton(onPressed:(){
+                if(!_current)return;
+                final removed=_lines.removeAt(i);removed.clear();setState((){});
+                WidgetsBinding.instance.addPostFrameCallback((_)=>removed.dispose());
+              },child:Text('Remove installment ${i+1}')),
+          ],
+          if(_lines.length<20)
+            OutlinedButton(onPressed:(){
+              if(_current)setState(()=>_lines.add(_FeeDraftLineFields()));
+            },child:const Text('Add installment')),
+          if(_invalid)const Text('Check exact labels, dates within the selected year, and positive amounts at the displayed currency precision.'),
+          FilledButton(onPressed:_prepare,child:const Text('Review exact fee plan draft')),
+        ],
+      ],
+      if(!busy&&review!=null&&proposal!=null&&outcome==null&&!_attempted)...[
+        const Text('Exact reviewed unpublished plan'),
+        Text('Year: ${proposal.year.label}'),
+        Text('Scope: ${proposal.selectedClass==null?'Whole selected year':'${proposal.selectedClass!.label} · ${proposal.selectedClass!.section}'}'),
+        Text('Label: ${proposal.label}'),
+        Text('Currency: ${proposal.currency.code} · ${proposal.currency.minorDigits} decimals'),
+        for(final line in proposal.lines)
+          Text('${line.label} · ${line.dueOn} · ${proposal.currency.formatMinor(line.amountMinor)}'),
+        Text('Planned total: ${proposal.formattedTotal}'),
+        CheckboxListTile(value:_confirmed,onChanged:(value){
+          if(_current)setState(()=>_confirmed=value==true);
+        },title:const Text('I confirm creating this exact unpublished plan once.')),
+        FilledButton(onPressed:_confirmed&&_runtime.directory.canConfirmFeeDraftCreation(_school,review)?()=>_finish(check:false):null,
+          child:const Text('Create reviewed fee plan draft')),
+        OutlinedButton(onPressed:(){
+          if(!_current)return;
+          setState((){review.forget();_review=null;_confirmed=false;});
+        },child:const Text('Return without creating')),
+      ],
+      if(!busy&&outcome!=null)...[
+        Semantics(liveRegion:true,child:Text(switch(outcome){
+          FeeDraftCreationOutcome.recorded=>'Exact unpublished fee plan draft confirmed by private receipt and read-back.',
+          FeeDraftCreationOutcome.observed=>'Matching unpublished draft observed by its exact known reference. The check does not prove which request created it.',
+          FeeDraftCreationOutcome.notSent=>'No creation request was sent by this confirmation. Return for a fresh review.',
+          FeeDraftCreationOutcome.uncertain=>'The draft creation outcome could not be verified. Do not resend or search by label.',
+        })),
+        if(outcome==FeeDraftCreationOutcome.uncertain&&review?.mayCheck==true)
+          OutlinedButton(onPressed:()=>_finish(check:true),child:const Text('Check exact known fee draft only')),
+      ],
+    ]);
+  }
+}
+
+String _feeDraftDate(DateTime date)=>'${date.year.toString().padLeft(4,'0')}-${date.month.toString().padLeft(2,'0')}-${date.day.toString().padLeft(2,'0')}';

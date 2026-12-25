@@ -151,6 +151,22 @@ extension ReviewedSchoolNoticeCreationDirectory on SchoolDirectory {
         throw _unavailable;
       }));
 
+  Future<void> verifySchoolNoticeCreationAccess(
+    SchoolMembership school, AccessLease lease, {required CancelToken cancel}) async {
+    if (!canReviewSchoolNoticeCreation(school) || !_session.isCurrentBearer(lease) ||
+        cancel.isCancelled) {
+      throw _forbidden;
+    }
+    final scope = _schoolNoticeDraftScope(school);
+    await _schoolNoticeCreationRun(cancel, (request) async {
+      await _SchoolNoticeCreationReader(this, school, scope, lease, request).prove();
+    });
+    if (cancel.isCancelled || !_session.isCurrentBearer(lease) ||
+        scope != _schoolNoticeDraftScope(school)) {
+      throw _forbidden;
+    }
+  }
+
   Future<ReviewedSchoolNoticeCreation> reviewSchoolNoticeCreation(
     SchoolMembership school, String title, String body, {required CancelToken cancel}) async {
     final text = reviewSchoolNoticeCreationText(title, body);
@@ -267,6 +283,34 @@ extension ReviewedSchoolNoticeCreationDirectory on SchoolDirectory {
     if (point != receipt) {
       review._contradiction = true;
       throw _invalid;
+    }
+  }
+
+  // Explicit handoff only from a verified creation; independently prove the
+  // exact current DRAFT again before an editor is allowed to retain a copy.
+  Future<StaffSchoolNoticeDraft> openCreatedSchoolNoticeDraftForEdit(
+    SchoolMembership school, ReviewedSchoolNoticeCreation review,
+    {required CancelToken cancel}) async {
+    if (review.verifiedDraft == null || review._busy ||
+        !_schoolNoticeCreationCurrent(school, review) || cancel.isCancelled) {
+      throw _forbidden;
+    }
+    review._busy = true;
+    try {
+      await _schoolNoticeCreationRun(cancel, (request) async {
+        review._transport = request;
+        final reader = _SchoolNoticeCreationReader(this, school, review._scope, review._lease, request);
+        await _observeSchoolNoticeCreation(reader, review);
+      });
+      final exact = review.verifiedDraft;
+      if (cancel.isCancelled || exact == null ||
+          !_schoolNoticeCreationCurrent(school, review)) {
+        throw _forbidden;
+      }
+      return exact;
+    } finally {
+      review._busy = false;
+      review._transport = null;
     }
   }
 

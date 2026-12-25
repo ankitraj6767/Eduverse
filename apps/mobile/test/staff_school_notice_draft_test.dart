@@ -10,17 +10,21 @@ import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart'
-    show AppLifecycleState, OutlinedButton, Scrollable, TextField;
+    show AppLifecycleState, FilledButton, OutlinedButton, Scrollable, TextField;
 
 import 'my_children_test.dart' show activeMember, membershipPath;
 import 'workspace_directory_test.dart' show DirectoryAdapter, schoolId;
 import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now;
 
 const _id = '10274131-70d2-43c0-9c66-384276b91c25';
+const _creationId = 'a1950000-0000-4000-8000-000000000001';
+const _creationTitle = 'Synthetic new school-wide draft';
+const _creationBody = 'Synthetic new school-wide body';
 const _otherId = '10274131-70d2-43c0-9c66-384276b91c26';
 const _root = '/api/v1/schools/$schoolId/announcements';
 const _caps = '$_root/capabilities';
 const _detail = '$_root/$_id';
+const _creationDetail = '$_root/$_creationId';
 const _edit = '$_detail/draft';
 const _publication = '$_detail/publication';
 const _entry = 'Edit a known school-wide draft';
@@ -47,6 +51,14 @@ class _SchoolDraftWire extends DirectoryAdapter {
   bool deniedAfterWrite = false, commitLost = false, drop = false, withdrawn = false;
   bool ranged = false, wrongReceipt = false, wrongPublicationTime = false;
   int revision = 4;
+  bool creationMode = false, created = false, creationPointMalformed = false;
+  int creationPostStatus = 201;
+  Completer<void>? creationPending;
+  Map<String, Object?> get createdDraft => {
+    'id': _creationId, 'yearId': null, 'classId': null,
+    'title': _creationTitle, 'body': _creationBody,
+    'state': 'DRAFT', 'revision': 0, 'publishedAt': null,
+  };
   Completer<void>? pending;
 
   List<RequestOptions> get writes =>
@@ -91,6 +103,15 @@ class _SchoolDraftWire extends DirectoryAdapter {
           'schoolWideManage': schoolWide,
         };
       }
+    } else if (creationMode && path == _root && request.method == 'POST') {
+      expect(request.data, {'yearId': null, 'classId': null, 'title': _creationTitle, 'body': _creationBody});
+      await creationPending?.future;
+      created = true;
+      status = creationPostStatus;
+      body = status == 201 ? createdDraft : null;
+    } else if (creationMode && path == _creationDetail && request.method == 'GET') {
+      status = created ? 200 : 404;
+      body = created ? createdDraft : null;
     } else if (path == _detail) {
       body = draft(changed: updated);
     } else if (path == _publication && request.method == 'PUT') {
@@ -129,7 +150,8 @@ class _SchoolDraftWire extends DirectoryAdapter {
       headers: {
         'content-type': ['application/json'],
         'cache-control': ['no-store'],
-        if (ranged && (path == _edit || path == _publication))
+        if ((ranged && (path == _edit || path == _publication)) ||
+            (creationPointMalformed && path == _creationDetail))
           'content-range': ['bytes 0-15/256'],
       },
     );
@@ -140,9 +162,11 @@ void main() {
   late WorkspaceSession session;
   late Dio dio;
   late SchoolDirectory directory;
+  late DateTime clock;
 
   setUp(() {
-    session = WorkspaceSession(FakeAuth(), MemoryVault(), now: () => now);
+    clock = now;
+    session = WorkspaceSession(FakeAuth(), MemoryVault(), now: () => clock);
     dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'));
     directory = SchoolDirectory(dio, session);
   });
@@ -672,4 +696,186 @@ void main() {
       expect(fixture.writes, hasLength(1));
     },
   );
+  Future<void> prepareCreation(WidgetTester tester, _SchoolDraftWire fixture) async {
+    fixture.creationMode = true;
+    await workspace(tester, fixture);
+    await tap(tester, _entry);
+    await tap(tester, 'Create school-wide notice draft');
+    expect(find.text('Create one private school-wide draft'), findsOneWidget);
+    await tester.enterText(find.byType(TextField).at(0), '  $_creationTitle  ');
+    await tester.enterText(find.byType(TextField).at(1), '  $_creationBody  ');
+    await tap(tester, 'Review exact new school-wide draft');
+    expect(find.text('Review new private school-wide draft'), findsOneWidget);
+    expect(find.text(_creationTitle), findsOneWidget);
+    expect(find.text(_creationBody), findsOneWidget);
+    expect(fixture.writes, isEmpty);
+  }
+
+  testWidgets('one explicitly reviewed school-wide draft and fresh exact edit handoff without publication', (tester) async {
+    final fixture = _SchoolDraftWire();
+    await prepareCreation(tester, fixture);
+    final create = find.widgetWithText(FilledButton, 'Create reviewed school-wide draft');
+    expect(tester.widget<FilledButton>(create).onPressed, isNull);
+    await tap(tester, 'I confirm creating this exact school-wide draft once.');
+    await tap(tester, 'Create reviewed school-wide draft');
+    expect(find.textContaining('Exact private school-wide draft created and verified.'), findsOneWidget);
+    expect(fixture.writes.map((r) => r.method), ['POST']);
+    expect(fixture.requests.where((r) => r.path == _creationDetail).length, 1);
+    await tap(tester, 'Open verified private draft for editing');
+    expect(find.text('Edit private draft text'), findsOneWidget);
+    expect(find.text(_creationTitle), findsOneWidget);
+    expect(find.text(_creationBody), findsOneWidget);
+    expect(fixture.requests.where((r) => r.path == _creationDetail).length, 2);
+    expect(fixture.writes.map((r) => r.method), ['POST']);
+    expect(fixture.requests.where((r) => r.path.endsWith('/publication')), isEmpty);
+    await session.access(rejected: await session.access());
+    await tester.pumpAndSettle();
+    expect(find.text(_creationTitle), findsNothing);
+    expect(find.text(_creationBody), findsNothing);
+    expect(find.text('Review draft edit'), findsNothing);
+    expect(fixture.writes.length, 1);
+  });
+
+  testWidgets('school-wide capability blocks creation pane before raw text is collected', (tester) async {
+    final fixture = _SchoolDraftWire()
+      ..creationMode = true
+      ..schoolWide = false;
+    await workspace(tester, fixture);
+    await tap(tester, _entry);
+    await tap(tester, 'Create school-wide notice draft');
+    expect(find.text('School-wide draft creation access could not be verified.'), findsOneWidget);
+    expect(find.text('New school-wide draft title'), findsNothing);
+    expect(fixture.writes, isEmpty);
+  });
+
+  testWidgets('uncertain creation with exact known private receipt checks once without resubmission and no edit handoff before verification', (tester) async {
+    final fixture = _SchoolDraftWire()..creationPointMalformed = true;
+    await prepareCreation(tester, fixture);
+    await tap(tester, 'I confirm creating this exact school-wide draft once.');
+    await tap(tester, 'Create reviewed school-wide draft');
+    expect(find.textContaining('Do not resend or search by title.'), findsOneWidget);
+    expect(find.text('Open verified private draft for editing'), findsNothing);
+    expect(find.text('Create reviewed school-wide draft'), findsNothing);
+    fixture.creationPointMalformed = false;
+    await tap(tester, 'Check exact known school-wide draft only');
+    expect(find.textContaining('Matching private school-wide draft observed'), findsOneWidget);
+    expect(fixture.writes.length, 1);
+    fixture.schoolWide = false;
+    await tap(tester, 'Open verified private draft for editing');
+    expect(find.textContaining('could not be reopened for editing'), findsOneWidget);
+    expect(find.text('Edit private draft text'), findsNothing);
+    expect(find.text('Create reviewed school-wide draft'), findsNothing);
+    expect(fixture.writes.length, 1);
+  });
+
+  testWidgets('lost creation response provides no guessed locator or resend; navigation clears review', (tester) async {
+    final fixture = _SchoolDraftWire()..creationPostStatus = 503;
+    await prepareCreation(tester, fixture);
+    await tap(tester, 'I confirm creating this exact school-wide draft once.');
+    await tap(tester, 'Create reviewed school-wide draft');
+    expect(find.textContaining('Do not resend or search by title.'), findsOneWidget);
+    expect(find.text('Check exact known school-wide draft only'), findsNothing);
+    expect(find.text('Create reviewed school-wide draft'), findsNothing);
+    expect(fixture.writes.length, 1);
+    expect(fixture.requests.where((r) => r.path == _creationDetail), isEmpty);
+    await tap(tester, 'Return to school-wide notice options');
+    expect(find.text(_creationTitle), findsNothing);
+    expect(find.text(_creationBody), findsNothing);
+    expect(fixture.writes.length, 1);
+  });
+
+  testWidgets('bearer rotation during creation review clears raw draft and prevents dispatch', (tester) async {
+    final fixture = _SchoolDraftWire();
+    await prepareCreation(tester, fixture);
+    await session.access(rejected: await session.access());
+    await tester.pumpAndSettle();
+    expect(find.text(_creationTitle), findsNothing);
+    expect(find.text(_creationBody), findsNothing);
+    expect(find.text('Create reviewed school-wide draft'), findsNothing);
+    expect(fixture.writes, isEmpty);
+  });
+
+  testWidgets('raw relock during one pending creation suppresses late receipt and clears copied text', (tester) async {
+    final gate = Completer<void>();
+    final fixture = _SchoolDraftWire()..creationPending = gate;
+    await prepareCreation(tester, fixture);
+    await tap(tester, 'I confirm creating this exact school-wide draft once.');
+    await tap(tester, 'Create reviewed school-wide draft', settle: false);
+    for (var i = 0; i < 100 && fixture.writes.isEmpty; i++) {
+      await tester.pump(const Duration(milliseconds: 25));
+    }
+    expect(fixture.writes.length, 1);
+    final epoch = session.suspendProtectedReads();
+    await tester.pump();
+    expect(find.text(_creationTitle), findsNothing);
+    expect(find.text(_creationBody), findsNothing);
+    expect(fixture.writes.single.cancelToken?.isCancelled, isTrue);
+    gate.complete();
+    await tester.pumpAndSettle();
+    await session.resumeProtectedReads(epoch, revalidate: false);
+    await tester.pumpAndSettle();
+    expect(find.text('Open verified private draft for editing'), findsNothing);
+    expect(fixture.writes.length, 1);
+  });
+
+  testWidgets('actual bearer expiry timer clears reviewed creation text without sending', (tester) async {
+    final fixture = _SchoolDraftWire();
+    await prepareCreation(tester, fixture);
+    clock = now.add(const Duration(minutes: 5, seconds: 1));
+    await tester.pump(const Duration(minutes: 5, seconds: 1));
+    await tester.pumpAndSettle();
+    expect(find.text(_creationTitle), findsNothing);
+    expect(find.text(_creationBody), findsNothing);
+    expect(find.text('Create reviewed school-wide draft'), findsNothing);
+    expect(fixture.writes, isEmpty);
+  });
+
+  testWidgets('actual bearer expiry clears copied verified draft after explicit editor handoff', (tester) async {
+    final fixture = _SchoolDraftWire();
+    await prepareCreation(tester, fixture);
+    await tap(tester, 'I confirm creating this exact school-wide draft once.');
+    await tap(tester, 'Create reviewed school-wide draft');
+    await tap(tester, 'Open verified private draft for editing');
+    expect(find.text('Edit private draft text'), findsOneWidget);
+    expect(find.text(_creationTitle), findsOneWidget);
+    expect(find.text(_creationBody), findsOneWidget);
+    clock = now.add(const Duration(minutes: 5, seconds: 1));
+    await tester.pump(const Duration(minutes: 5, seconds: 1));
+    await tester.pumpAndSettle();
+    expect(find.text(_creationTitle), findsNothing);
+    expect(find.text(_creationBody), findsNothing);
+    expect(find.text('Review draft edit'), findsNothing);
+    expect(find.text('Review school-wide publication'), findsNothing);
+    expect(fixture.writes.length, 1);
+    expect(fixture.requests.where((r) => r.path == _creationDetail).length, 2);
+  });
+
+  testWidgets('closing a pending draft creation synchronously cancels owned request and cannot reopen from late response', (tester) async {
+    final gate = Completer<void>();
+    final fixture = _SchoolDraftWire()..creationPending = gate;
+    await prepareCreation(tester, fixture);
+    await tap(tester, 'I confirm creating this exact school-wide draft once.');
+    await tap(tester, 'Create reviewed school-wide draft', settle: false);
+    for (var i = 0; i < 100 && fixture.writes.isEmpty; i++) {
+      await tester.pump(const Duration(milliseconds: 25));
+    }
+    try {
+      expect(fixture.writes.length, 1);
+      await tap(tester, 'Return to school-wide notice options', settle: false);
+      // The owned request is cancelled by the close callback itself, before
+      // the child can be detached or its late completion presented.
+      expect(fixture.writes.single.cancelToken?.isCancelled, isTrue);
+      await tester.pump();
+      expect(find.text(_creationTitle), findsNothing);
+      expect(find.text(_creationBody), findsNothing);
+      gate.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('Open verified private draft for editing'), findsNothing);
+      expect(fixture.writes.length, 1);
+      expect(fixture.requests.where((r) => r.path == _creationDetail), isEmpty);
+    } finally {
+      if (!gate.isCompleted) gate.complete();
+    }
+  });
+
 }

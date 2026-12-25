@@ -3,6 +3,10 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
+import 'package:eduverse_mobile/app/eduverse_app.dart';
+import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart' show Scrollable, TextField, CheckboxListTile, FilledButton, OutlinedButton;
 import 'package:eduverse_mobile/features/workspace/auth/workspace_session.dart';
 import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -21,6 +25,7 @@ const _manager = 'helpdesk.categories.manage';
 class _HelpdeskCreationFixture implements HttpClientAdapter {
   final requests = <RequestOptions>[];
   bool granted = true, enabled = true, duplicate = false, drifted = false;
+  bool allowInitialList = false;
   bool revokeAfterPost = false;
   int postStatus = 201, pointStatus = 200;
   String? postFault, pointFault;
@@ -46,6 +51,12 @@ class _HelpdeskCreationFixture implements HttpClientAdapter {
     requests.add(request);
     expect(request.headers['Cache-Control'], 'no-store');
     expect(request.followRedirects, isFalse);
+    if (request.path == _base && request.method == 'GET') {
+      expect(allowInitialList, isTrue);
+      expect(request.queryParameters, {'limit': 20});
+      expect(request.data, isNull);
+      return reply([]);
+    }
     expect(request.queryParameters, isEmpty);
     if (request.path == _membership) {
       expect(request.method, 'GET');
@@ -105,11 +116,13 @@ void main() {
   late SchoolDirectory directory;
   late _HelpdeskCreationFixture fixture;
   late SchoolMembership school;
+  late DateTime clock;
 
   setUp(() async {
+    clock = now;
     session = WorkspaceSession(
       FakeAuth()..onRefresh = (_) => issued('helpdesk-rotated', expires: 600),
-      MemoryVault(), now: () => now,
+      MemoryVault(), now: () => clock,
     );
     await session.restore();
     await session.signIn();
@@ -327,5 +340,282 @@ void main() {
     expect(await confirm(r), HelpdeskCategoryCreationOutcome.notSent);
     expect(fixture.requests.length, before);
     expect(posts(), 0);
+  });
+
+  Future<Finder> visible(WidgetTester tester, Finder target) async {
+    if (target.hitTestable().evaluate().isEmpty) {
+      if (target.evaluate().length == 1) {
+        await tester.ensureVisible(target);
+        await tester.pump();
+      } else {
+        await tester.scrollUntilVisible(target, 180,
+          scrollable: find.byType(Scrollable).first, maxScrolls: 120);
+        await tester.pump();
+      }
+    }
+    expect(target.hitTestable(), findsOneWidget);
+    return target.hitTestable();
+  }
+
+  Future<void> waitShown(WidgetTester tester, String text) async {
+    for (var i = 0; i < 150; i++) {
+      await tester.runAsync(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      });
+      await tester.pump(const Duration(milliseconds: 20));
+      if (find.text(text).evaluate().isNotEmpty) break;
+    }
+    expect(find.text(text), findsOneWidget);
+  }
+
+  Future<void> tap(WidgetTester tester, String label, String shown) async {
+    final target = await visible(tester, find.text(label));
+    await tester.runAsync(() async { await tester.tap(target); });
+    await waitShown(tester, shown);
+  }
+
+  int listReads() => fixture.requests.where((r) => r.path == _base && r.method == 'GET').length;
+
+  Future<void> openCategories(WidgetTester tester) async {
+    fixture.allowInitialList = true;
+    await tester.pumpWidget(ProviderScope(overrides: [
+      workspaceProvider.overrideWithValue(WorkspaceRuntime(session, directory)),
+    ], child: const EduverseApp(initialLocation: '/workspace')));
+    await tester.pumpAndSettle();
+    await tap(tester, 'Oak Grove', 'School tools · Read only');
+    await tap(tester, 'Helpdesk categories', 'Review new helpdesk category');
+    expect(listReads(), 1);
+    expect(posts(), 0);
+  }
+
+  Future<void> openCreation(WidgetTester tester) async {
+    await openCategories(tester);
+    final before = fixture.requests.length;
+    await tap(tester, 'Review new helpdesk category', 'Create one helpdesk category');
+    expect(fixture.requests.skip(before).map((r) => r.path), [_membership, _caps, _membership]);
+    expect(listReads(), 1);
+    expect(posts(), 0);
+  }
+
+  Finder field(String label) => find.byWidgetPredicate((widget) => widget is TextField &&
+      widget.decoration?.labelText == label);
+
+  Future<void> prepare(WidgetTester tester) async {
+    final code = field('New category code'), label = field('New category label');
+    await visible(tester, code);
+    await tester.enterText(code, 'print_1');
+    await visible(tester, label);
+    await tester.enterText(label, _label);
+    await tap(tester, 'Review exact new category', 'Exact reviewed new helpdesk category');
+    expect(find.text('Category code: $_code'), findsOneWidget);
+    expect(find.text('Category label: $_label'), findsOneWidget);
+    expect(posts(), 0);
+    final submit = find.widgetWithText(FilledButton, 'Create reviewed helpdesk category');
+    await visible(tester, submit);
+    expect(tester.widget<FilledButton>(submit).onPressed, isNull);
+    final checkbox = find.byType(CheckboxListTile);
+    await visible(tester, checkbox);
+    await tester.tap(checkbox);
+    await tester.pump();
+    expect(tester.widget<FilledButton>(submit).onPressed, isNotNull);
+  }
+
+  testWidgets('configuration-only current gate, checkbox and exact receipt plus readback', (tester) async {
+    await openCreation(tester);
+    await prepare(tester);
+    await tap(tester, 'Create reviewed helpdesk category',
+      'Exact enabled helpdesk category confirmed by private receipt and read-back.');
+    expect(posts(), 1);
+    expect(points(), 1);
+    expect(listReads(), 1);
+    expect(find.text('Category code: $_code'), findsNothing);
+    expect(find.text('Category label: $_label'), findsNothing);
+    expect(find.text('Create reviewed helpdesk category'), findsNothing);
+    expect(find.text('Check exact known category only'), findsNothing);
+    expect(find.byType(TextField), findsNothing);
+  });
+
+  testWidgets('unknown receipt offers neither scan nor retry nor known-ID check', (tester) async {
+    await openCreation(tester);
+    await prepare(tester);
+    fixture.postStatus = 503;
+    await tap(tester, 'Create reviewed helpdesk category',
+      'The helpdesk category creation outcome could not be verified. Do not resend or search by code.');
+    expect(posts(), 1);
+    expect(points(), 0);
+    expect(listReads(), 1);
+    expect(find.text('Create reviewed helpdesk category'), findsNothing);
+    expect(find.text('Check exact known category only'), findsNothing);
+    expect(find.text('Category code: $_code'), findsNothing);
+    expect(find.byType(TextField), findsNothing);
+  });
+
+  testWidgets('trusted receipt with unavailable point permits one explicit known-ID observation', (tester) async {
+    await openCreation(tester);
+    await prepare(tester);
+    fixture.pointStatus = 503;
+    await tap(tester, 'Create reviewed helpdesk category',
+      'The helpdesk category creation outcome could not be verified. Do not resend or search by code.');
+    expect(find.text('Check exact known category only'), findsOneWidget);
+    expect(posts(), 1);
+    expect(points(), 1);
+    expect(listReads(), 1);
+    fixture.pointStatus = 200;
+    final before = fixture.requests.length;
+    await tap(tester, 'Check exact known category only',
+      'Matching enabled category observed by its exact known reference. The check does not establish which request created it.');
+    expect(fixture.requests.skip(before).every((r) => r.method == 'GET'), isTrue);
+    expect(posts(), 1);
+    expect(points(), 2);
+    expect(listReads(), 1);
+    expect(find.text('Check exact known category only'), findsNothing);
+    expect(find.text('Create reviewed helpdesk category'), findsNothing);
+  });
+
+  testWidgets('current capability loss after the ordinary category page prevents mounting inputs', (tester) async {
+    await openCategories(tester);
+    fixture.enabled = false;
+    await tap(tester, 'Review new helpdesk category', 'Helpdesk category creation unavailable');
+    expect(find.byType(TextField), findsNothing);
+    expect(find.text('Review exact new category'), findsNothing);
+    expect(posts(), 0);
+    expect(points(), 0);
+    expect(listReads(), 1);
+  });
+
+  testWidgets('same-generation bearer rotation erases the reviewed category and requires fresh gate', (tester) async {
+    await openCreation(tester);
+    await prepare(tester);
+    final old = await session.access(), generation = session.generation;
+    final before = fixture.requests.length;
+    await tester.runAsync(() async { await session.access(rejected: old); });
+    await tester.pumpAndSettle();
+    expect(session.generation, generation);
+    expect(find.text('Category code: $_code'), findsNothing);
+    expect(find.text('Category label: $_label'), findsNothing);
+    expect(find.text('Create reviewed helpdesk category'), findsNothing);
+    expect(find.byType(TextField), findsNothing);
+    expect(posts(), 0);
+    expect(fixture.requests.length, before);
+    expect(find.text('Helpdesk category creation unavailable'), findsOneWidget);
+  });
+
+  testWidgets('raw protected relock wipes unreviewed input and prevents automatic pane resume', (tester) async {
+    await openCreation(tester);
+    final code = field('New category code');
+    await visible(tester, code);
+    await tester.enterText(code, 'SECRET-CODE');
+    final before = fixture.requests.length;
+    final epoch = session.suspendProtectedReads();
+    await session.resumeProtectedReads(epoch, revalidate: false);
+    await tester.pumpAndSettle();
+    expect(find.text('SECRET-CODE'), findsNothing);
+    expect(find.text('Review exact new category'), findsNothing);
+    expect(find.byType(TextField), findsNothing);
+    expect(posts(), 0);
+    expect(fixture.requests.length, before);
+  });
+
+  testWidgets('explicit return disposes review and fresh entry begins with empty inputs', (tester) async {
+    await openCreation(tester);
+    await prepare(tester);
+    await tap(tester, 'Return to helpdesk categories', 'Review new helpdesk category');
+    expect(find.text('Category label: $_label'), findsNothing);
+    await tap(tester, 'Review new helpdesk category', 'Create one helpdesk category');
+    final code = field('New category code'), label = field('New category label');
+    await visible(tester, code);
+    await visible(tester, label);
+    expect(tester.widget<TextField>(code).controller?.text, isEmpty);
+    expect(tester.widget<TextField>(label).controller?.text, isEmpty);
+    expect(posts(), 0);
+    expect(points(), 0);
+  });
+
+  testWidgets('explicit close clears owned draft and disables stale action before next frame', (tester) async {
+    await openCreation(tester);
+    final code = field('New category code'), label = field('New category label');
+    await visible(tester, code);
+    await tester.enterText(code, 'SECRET-CODE');
+    final codeController = tester.widget<TextField>(code).controller!;
+    await visible(tester, label);
+    await tester.enterText(label, 'SECRET-LABEL');
+    final labelController = tester.widget<TextField>(label).controller!;
+    final staleReview = tester.widget<FilledButton>(await visible(tester,
+      find.widgetWithText(FilledButton, 'Review exact new category'))).onPressed!;
+    final close = tester.widget<OutlinedButton>(await visible(tester,
+      find.widgetWithText(OutlinedButton, 'Return to helpdesk categories'))).onPressed!;
+    final before = fixture.requests.length;
+    close();
+    expect(codeController.text, isEmpty);
+    expect(labelController.text, isEmpty);
+    staleReview();
+    expect(fixture.requests.length, before);
+    expect(posts(), 0);
+    await tester.pumpAndSettle();
+    expect(find.text('SECRET-CODE'), findsNothing);
+    expect(find.text('SECRET-LABEL'), findsNothing);
+  });
+
+  testWidgets('idle expiry clears owned draft before next frame and stale review is inert', (tester) async {
+    await openCreation(tester);
+    final code = field('New category code'), label = field('New category label');
+    await visible(tester, code);
+    await tester.enterText(code, 'SECRET-CODE');
+    final codeController = tester.widget<TextField>(code).controller!;
+    await visible(tester, label);
+    await tester.enterText(label, 'SECRET-LABEL');
+    final labelController = tester.widget<TextField>(label).controller!;
+    final staleReview = tester.widget<FilledButton>(await visible(tester,
+      find.widgetWithText(FilledButton, 'Review exact new category'))).onPressed!;
+    final before = fixture.requests.length;
+    (String, String, int)? beforeFrame;
+    clock = now.add(const Duration(days: 1));
+    Timer(const Duration(milliseconds: 300), () {
+      // Capture after expiry but before the next frame; assert outside the
+      // guarded pump, not from a fake timer's unrelated test zone.
+      final codeText = codeController.text, labelText = labelController.text;
+      staleReview();
+      beforeFrame = (codeText, labelText, fixture.requests.length);
+    });
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(beforeFrame, ('', '', before));
+    await tester.pumpAndSettle();
+    expect(find.byType(TextField), findsNothing);
+    expect(posts(), 0);
+    expect(fixture.requests.length, before);
+  });
+
+  testWidgets('idle expiry scrubs reviewed code and label without interaction or traffic', (tester) async {
+    await openCreation(tester);
+    await prepare(tester);
+    expect(find.text('Category code: $_code'), findsOneWidget);
+    expect(find.text('Category label: $_label'), findsOneWidget);
+    final before = fixture.requests.length;
+    clock = now.add(const Duration(days: 1));
+    await tester.pump(const Duration(milliseconds: 250));
+    await tester.pumpAndSettle();
+    expect(find.text('Category code: $_code'), findsNothing);
+    expect(find.text('Category label: $_label'), findsNothing);
+    expect(find.text('Create reviewed helpdesk category'), findsNothing);
+    expect(find.byType(TextField), findsNothing);
+    expect(posts(), 0);
+    expect(fixture.requests.length, before);
+  });
+
+  testWidgets('expired bearer fails closed at the next input action without traffic', (tester) async {
+    await openCreation(tester);
+    final code = field('New category code');
+    await visible(tester, code);
+    await tester.enterText(code, 'SECRET-CODE');
+    final before = fixture.requests.length;
+    clock = now.add(const Duration(days: 1));
+    await tester.enterText(code, 'EXPIRED-CODE');
+    await tester.pumpAndSettle();
+    expect(find.text('SECRET-CODE'), findsNothing);
+    expect(find.text('EXPIRED-CODE'), findsNothing);
+    expect(find.text('Review exact new category'), findsNothing);
+    expect(find.byType(TextField), findsNothing);
+    expect(posts(), 0);
+    expect(fixture.requests.length, before);
   });
 }
