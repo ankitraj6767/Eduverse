@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "base": "67d699b991a280a04317e1beac6815d9d0d91aad",
+  "candidate": "46da65e325f2422082ccda388d90607d23d9923b",
+  "tree": "df6d7ba09c15e97044b19d0acc6014ffe853e8d4",
+  "paths": [
+    "apps/web/playwright.school-provision-browser-live.config.ts",
+    "apps/web/qa-school-provision-browser-live/school-provision.spec.ts",
+    "docs/SIGNED_SCHOOL_PROVISION_BROWSER_SCOPE.md",
+    "infra/postgres/live-school-provision-browser-owner.sql",
+    "infra/postgres/live-school-provision-browser.sql",
+    "scripts/qa/live-school-provision-browser-identities.py",
+    "scripts/qa/run-signed-school-provision-browser.sh"
+  ]
+}
