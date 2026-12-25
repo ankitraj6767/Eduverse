@@ -935,6 +935,7 @@ const ownStaffLeaveSeed = [1, 2].map((n) => ({
 let ownStaffLeaveRows = [];
 let ownStaffLeaveOperations = new Map();
 let stockRegisterMode = null;
+let stockObservationFault = null;
 const stockRegisterCalls = [];
 const fixtureStockItem = (n) => '61e43257-240e-4d4a-ada3-' + String(n).padStart(12, '0');
 const fixtureStockMove = (n) => '9f5dd44d-18d3-441f-8006-' + String(n).padStart(12, '0');
@@ -1958,9 +1959,11 @@ const requestHandler = async (request, response) => {
   if (path.pathname === '/health/stock-register') {
     if (request.method === 'GET') return json(200, stockRegisterCalls);
     if (request.method !== 'POST') return json(405, {});
-    const { mode, reset } = JSON.parse(await read(request));
-    if (![null, 'off', 'read', 'manage', 'both'].includes(mode)) return json(400, {});
+    const { mode, reset, observationFault } = JSON.parse(await read(request));
+    if (![null, 'off', 'read', 'manage', 'both'].includes(mode) ||
+        ![undefined, null, 'extra', 'wrong-revision', 'uncached', 'unavailable', 'revoke', 'duplicate', 'wrong-charset', 'noncanonical-revision'].includes(observationFault)) return json(400, {});
     stockRegisterMode = mode;
+    stockObservationFault = observationFault ?? null;
     if (reset) {
       stockRegisterCalls.length = 0;
       stockRegisterItems = Array.from({ length: 25 }, (_, i) => ({
@@ -1976,12 +1979,14 @@ const requestHandler = async (request, response) => {
     }
     return json(200, { mode });
   }
-  const fixtureStockRegister = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/inventory\/stock\/(capabilities|items)(?:\/([0-9a-f-]+)(?:\/(label|retirement|movements))?)?$/);
+  const fixtureStockRegister = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/inventory\/stock\/(capabilities|items)(?:\/([0-9a-f-]+)(?:\/(label|retirement|movements(?:\/recorded-observation)?))?)?$/);
   if (fixtureStockRegister && stockRegisterMode !== null && fixtureStockRegister[1] === school) {
     const [, , part, id, operation] = fixtureStockRegister;
     if (request.headers.authorization !== 'Bearer ' + accessToken || stockRegisterMode === 'off') return json(403, {});
     const canRead = ['both', 'read'].includes(stockRegisterMode), canManage = ['both', 'manage'].includes(stockRegisterMode);
-    if (part === 'capabilities' && request.method === 'GET') return json(200, { canRead, canManage });
+    if (part === 'capabilities' && request.method === 'GET') {
+      return json(200, { canRead, canManage }, { 'Cache-Control': 'no-store' });
+    }
     if (part !== 'items') return json(404, {});
     const item = id ? stockRegisterItems.find((row) => row.id === id) : null;
     if (request.method === 'GET') {
@@ -2010,6 +2015,26 @@ const requestHandler = async (request, response) => {
       return json(201, itemReceipt(created));
     }
     if (!item) return json(404, {});
+    if (operation === 'movements/recorded-observation' && request.method === 'POST') {
+      stockRegisterCalls.push({ action: 'observe', input });
+      const prior = stockRegisterOperations.get(input.operationId);
+      if (path.search || !prior || prior.item !== id || JSON.stringify(prior.input) !== JSON.stringify(input) ||
+          stockObservationFault === 'unavailable') return json(404, {});
+      const receipt = { id: prior.receipt.id, itemRevision: prior.receipt.itemRevision };
+      if (stockObservationFault === 'duplicate' || stockObservationFault === 'noncanonical-revision') {
+        response.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        response.end(stockObservationFault === 'duplicate'
+          ? JSON.stringify(receipt).replace('}', ',"itemRevision":' + receipt.itemRevision + '}')
+          : '{"id":' + JSON.stringify(receipt.id) + ',"itemRevision":' + receipt.itemRevision + '.0}');
+        return;
+      }
+      if (stockObservationFault === 'wrong-charset')
+        return json(200, receipt, { 'Content-Type': 'application/json; charset=iso-8859-1', 'Cache-Control': 'no-store' });
+      if (stockObservationFault === 'extra') receipt.resultingQuantity = 999;
+      if (stockObservationFault === 'wrong-revision') receipt.itemRevision++;
+      if (stockObservationFault === 'revoke') stockRegisterMode = 'read';
+      return json(200, receipt, stockObservationFault === 'uncached' ? {} : { 'Cache-Control': 'no-store' });
+    }
     if (operation === 'movements' && request.method === 'POST') {
       stockRegisterCalls.push({ action: 'move', input });
       const prior = stockRegisterOperations.get(input.operationId);
@@ -3265,7 +3290,9 @@ const requestHandler = async (request, response) => {
   if (await campusDirectoryFixture.api(path,request,response,read,json)) return;
   if (path.pathname === '/api/v1/me/schools') return json(200, [
     // Keep the default staff persona’s primary school ahead of feature test tenants.
-    { id: school, slug: 'orchard', displayName: orchard.displayName, permissions: facilitiesFixture.catalogueGrants() ?? [...myTimetableCoverFixture.grants(), ...myStaffSurveyFixture.grants(), reportTemplateConfigure, calendarRead, calendarManage, draftPermission, reportApproverPermission, reportPublishPermission, 'fees.manage','fees.read','fees.issue','fees.payments.record','fees.payments.reverse','students.read','students.create','students.update','students.guardians.manage','students.accounts.manage','schools.brand.configure', 'academics.read', 'academics.manage', 'attendance.read', 'attendance.manage', correctionsRequest, correctionsDecide, homeworkRead, homeworkManage, submissionRead, submissionGrade, examRead, examManage, marksEnter, marksApprove, marksPublish, management] },
+    { id: school, slug: 'orchard', displayName: orchard.displayName, permissions: facilitiesFixture.catalogueGrants() ?? [...myTimetableCoverFixture.grants(), ...myStaffSurveyFixture.grants(),
+      ...(['both','manage'].includes(stockRegisterMode) ? ['inventory.stock.manage'] : []),
+      ...(['both','read'].includes(stockRegisterMode) ? ['inventory.stock.read'] : []), reportTemplateConfigure, calendarRead, calendarManage, draftPermission, reportApproverPermission, reportPublishPermission, 'fees.manage','fees.read','fees.issue','fees.payments.record','fees.payments.reverse','students.read','students.create','students.update','students.guardians.manage','students.accounts.manage','schools.brand.configure', 'academics.read', 'academics.manage', 'attendance.read', 'attendance.manage', correctionsRequest, correctionsDecide, homeworkRead, homeworkManage, submissionRead, submissionGrade, examRead, examManage, marksEnter, marksApprove, marksPublish, management] },
     ...reportCardSourceReviewFixture.memberSchools,
     ...subjectGroupFixture.memberSchools,
     ...campusDirectoryFixture.memberSchools,

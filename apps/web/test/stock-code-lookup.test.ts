@@ -336,8 +336,8 @@ test('a scoped known-code receipt needs a matching exact record and current dual
     if (kind === 'stale') f.movementWrite(() => new Response(null, { status: 409 }));
     if (kind === 'early-read-loss') f.withdrawRead();
     const outcome = await f.confirm(prepared.selection);
-    assert.equal(outcome.kind, 'denied');
-    assert.doesNotMatch(JSON.stringify(outcome), new RegExp([id, otherId, 'Stock movement recorded', 'movementUrl'].join('|')));
+    assert.equal(outcome.kind, ['stale', 'early-read-loss'].includes(kind) ? 'denied' : 'uncertain');
+    assert.doesNotMatch(JSON.stringify(outcome), new RegExp([id, otherId, 'Stock movement recorded', 'movementUrl', 'Retry this same review'].join('|')));
     assert.deepEqual(f.calls.filter(({ path }) => path === movements).map(({ method }) => method),
       kind === 'early-read-loss' ? [] : ['wrong-movement', 'late-read-loss'].includes(kind) ? ['POST', 'GET'] : ['POST']);
   }

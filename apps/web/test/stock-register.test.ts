@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  exactInteger, orderedStockLedger, stockDraft, stockItemReceipt, stockMovement, stockMovementReceipt, stockRegisterQuery,
+  exactInteger, orderedStockLedger, stockConfirmation, stockDraft, stockItemReceipt, stockMovement, stockMovementReceipt, stockRegisterQuery,
 } from '../lib/stock-register-contracts.ts';
 import { sealStockRegister, openStockRegister } from '../lib/stock-register-ticket.ts';
 
@@ -42,4 +42,28 @@ test('exact reviewed operation is encrypted and bound to workspace and session',
   assert.equal(await openStockRegister(key, opaque, 'second', school), null);
   assert.equal(await openStockRegister(key, opaque, 'first', other), null);
   assert.equal(stockRegisterQuery.safeParse({ item, after: 3 }).success, false);
+});
+
+test('an observation can use only the sealed original review with an explicit confirmation flag', async () => {
+  const key = new Uint8Array(32).fill(19);
+  const value = { kind: 'movement', item, expectedRevision: 2, direction: 'USED', amount: 3, operationId } as const;
+  const selection = await sealStockRegister(key, 'first', school, { kind: 'review', value });
+  assert.equal(stockConfirmation.safeParse({ school, selection, confirmed: true }).success, true);
+  for (const raw of [
+    { school, selection }, { school, selection, confirmed: false },
+    { school, selection, confirmed: true, operationId }, { school, selection, confirmed: true, amount: 4 },
+  ]) assert.equal(stockConfirmation.safeParse(raw).success, false);
+  assert.deepEqual(await openStockRegister(key, selection, 'first', school), { kind: 'review', value });
+  assert.equal(await openStockRegister(key, selection, 'other actor or rotated bearer', school), null);
+  assert.equal(await openStockRegister(key, selection, 'first', other), null);
+});
+
+test('exact observation envelope keeps only the closed two-field receipt', () => {
+  const exact = stockMovementReceipt.strict();
+  assert.deepEqual(exact.parse({ id: operationId, itemRevision: 3 }), { id: operationId, itemRevision: 3 });
+  for (const invalid of [
+    { id: operationId, itemRevision: 3, resultingQuantity: 1 },
+    { id: operationId, itemRevision: 3, actorSubject: 'private' },
+    { id: operationId, itemRevision: 0 }, { id: operationId, itemRevision: 2.5 }, { id: 'unknown', itemRevision: 3 },
+  ]) assert.equal(exact.safeParse(invalid).success, false);
 });

@@ -4,13 +4,14 @@ import { randomUUID } from 'node:crypto';
 import { headers } from 'next/headers';
 import { ApiError, memberships } from '../../../../lib/api';
 import { appOrigin, key, sessionToken } from '../../../../lib/auth';
-import { canReceiveKnownStock, getStockCapability, getStockItem, getVerifiedStockCodeDetail, submitStockReview, verifyKnownStockReceipt } from '../../../../lib/stock-register-api';
+import { canObserveRecordedStock, canReceiveKnownStock, getStockCapability, getStockItem, getVerifiedStockCodeDetail, observeRecordedStockMovement, submitStockReview, verifyKnownStockReceipt } from '../../../../lib/stock-register-api';
 import { projectStockMovement, stockConfirmation, stockRegisterUrl, stockReviewInput, type StockDraft, type StockMovementBalance } from '../../../../lib/stock-register-contracts';
 import { openStockRegister, sealStockRegister } from '../../../../lib/stock-register-ticket';
 
 type Failure = { kind: 'error' | 'denied'; message: string };
 export type ReviewedStockChange = Failure | { kind: 'ready'; selection: string; draft: StockDraft; movementBalance?: StockMovementBalance };
-export type StockChangeOutcome = Failure | { kind: 'success'; message: string; item: string; revision: number; url?: string; movementUrl?: string };
+export type StockChangeOutcome = Failure | { kind: 'uncertain'; message: string } | { kind: 'success'; message: string; item: string; revision: number; url?: string; movementUrl?: string };
+export type StockMovementObservation = Failure | { kind: 'observed'; message: string };
 const denied = (message: string): Failure => ({ kind: 'denied', message });
 const failure = (message: string): Failure => ({ kind: 'error', message });
 const unavailable = () => denied('This review or exact item is not available in your school stock register.');
@@ -85,13 +86,15 @@ export async function confirmStockChange(raw: unknown): Promise<StockChangeOutco
   if (reviewed?.kind !== 'review') return denied('This review expired. Verify whether it was recorded before starting another.');
   const { kind } = reviewed.value;
   const knownReceive = reviewed.value.kind === 'movement' && reviewed.value.knownReceiptBalance !== undefined;
-  const unconfirmed = () => denied('This receipt could not be verified. Check the recorded movement before trying again. Do not resubmit this receipt.');
+  const unconfirmed = (): StockChangeOutcome => ({ kind: 'uncertain',
+    message: 'This receipt could not be verified. Check the recorded movement. Do not resubmit this receipt.' });
   let dispatched = false;
   try {
     const capabilities = await manager(token, school);
     if (!capabilities) return unavailable();
     if (knownReceive && (reviewed.value.kind !== 'movement' || reviewed.value.direction !== 'RECEIPT' ||
         !await canReceiveKnownStock(token, school) || await sessionToken() !== token)) return unavailable();
+    if (await sessionToken() !== token) return unavailable();
     dispatched = true;
     const receipt = await submitStockReview(token, school, reviewed.value);
     if (knownReceive) {
@@ -103,6 +106,7 @@ export async function confirmStockChange(raw: unknown): Promise<StockChangeOutco
         return unconfirmed();
       }
     }
+    if (await sessionToken() !== token) return unavailable();
     const url = capabilities.canRead ? stockRegisterUrl(school, await sealStockRegister(key(), token, school, { kind: 'item', item: receipt.item })) : undefined;
     const movementUrl = capabilities.canRead && reviewed.value.kind === 'movement' && receipt.movement
       ? stockRegisterUrl(school, await sealStockRegister(key(), token, school, {
@@ -120,8 +124,27 @@ export async function confirmStockChange(raw: unknown): Promise<StockChangeOutco
       if (cause.status === 400) return denied('The school did not accept the reviewed values. Return to verify them.');
     }
     if (knownReceive) return dispatched ? unconfirmed() : unavailable();
-    return kind === 'movement'
-      ? failure('We could not verify this movement. Retry this same review or ask an authorized stock reader to check it. Do not start a duplicate.')
+    return kind === 'movement' && dispatched
+      ? { kind: 'uncertain', message: 'We could not verify this movement. Check the recorded movement without submitting it again. Do not start a duplicate.' }
       : denied('We could not verify this change. Do not resubmit it until an authorized stock reader checks whether it took effect.');
+  }
+}
+
+export async function checkRecordedStockChange(raw: unknown): Promise<StockMovementObservation> {
+  if (!await sameOrigin()) return denied('This request is not permitted.');
+  const parsed = stockConfirmation.safeParse(raw);
+  if (!parsed.success) return unavailable();
+  const { school, selection } = parsed.data;
+  const token = await sessionToken();
+  if (!token) return denied('Sign in again before continuing.');
+  try {
+    const reviewed = await openStockRegister(key(), selection, token, school);
+    if (reviewed?.kind !== 'review' || reviewed.value.kind !== 'movement') return unavailable();
+    if (!await canObserveRecordedStock(token, school) || await sessionToken() !== token) return unavailable();
+    await observeRecordedStockMovement(token, school, reviewed.value);
+    if (!await canObserveRecordedStock(token, school) || await sessionToken() !== token) return unavailable();
+    return { kind: 'observed', message: 'An exact matching historical movement is recorded. This does not prove this submission caused it, the current balance, or physical stock. No movement was submitted by this check.' };
+  } catch (cause) {
+    return accessDenial(cause) ?? failure('No exact recorded movement could be verified. This is not proof that it was not recorded. Do not resubmit this movement.');
   }
 }

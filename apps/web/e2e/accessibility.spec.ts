@@ -96,6 +96,8 @@ test('academic and attendance screens reflow and keep named controls keyboard ac
 
   const row = page.getByRole('form', { name: 'Mark attendance for Synthetic Learner (CASE-1)', exact: true });
   const status = row.getByRole('combobox', { name: 'Attendance status for Synthetic Learner (CASE-1)', exact: true });
+  await expect(status).toBeEnabled();
+  await expect(row.getByRole('button', { name: 'Save mark' })).toBeEnabled();
   await reachByTab(page, status);
   await page.keyboard.press('ArrowDown');
   await expect(status).toHaveValue('PRESENT');

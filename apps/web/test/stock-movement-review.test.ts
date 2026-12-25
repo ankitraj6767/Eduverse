@@ -129,7 +129,7 @@ function fixture({quantity=4,canRead=true,canManage=true,exactStatus=200}:{
     exactItemReply:(reply?:()=>Response)=>{customItemRead=reply;},
     revokeRead:()=>{readAllowed=false;},draft:(direction:'USED'|'RECEIPT',amount:number)=>{
       values[0]='movement';values[1]=direction;values[4]=String(amount);
-    },confirm:()=>{values[10]=true;}};
+    },confirm:()=>{values[11]=true;}};
 }
 const reads=[membership,api+'/capabilities',exact].map(path=>({method:'GET',path,body:undefined}));
 // A normal page proves complete membership on both sides of the live capability,
@@ -240,7 +240,7 @@ test('a valid projection stays conditional; a later changed revision is not clai
   await f.interact(f.render(props));
   const html=f.render(props).html;
   assert.match(html,/rejected this exact revision or change/);
-  assert.doesNotMatch(html,/Stock movement recorded|Confirmed revision|Retry same movement/);
+  assert.doesNotMatch(html,/Stock movement recorded|Confirmed revision|Retry same movement|Check recorded movement/);
   assert.equal(f.calls.filter(({method})=>method==='POST').length,1);
 });
 
@@ -442,8 +442,9 @@ test('a movement confirmation cannot succeed on a valid body in an incomplete or
     assert.equal(prepared.kind,'ready');
     if(prepared.kind!=='ready')throw new Error('No reviewed movement');
     const outcome=await f.actions.confirmStockChange({school,selection:prepared.selection,confirmed:true});
-    assert.equal(outcome.kind,'error');
-    assert.match(outcome.message,/Retry this same review/);
+    assert.equal(outcome.kind,'uncertain');
+    assert.match(outcome.message,/Check the recorded movement without submitting it again/);
+    assert.doesNotMatch(outcome.message,/Retry this same review/);
     assert.equal(f.posts().length,1);
     assert.equal(f.movementReads.length,0);
   }

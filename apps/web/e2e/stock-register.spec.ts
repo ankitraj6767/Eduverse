@@ -86,7 +86,7 @@ test('read-only scope requires explicit actions before inventory or exact school
   } finally { await request.post(trace, { data: { mode: null } }); }
 });
 
-test('management-only changes never request protected inventory and replay only the exact movement operation', async ({ page, request }) => {
+test('management-only changes never request protected inventory and observe the exact movement without resubmission', async ({ page, request }) => {
   await login(page);
   await request.post(trace, { data: { mode: 'manage', reset: true } });
   try {
@@ -125,8 +125,25 @@ test('management-only changes never request protected inventory and replay only 
     await expect(rename.getByRole('status')).toContainText('Item label changed.');
     const receive = await edit(1, 'movement', 'Record stock movement');
     await expect(receive.getByRole('alert')).toContainText('We could not verify this movement.');
-    await receive.getByRole('button', { name: 'Retry same movement' }).click();
-    await expect(receive.getByRole('status')).toContainText('Stock movement recorded.');
+    await expect(receive.getByRole('button', { name: 'Confirm change' })).toHaveCount(0);
+    await expect(receive.getByRole('button', { name: 'Retry same movement' })).toHaveCount(0);
+    const check = receive.getByRole('button', { name: 'Check recorded movement' });
+    await expect(check).toBeEnabled();
+    expect((await (await request.get(trace)).json()).map(({ action }: { action: string }) => action)).toEqual(['create', 'rename', 'move']);
+    for (const observationFault of ['extra', 'wrong-revision', 'uncached', 'duplicate', 'wrong-charset', 'noncanonical-revision']) {
+      await request.post(trace, { data: { mode: 'manage', observationFault } });
+      await check.click();
+      await expect(receive.getByText('No exact recorded movement could be verified.', { exact: false })).toBeVisible();
+      await expect(receive.getByRole('status')).toHaveCount(0);
+      await expect(receive.getByRole('button', { name: 'Confirm change' })).toHaveCount(0);
+      await expect(check).toBeEnabled();
+    }
+    await request.post(trace, { data: { mode: 'manage' } });
+    await check.click();
+    await expect(receive.getByRole('status')).toContainText('An exact matching historical movement is recorded.');
+    await expect(receive.getByRole('status')).toContainText('does not prove this submission caused it');
+    await expect(receive.getByRole('status').getByRole('link')).toHaveCount(0);
+    await expect(check).toHaveCount(0);
     const usage = await edit(2, 'movement', 'Record stock movement');
     await expect(usage.getByRole('status')).toContainText('Stock movement recorded.');
     const stale = await edit(2, 'rename', 'Change item label');
@@ -136,10 +153,39 @@ test('management-only changes never request protected inventory and replay only 
     await expect(retirement.getByRole('status')).toContainText('Stock item retired.');
     await expect(retirement.getByRole('status').getByRole('link')).toHaveCount(0);
     const writes = await (await request.get(trace)).json();
-    expect(writes.map(({ action }: { action: string }) => action)).toEqual(['create', 'rename', 'move', 'move', 'move', 'rename', 'retire']);
-    expect(writes[2]).toEqual(writes[3]);
+    expect(writes.map(({ action }: { action: string }) => action)).toEqual([
+      'create', 'rename', 'move', 'observe', 'observe', 'observe', 'observe', 'observe', 'observe', 'observe', 'move', 'rename', 'retire',
+    ]);
+    for (const observation of writes.slice(3, 10)) expect(observation.input).toEqual(writes[2].input);
     expect(writes[2].input).toMatchObject({ direction: 'RECEIPT', amount: 2, expectedRevision: 1, operationId: expect.stringMatching(/^[0-9a-f-]{36}$/) });
-    expect(writes[4].input).toMatchObject({ direction: 'USED', amount: 2, expectedRevision: 2 });
+    expect(writes[10].input).toMatchObject({ direction: 'USED', amount: 2, expectedRevision: 2 });
     expect(await page.content()).not.toContain('fixture-balance-private');
+  } finally { await request.post(trace, { data: { mode: null } }); }
+});
+
+test('a lost current manage grant suppresses an exact observed movement and never retries the write', async ({ page, request }) => {
+  await login(page);
+  await request.post(trace, { data: { mode: 'manage', reset: true } });
+  try {
+    await page.goto(base);
+    await page.getByRole('link', { name: 'Change a known item' }).click();
+    await page.getByLabel('Item reference').fill(itemRef);
+    await page.getByLabel('Expected revision').fill('50');
+    await page.getByLabel('Change to review').selectOption('movement');
+    await page.getByLabel('Direction').selectOption('RECEIPT');
+    await page.getByLabel('Whole units').fill('1');
+    const review = await reviewChange(page, 'Record stock movement');
+    await review.getByRole('checkbox').check();
+    await review.getByRole('button', { name: 'Confirm change' }).click();
+    await expect(review.getByRole('alert')).toContainText('We could not verify this movement.');
+    await request.post(trace, { data: { mode: 'manage', observationFault: 'revoke' } });
+    await review.getByRole('button', { name: 'Check recorded movement' }).click();
+    await expect(review.getByText('This review or exact item is not available in your school stock register.')).toBeVisible();
+    await expect(review.getByRole('status')).toHaveCount(0);
+    await expect(review.getByRole('button', { name: 'Check recorded movement' })).toHaveCount(0);
+    await expect(review.getByRole('button', { name: 'Confirm change' })).toHaveCount(0);
+    const calls = await (await request.get(trace)).json();
+    expect(calls.map(({ action }: { action: string }) => action)).toEqual(['move', 'observe']);
+    expect(calls[0].input).toEqual(calls[1].input);
   } finally { await request.post(trace, { data: { mode: null } }); }
 });

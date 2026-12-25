@@ -78,6 +78,66 @@ export async function canReceiveKnownStock(token: string, school: string) {
   const { canRead, canManage } = await getStockCodeLookupCapability(token, school);
   return canRead && canManage;
 }
+// The observation is a read-only exact point. Use a deliberately narrow wire
+// grammar rather than JSON.parse alone, which silently collapses duplicate keys.
+async function strictObservationWire(reply: Response) {
+  const unavailable = () => new StockMovementReadUnavailable();
+  const media = reply.headers.get('Content-Type') ?? '';
+  if (reply.status !== 200 || reply.redirected || !reply.body || reply.headers.has('Content-Range') ||
+      reply.headers.get('Cache-Control')?.trim().toLowerCase() !== 'no-store' ||
+      !/^application\/json(?:[ \t]*;[ \t]*charset[ \t]*=[ \t]*(?:"utf-8"|utf-8))?$/i.test(media.trim())) {
+    void reply.body?.cancel().catch(() => {});
+    throw unavailable();
+  }
+  const bytes = new Uint8Array(4096);
+  const reader = reply.body.getReader();
+  let offset = 0;
+  try {
+    for (;;) {
+      const next = await reader.read();
+      if (next.done) break;
+      if (next.value.byteLength > bytes.length - offset) throw unavailable();
+      bytes.set(next.value, offset);
+      offset += next.value.byteLength;
+    }
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes.subarray(0, offset));
+  } catch {
+    void reader.cancel().catch(() => {});
+    throw unavailable();
+  } finally {
+    bytes.fill(0);
+    reader.releaseLock();
+  }
+}
+const observationSpace = '[ \\t\\r\\n]*';
+const exactPair = (one: string, two: string) => new RegExp(
+  '^' + observationSpace + '\\{' + observationSpace + '(?:' + one + observationSpace + ',' + observationSpace + two +
+  '|' + two + observationSpace + ',' + observationSpace + one + ')' + observationSpace + '\\}' + observationSpace + '(?![\\s\\S])');
+const observationCapabilityWire = exactPair(
+  '"canRead"' + observationSpace + ':' + observationSpace + '(?:true|false)',
+  '"canManage"' + observationSpace + ':' + observationSpace + '(?:true|false)');
+const observationReceiptWire = exactPair(
+  '"id"' + observationSpace + ':' + observationSpace + '"[0-9a-f-]{36}"',
+  '"itemRevision"' + observationSpace + ':' + observationSpace + '[1-9][0-9]{0,15}');
+
+export async function canObserveRecordedStock(token: string, school: string) {
+  const members = (await memberships(token, { requireCompleteResponse: true })).filter(({ id }) => id === school);
+  if (members.length !== 1 || !members[0].permissions.includes('inventory.stock.manage')) return false;
+  const raw = await strictObservationWire(await response(root(school) + '/capabilities', token));
+  if (!observationCapabilityWire.test(raw)) throw new StockMovementReadUnavailable();
+  return stockCapability.strict().parse(JSON.parse(raw)).canManage;
+}
+export async function observeRecordedStockMovement(token: string, school: string,
+    review: Extract<StockReview, { kind: 'movement' }>) {
+  const { direction, amount, expectedRevision, operationId } = review;
+  const reply = await response(itemPath(school, review.item) + '/movements/recorded-observation', token,
+    { direction, amount, expectedRevision, operationId }, 'POST');
+  const raw = await strictObservationWire(reply);
+  if (!observationReceiptWire.test(raw)) throw new StockMovementReadUnavailable();
+  const receipt = stockMovementReceipt.strict().parse(JSON.parse(raw));
+  if (receipt.itemRevision !== expectedRevision + 1) throw new StockMovementReadUnavailable();
+  return receipt;
+}
 export async function getExactStockCodeItem(token: string, school: string, code: string) {
   const expected = stockCodeLookupInput.parse(code);
   const row = exactStockCodeItem.parse(await wholePrivateStockCodeJson(

@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, useSyncExternalStore, useTransition } from 'react';
 import { exactInteger, stockChangeLabels, stockDirectionLabels, type StockDraft, type StockMovementBalance } from '../../../../lib/stock-register-contracts';
-import { confirmStockChange, prepareStockChange, type ReviewedStockChange, type StockChangeOutcome } from './actions';
+import { checkRecordedStockChange, confirmStockChange, prepareStockChange, type ReviewedStockChange, type StockChangeOutcome, type StockMovementObservation } from './actions';
 import styles from './stock-register.module.css';
 
 export type ExactStockTarget = { item: string; revision: number; retirementAvailable: boolean; selection: string };
@@ -39,6 +39,7 @@ export function StockWriteForm({ school, mode, target }: { school: string; mode:
   const [unit, setUnit] = useState('');
   const [prepared, setPrepared] = useState<ReviewedStockChange>();
   const [outcome, setOutcome] = useState<StockChangeOutcome>();
+  const [observation, setObservation] = useState<StockMovementObservation>();
   const [confirmed, setConfirmed] = useState(false);
   const [pending, start] = useTransition();
   const inFlight = useRef(false);
@@ -52,29 +53,29 @@ export function StockWriteForm({ school, mode, target }: { school: string; mode:
     const movement = prepared.draft.kind === 'movement';
     return <section aria-labelledby="stock-change-review">
       <h3 id="stock-change-review" tabIndex={-1} ref={heading}>{stockChangeLabels[prepared.draft.kind]}</h3>
-      <Detail draft={prepared.draft} movementBalance={prepared.movementBalance} />
+      {!(received && outcome?.kind === 'uncertain') && <Detail draft={prepared.draft} movementBalance={prepared.movementBalance} />}
       {prepared.draft.kind === 'retire' && <p>Retirement is permanent and only succeeds at zero stock. Existing history is retained.</p>}
       {movement && <p>The register records the school-local date at acceptance. This does not place an order or contact anyone.</p>}
       <form onSubmit={(event) => {
         event.preventDefault();
-        if (!hydrated || !confirmed || inFlight.current || (outcome && outcome.kind !== 'error')) return;
+        if (!hydrated || !confirmed || inFlight.current || outcome) return;
         inFlight.current = true;
         start(async () => {
           try { setOutcome(await confirmStockChange({ school, selection: prepared.selection, confirmed: true })); }
           catch { setOutcome(received
-            ? { kind: 'denied', message: 'This receipt could not be verified. Check the recorded movement before trying again. Do not resubmit this receipt.' }
-            : movement ? { kind: 'error', message: 'We could not verify this movement. Retry this same review, not a duplicate.' }
+            ? { kind: 'uncertain', message: 'This receipt could not be verified. Check the recorded movement. Do not resubmit this receipt.' }
+            : movement ? { kind: 'uncertain', message: 'We could not verify this movement. Check the recorded movement without submitting it again. Do not start a duplicate.' }
             : { kind: 'denied', message: 'We could not verify this change. Do not resubmit it until an authorized stock reader checks whether it took effect.' }); }
           finally { inFlight.current = false; }
         });
       }}>
-        {(!outcome || outcome.kind === 'error') && <fieldset disabled={!hydrated || pending}>
+        {!outcome && <fieldset disabled={!hydrated || pending}>
           <legend>Confirm this exact change</legend>
           <label><input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />{' '}
             I confirm the reviewed change.</label>
           <p className={styles.actions}>
             <button className="button" disabled={!confirmed} type="submit">
-              {pending ? 'Recording…' : outcome?.kind === 'error' ? 'Retry same movement' : 'Confirm change'}
+              {pending ? 'Recording…' : 'Confirm change'}
             </button>
             {!outcome && <button className="button secondary" type="button" onClick={() => {
               setPrepared(undefined); setConfirmed(false);
@@ -90,6 +91,21 @@ export function StockWriteForm({ school, mode, target }: { school: string; mode:
           </div>
           : <p className="alert" role="alert">{outcome.message}</p>)}
       </form>
+      {movement && outcome?.kind === 'uncertain' && <>
+        <p>Checking is read-only; it does not submit a movement again.</p>
+        {observation?.kind !== 'observed' && observation?.kind !== 'denied' && <button className="button secondary" type="button"
+          disabled={!hydrated || pending} onClick={() => {
+            if (!hydrated || inFlight.current) return;
+            inFlight.current = true;
+            start(async () => {
+              try { setObservation(await checkRecordedStockChange({ school, selection: prepared.selection, confirmed: true })); }
+              catch { setObservation({ kind: 'error', message: 'No exact recorded movement could be verified. Do not resubmit this movement.' }); }
+              finally { inFlight.current = false; }
+            });
+          }}>{pending ? 'Checking…' : 'Check recorded movement'}</button>}
+        {observation && <p className={observation.kind === 'observed' ? 'success' : 'alert'}
+          role={observation.kind === 'observed' ? 'status' : 'alert'}>{observation.message}</p>}
+      </>}
     </section>;
   }
   const compose = () => {
