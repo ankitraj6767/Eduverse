@@ -45,6 +45,9 @@ class _AssignedQuizAuthorViewState extends State<_AssignedQuizAuthorView> {
   int _choiceCount = 2, _correctIndex = -1;
   ReviewedAssignedQuizAppend? _appendReview;
   StaffQuizAppendOutcome? _appendOutcome;
+  bool _publication=false,_publishConfirmed=false,_publishAttempted=false;
+  ReviewedAssignedQuizPublication? _publishReview;
+  StaffQuizPublicationOutcome? _publishOutcome;
 
   bool get _current => mounted && !_closed &&
       identical(widget.school, _school) &&
@@ -92,6 +95,8 @@ class _AssignedQuizAuthorViewState extends State<_AssignedQuizAuthorView> {
     _newTitle.clear();
     _append = false; _appendConfirmed = false; _appendAttempted = false; _invalidQuestion = false;
     _appendReview?.forget(); _appendReview = null; _appendOutcome = null;
+    _publication=false;_publishConfirmed=false;_publishAttempted=false;
+    _publishReview?.forget();_publishReview=null;_publishOutcome=null;
     _clearQuestion();
   }
 
@@ -128,7 +133,7 @@ class _AssignedQuizAuthorViewState extends State<_AssignedQuizAuthorView> {
       identical(_pending, request) && !request.isCancelled;
 
   Future<void> _list({bool next = false}) async {
-    if (!_current || _creation || _append || _pending != null) return;
+    if (!_current || _creation || _append || _publication || _pending != null) return;
     final previous = _page;
     if (next && !(previous?.hasNext ?? false)) return;
     final request = CancelToken();
@@ -163,7 +168,7 @@ class _AssignedQuizAuthorViewState extends State<_AssignedQuizAuthorView> {
   }
 
   Future<void> _open(StaffQuizAuthorSelection selection) async {
-    if (!_current || _creation || _append || _pending != null ||
+    if (!_current || _creation || _append || _publication || _pending != null ||
         !(_page?.isCurrent ?? false) || !selection.canOpenPaper) {
       return;
     }
@@ -414,6 +419,77 @@ class _AssignedQuizAuthorViewState extends State<_AssignedQuizAuthorView> {
     ]);
   }
 
+  Future<void> _enterPublication()async{
+    final paper=_paper;
+    if(!_current||_pending!=null||!_point||_publication||_append||paper==null||
+        !_runtime.directory.canReviewAssignedQuizPublication(_school,_course,paper,_lease)){
+      return;
+    }
+    final request=CancelToken();
+    setState((){_publication=true;_pending=request;_failed=false;});
+    ReviewedAssignedQuizPublication? review;
+    try{
+      review=await _runtime.directory.reviewAssignedQuizPublication(_school,_course,paper,_lease,cancel:request);
+    }catch(_){/* No editable or confirmable state after an uncertain proof. */}
+    if(!_accept(request)||!_publication){review?.forget();return;}
+    setState((){
+      _publishReview=review;_pending=null;_failed=review==null;
+      _paper?.dispose();_paper=null;_page?.dispose();_page=null;
+    });
+  }
+
+  Future<void> _finishPublication({required bool check})async{
+    final review=_publishReview;
+    if(!_current||!_publication||_pending!=null||review==null||
+        (check?(_publishOutcome!=StaffQuizPublicationOutcome.uncertain||!review.mayCheck):
+          (_publishAttempted||!_publishConfirmed||!_runtime.directory.canConfirmAssignedQuizPublication(_school,review)))){
+      return;
+    }
+    final request=CancelToken();
+    setState((){_pending=request;_publishAttempted=true;_publishConfirmed=false;});
+    final outcome=check
+      ?await _runtime.directory.checkAssignedQuizPublication(_school,review,cancel:request)
+      :await _runtime.directory.confirmAssignedQuizPublication(_school,review,confirmed:true,cancel:request);
+    if(!_accept(request)||!_publication||!identical(_publishReview,review))return;
+    setState((){
+      _pending=null;_publishOutcome=outcome;
+      if(outcome!=StaffQuizPublicationOutcome.uncertain||!review.mayCheck){
+        review.forget();_publishReview=null;
+      }
+    });
+  }
+
+  Widget _publicationView(){
+    final review=_publishReview,outcome=_publishOutcome;
+    return ListView(padding:const EdgeInsets.all(16),children:[
+      _Heading('Review quiz publication',review?.quizTitle??'Selected draft'),
+      const Text('Publication freezes this exact nonempty quiz paper. Learner access still depends on the published course and current eligibility. This does not publish the course or release answer keys.'),
+      if(_pending!=null)const LinearProgressIndicator(semanticsLabel:'Checking exact quiz publication'),
+      if(_failed)const Text('The exact current draft could not be verified. No publication is offered.'),
+      if(_pending==null&&review!=null&&outcome==null&&!_publishAttempted)...[
+        Text('Reviewed draft revision: ${review.expectedRevision}'),
+        Text('Reviewed question count: ${review.questionCount}'),
+        CheckboxListTile(value:_publishConfirmed,onChanged:(value){
+          if(_current&&_publication)setState(()=>_publishConfirmed=value==true);
+        },title:const Text('Confirm publication of this exact quiz paper once')),
+        FilledButton(onPressed:_publishConfirmed&&_runtime.directory.canConfirmAssignedQuizPublication(_school,review)
+          ?()=>_finishPublication(check:false):null,child:const Text('Publish reviewed quiz once')),
+      ],
+      if(outcome!=null)...[
+        Text(switch(outcome){
+          StaffQuizPublicationOutcome.recorded=>'Exact frozen quiz publication confirmed by receipt and current paper readback.',
+          StaffQuizPublicationOutcome.observed=>'Exact frozen quiz publication observed. This does not establish which request published it.',
+          StaffQuizPublicationOutcome.notSent=>'No publication request was sent. Return for fresh review.',
+          StaffQuizPublicationOutcome.uncertain=>'Quiz publication could not be verified. Do not resend.',
+        }),
+        if(outcome==StaffQuizPublicationOutcome.uncertain&&review?.mayCheck==true&&_pending==null)
+          OutlinedButton(onPressed:()=>_finishPublication(check:true),child:const Text('Check exact quiz publication without saving')),
+      ],
+      TextButton(onPressed:_backToList,child:const Text('Back to private quiz list')),
+      TextButton(onPressed:_leave,child:const Text('Return to class courses')),
+    ]);
+  }
+
   static String _stateName(StaffQuizAuthorState? state) => switch (state) {
     StaffQuizAuthorState.draft => 'Draft',
     StaffQuizAuthorState.published => 'Published',
@@ -429,6 +505,7 @@ class _AssignedQuizAuthorViewState extends State<_AssignedQuizAuthorView> {
         TextButton(onPressed: _leave, child: const Text('Return to class courses')),
       ]);
     }
+    if (_publication) return _publicationView();
     if (_append) return _appendView();
     if (_creation) return _creationView();
     final page = _page;
@@ -461,6 +538,8 @@ class _AssignedQuizAuthorViewState extends State<_AssignedQuizAuthorView> {
           ),
         if (_runtime.directory.canReviewAssignedQuizAppend(_school, _course, paper, _lease))
           OutlinedButton(onPressed: _enterAppend, child: const Text('Review append one private question')),
+        if (_runtime.directory.canReviewAssignedQuizPublication(_school, _course, paper, _lease))
+          OutlinedButton(onPressed: _enterPublication, child: const Text('Review publication of selected quiz')),
         TextButton(onPressed: _backToList, child: const Text('Back to private quiz list')),
       ] else if (_pending == null && !_point) ...[
         OutlinedButton(

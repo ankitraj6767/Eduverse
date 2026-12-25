@@ -51,6 +51,13 @@ class _Fixture implements HttpClientAdapter {
   bool allowAppend = false, appendRecorded = false, dropAppendReceipt = false;
   bool failPostAppendProof = false, unchangedAppendPoint = false, differentAppendId = false;
   int appendWrites = 0;
+  bool allowPublication=false,publicationRecorded=false,dropPublicationReceipt=false,unchangedPublicationPoint=false,wrongPublishedPaper=false;
+  int publicationWrites=0;
+  String? publicationProofFault;
+  bool faultPostPublicationOnly=false,heldPublicationBody=false;
+  RequestOptions? pendingPublication;
+  StreamController<Uint8List>? publicationBody;
+  Completer<void>? publicationDetached;
   Map<String,Object?>? appended;
   Completer<void>? heldAppend;
   RequestOptions? pendingAppend;
@@ -69,7 +76,8 @@ class _Fixture implements HttpClientAdapter {
   RequestOptions? pendingPaper;
   Map<String, Object?> _quiz([int ordinal = 3]) => {
     'id': _id(ordinal), 'title': 'Synthetic quiz',
-    'state': quizState, 'revision': quizRevision,
+    'state': publicationRecorded&&!unchangedPublicationPoint?'PUBLISHED':quizState,
+    'revision': publicationRecorded&&!unchangedPublicationPoint?quizRevision+1:quizRevision,
   };
   ResponseBody reply(Object? value, {int status = 200, bool raw = false,
       bool private = true, bool range = false}) => ResponseBody.fromString(
@@ -82,6 +90,23 @@ class _Fixture implements HttpClientAdapter {
   @override
   Future<ResponseBody> fetch(RequestOptions request, Stream<Uint8List>? data,
       Future<void>? cancelFuture) async {
+    if(allowPublication&&request.path=='$_paper/publication'&&request.method=='PUT'){
+      expect(request.queryParameters,isEmpty);expect(request.followRedirects,isFalse);
+      expect(request.headers['Cache-Control'],'no-store');
+      expect(request.data,{'expectedRevision':quizRevision});
+      publicationWrites++;paths.add(request.path);publicationRecorded=true;pendingPublication=request;
+      if(heldPublicationBody){
+        final detached=publicationDetached=Completer<void>();
+        final body=publicationBody=StreamController<Uint8List>(onCancel:(){
+          if(!detached.isCompleted)detached.complete();
+        });
+        body.add(Uint8List.fromList(utf8.encode('{"partial":')));
+        return ResponseBody(body.stream,200,headers:{
+          'content-type':['application/json; charset=utf-8'],'cache-control':['no-store'],
+        });
+      }
+      return dropPublicationReceipt?reply(null,status:503):reply({..._quiz(),'state':'PUBLISHED','revision':quizRevision+1});
+    }
     if (allowAppend && request.path == '$_paper/questions' && request.method == 'POST') {
       expect(request.queryParameters,isEmpty);
       expect(request.headers['Cache-Control'],'no-store');
@@ -129,6 +154,16 @@ class _Fixture implements HttpClientAdapter {
       });
     }
     if (request.path == membershipPath) {
+      if(publicationProofFault!=null&&(!faultPostPublicationOnly||publicationRecorded)){
+        final member={...allowedSchool,'permissions':['learning.courses.read','learning.courses.manage','learning.quizzes.manage']};
+        if(publicationProofFault=='duplicate membership key'){
+          final raw=jsonEncode(member);
+          return reply('[${raw.substring(0,raw.length-1)},"permissions":["learning.quizzes.manage","learning.courses.read","learning.courses.manage"]}]',raw:true);
+        }
+        if(publicationProofFault=='duplicate permission'){
+          return reply([{...member,'permissions':['learning.courses.read','learning.courses.manage','learning.quizzes.manage','learning.quizzes.manage']}]);
+        }
+      }
       if (allowAppend && appendRecorded && failPostAppendProof) {
         failPostAppendProof=false; return reply(null,status:503);
       }
@@ -142,6 +177,10 @@ class _Fixture implements HttpClientAdapter {
       }]);
     }
     if (request.path == myClassesPath) {
+      if(publicationProofFault=='duplicate class key'&&(!faultPostPublicationOnly||publicationRecorded)){
+        final raw=jsonEncode(firstAssignment);
+        return reply('[${raw.substring(0,raw.length-1)},"classId":"${firstAssignment['classId']}"}]',raw:true);
+      }
       return reply([if (assigned) firstAssignment]);
     }
     if (request.path == _module) {
@@ -204,6 +243,7 @@ class _Fixture implements HttpClientAdapter {
       };
       final question = {
         ..._question(),
+        if(publicationRecorded&&wrongPublishedPaper)'prompt':'Changed frozen paper',
         if (mode == 'wrong order') 'position': 2,
         if (mode == 'wrong index') 'correctIndex': 2,
         if (mode == 'bad choices') 'choices': ['one'],
@@ -1035,6 +1075,135 @@ void main() {
     expect(find.text('New prompt'),findsNothing);
     expect(find.text('Append reviewed private question'),findsNothing);
     expect(fixture.paths,before); expect(fixture.appendWrites,0);
+  });
+
+  Future<StaffQuizAuthorPaper> publicationDraft()async{
+    fixture.allowPublication=true;fixture.quizState='DRAFT';fixture.quizRevision=1;fixture.questionCount=1;
+    return paper((await list()).rows.single);
+  }
+  Future<ReviewedAssignedQuizPublication> reviewPublication(StaffQuizAuthorPaper selected,{CancelToken? cancel})async=>
+    directory.reviewAssignedQuizPublication(school,course,selected,await session.access(),cancel:cancel??CancelToken());
+  Future<StaffQuizPublicationOutcome> publish(ReviewedAssignedQuizPublication review,{bool confirmed=true})=>
+    directory.confirmAssignedQuizPublication(school,review,confirmed:confirmed,cancel:CancelToken());
+  Future<StaffQuizPublicationOutcome> checkPublication(ReviewedAssignedQuizPublication review)=>
+    directory.checkAssignedQuizPublication(school,review,cancel:CancelToken());
+
+  test('exact nonempty DRAFT publication sends one CAS and preserves immutable paper',()async{
+    final selected=await publicationDraft(),review=await reviewPublication(selected);
+    final peer=await reviewPublication(selected),append=await reviewQuestion(selected);
+    expect(review.expectedRevision,1);expect(review.questionCount,1);
+    expect(await publish(review,confirmed:false),StaffQuizPublicationOutcome.notSent);
+    expect(await publish(review),StaffQuizPublicationOutcome.recorded);
+    expect(await publish(peer),StaffQuizPublicationOutcome.notSent);
+    expect(await confirmQuestion(append),StaffQuizAppendOutcome.notSent);
+    expect(await publish(review),StaffQuizPublicationOutcome.notSent);
+    expect(fixture.publicationWrites,1);expect(fixture.appendWrites,0);
+  });
+
+  test('empty and published papers cannot enter publication review; exact changed draft never sent',()async{
+    fixture.quizState='DRAFT';fixture.quizRevision=0;fixture.questionCount=0;
+    final empty=await paper((await list()).rows.single);
+    expect(directory.canReviewAssignedQuizPublication(school,course,empty,await session.access()),isFalse);
+    final selected=await publicationDraft(),review=await reviewPublication(selected);
+    fixture.quizRevision=2;fixture.questionCount=2;
+    expect(await publish(review),StaffQuizPublicationOutcome.notSent);
+    fixture.quizState='PUBLISHED';fixture.quizRevision=3;
+    final frozen=await paper((await list()).rows.single);
+    expect(directory.canReviewAssignedQuizPublication(school,course,frozen,await session.access()),isFalse);
+    expect(fixture.publicationWrites,0);
+  });
+
+  test('lost receipt uses exact selected GET-only resolution with no resend',()async{
+    final review=await reviewPublication(await publicationDraft());
+    fixture.dropPublicationReceipt=true;
+    expect(await publish(review),StaffQuizPublicationOutcome.uncertain);
+    expect(await checkPublication(review),StaffQuizPublicationOutcome.observed);
+    expect(await publish(review),StaffQuizPublicationOutcome.notSent);
+    expect(fixture.publicationWrites,1);
+  });
+  test('contradictory frozen paper prevents later observation or resend',()async{
+    final review=await reviewPublication(await publicationDraft());
+    fixture.wrongPublishedPaper=true;
+    expect(await publish(review),StaffQuizPublicationOutcome.uncertain);
+    fixture.wrongPublishedPaper=false;
+    final before=fixture.paths.length;
+    expect(await checkPublication(review),StaffQuizPublicationOutcome.uncertain);
+    expect(await publish(review),StaffQuizPublicationOutcome.notSent);
+    expect(fixture.paths.length,before);expect(fixture.publicationWrites,1);
+  });
+  test('raw suspension scrubs publication review before dispatch',()async{
+    final review=await reviewPublication(await publicationDraft());
+    session.suspendProtectedReads();
+    expect(review.quizTitle,isNull);expect(review.expectedRevision,isNull);expect(review.questionCount,isNull);
+    expect(await publish(review),StaffQuizPublicationOutcome.notSent);
+    expect(fixture.publicationWrites,0);
+  });
+
+  for(final fault in ['duplicate membership key','duplicate permission','duplicate class key']){
+    test('strict original-key scope proof rejects $fault before publication',()async{
+      final review=await reviewPublication(await publicationDraft());
+      fixture.publicationProofFault=fault;
+      expect(await publish(review),StaffQuizPublicationOutcome.notSent);
+      expect(fixture.publicationWrites,0);
+    });
+    test('post receipt $fault cannot report a recorded publication',()async{
+      final review=await reviewPublication(await publicationDraft());
+      fixture.publicationProofFault=fault;fixture.faultPostPublicationOnly=true;
+      expect(await publish(review),StaffQuizPublicationOutcome.uncertain);
+      expect(fixture.publicationWrites,1);
+      fixture.publicationProofFault=null;
+      expect(await checkPublication(review),StaffQuizPublicationOutcome.observed);
+      expect(await publish(review),StaffQuizPublicationOutcome.notSent);
+      expect(fixture.publicationWrites,1);
+    });
+  }
+  for(final known in [true,false]){
+    test('unchanged predecessor after publication receipt known $known',()async{
+      final review=await reviewPublication(await publicationDraft());
+      fixture.dropPublicationReceipt=!known;fixture.unchangedPublicationPoint=true;
+      expect(await publish(review),StaffQuizPublicationOutcome.uncertain);
+      expect(await checkPublication(review),StaffQuizPublicationOutcome.uncertain);
+      fixture.unchangedPublicationPoint=false;
+      final before=fixture.paths.length;
+      expect(await checkPublication(review),known?StaffQuizPublicationOutcome.uncertain:StaffQuizPublicationOutcome.observed);
+      if(known){expect(fixture.paths.length,before);}
+      expect(await publish(review),StaffQuizPublicationOutcome.notSent);
+      expect(fixture.publicationWrites,1);
+    });
+  }
+  for(final rotate in [true,false]){
+    test('held private publication body detaches and clears owner after scope loss $rotate',()async{
+      final review=await reviewPublication(await publicationDraft());
+      fixture.heldPublicationBody=true;
+      final result=publish(review);
+      for(var i=0;i<100&&fixture.publicationBody==null;i++){
+        await Future<void>.delayed(const Duration(milliseconds:10));
+      }
+      expect(fixture.publicationBody,isNotNull);
+      if(rotate){await session.access(rejected:await session.access());}
+      else{session.suspendProtectedReads();}
+      expect(await result.timeout(const Duration(seconds:2)),StaffQuizPublicationOutcome.uncertain);
+      await fixture.publicationDetached!.future.timeout(const Duration(seconds:2));
+      expect(fixture.pendingPublication?.cancelToken?.isCancelled,isTrue);
+      expect(review.questionCount,isNull);expect(review.quizTitle,isNull);
+      expect(await publish(review),StaffQuizPublicationOutcome.notSent);
+      expect(await checkPublication(review),StaffQuizPublicationOutcome.uncertain);
+      expect(fixture.publicationWrites,1);
+      await fixture.publicationBody!.close();
+    });
+  }
+  testWidgets('quiz publication requires explicit confirmation and does not expose answer key in review',(tester)async{
+    fixture.allowPublication=true;fixture.quizState='DRAFT';fixture.quizRevision=1;fixture.questionCount=1;
+    await openAuthorList(tester);await tapText(tester,'Synthetic quiz');
+    await tapText(tester,'Review publication of selected quiz');
+    expect(find.text('Reviewed draft revision: 1'),findsOneWidget);
+    expect(find.text('Reviewed question count: 1'),findsOneWidget);
+    expect(find.textContaining('Correct answer'),findsNothing);
+    expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton,'Publish reviewed quiz once')).onPressed,isNull);
+    await tapText(tester,'Confirm publication of this exact quiz paper once');
+    await tapText(tester,'Publish reviewed quiz once');
+    expect(find.text('Exact frozen quiz publication confirmed by receipt and current paper readback.'),findsOneWidget);
+    expect(fixture.publicationWrites,1);
   });
 
 }
