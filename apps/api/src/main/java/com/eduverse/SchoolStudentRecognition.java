@@ -23,6 +23,8 @@ import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
@@ -114,6 +116,7 @@ record PrivateStudentHonour(UUID id,String kind,String title,LocalDate recordedO
 record RecognitionPlacement(UUID classId,String academicYearLabel,String classLabel,String section) {}
 record RecognitionDraftPlacement(UUID academicYearId,String academicYearLabel,String classLabel,String section) {}
 record RecognitionDraftContext(List<RecognitionDraftPlacement> placements) {}
+record RecognitionGuardedPlacement(UUID academicYearId,UUID classId,String academicYearLabel,String classLabel,String section) {}
 record RecognitionActions(boolean canApprove,boolean canDecline,boolean canRelease,boolean canWithdraw) {}
 record RecognitionClock(LocalDate schoolDay,OffsetDateTime happenedAt) {}
 record RecognitionReview(String state,long revision,UUID academicYearId,UUID classId,String authorSubject,String reviewerSubject) {}
@@ -187,6 +190,10 @@ class SchoolStudentRecognitionService {
     static final String GUIDANCE="Use one short, positive achievement title. Do not include names, marks, rankings, behavior or discipline, counselling, health information, or other sensitive personal details.";
     private final JdbcClient db;
     private final SchoolService schools;
+    @Value("${eduverse.withdrawal.recognition-guard-enabled:false}")
+    private boolean withdrawalRecognitionGuardEnabled;
+    @Value("${eduverse.withdrawal.cross-domain-gates-approved:false}")
+    private boolean withdrawalCrossDomainGatesApproved;
     SchoolStudentRecognitionService(JdbcClient db,SchoolService schools){this.db=db;this.schools=schools;}
 
     @Transactional
@@ -227,10 +234,12 @@ class SchoolStudentRecognitionService {
         schools.require(actor,school,PUBLISH);
         return rows;
     }
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     RecognitionDraftContext draftContext(String actor,UUID school,UUID student){
+        prospectiveGate(actor,school,DRAFT);
         staffAccess(actor,school,DRAFT);
         if(!student(school,student))throw notFound();
+        if(withdrawalRecognitionGuardEnabled)return guardedDraftContext(actor,school,student);
         var rows=scope(db.sql("""
             select p.year_id academic_year_id,y.label academic_year_label,c.label class_label,c.section
             from student_placement p join academic_year y on y.school_id=p.school_id and y.id=p.year_id
@@ -241,8 +250,18 @@ class SchoolStudentRecognitionService {
         schools.require(actor,school,DRAFT);
         return new RecognitionDraftContext(rows);
     }
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     RecognitionActions actions(String actor,UUID school,UUID student,UUID id){
+        boolean releaseGateHeld=false;
+        if(withdrawalRecognitionGuardEnabled){
+            schools.scope(school);
+            schools.require(actor,school,READ);
+            boolean publish=schools.hasPermission(actor,school,PUBLISH);
+            if(!publish&&!schools.hasPermission(actor,school,REVIEW))throw forbidden();
+            // A reviewer-only action read need not wait behind a prospective
+            // transition. A late new publish grant cannot upgrade this request.
+            if(publish){EnrollmentCutoverLock.prospectiveWriter(db,school);releaseGateHeld=true;}
+        }
         staffAccess(actor,school,READ);
         if(!schools.hasPermission(actor,school,REVIEW)&&!schools.hasPermission(actor,school,PUBLISH))throw forbidden();
         var current=scope(db.sql("select state,revision,academic_year_id,class_id,author_subject,reviewer_subject"+FROM+EXACT+" for share"),
@@ -251,7 +270,8 @@ class SchoolStudentRecognitionService {
         boolean review=schools.hasPermission(actor,school,REVIEW),publish=schools.hasPermission(actor,school,PUBLISH);
         if(!review&&!publish)throw forbidden();
         boolean mayReview=review&&current.state().equals("DRAFT")&&!current.authorSubject().equals(actor);
-        boolean mayRelease=publish&&current.state().equals("APPROVED")&&!current.authorSubject().equals(actor)&&!actor.equals(current.reviewerSubject());
+        boolean mayRelease=publish&&current.state().equals("APPROVED")&&!current.authorSubject().equals(actor)&&!actor.equals(current.reviewerSubject())
+            &&(!withdrawalRecognitionGuardEnabled||releaseGateHeld);
         boolean currentPlacement=false;
         if(mayReview||mayRelease) {
             try {
@@ -261,8 +281,26 @@ class SchoolStudentRecognitionService {
                 if(e.getStatusCode()!=HttpStatus.NOT_FOUND)throw e;
             }
         }
+        boolean releaseCurrent=mayRelease&&currentPlacement;
+        if(withdrawalRecognitionGuardEnabled&&releaseCurrent){
+            try{
+                var fresh=clock(school);
+                verifyPlacement(school,student,current,fresh.schoolDay());
+                guardAssertion(school,student,current.academicYearId(),current.classId(),fresh);
+                schools.require(actor,school,READ);schools.require(actor,school,PUBLISH);
+            }catch(ResponseStatusException denied){
+                if(!List.of(HttpStatus.NOT_FOUND,HttpStatus.CONFLICT,HttpStatus.FORBIDDEN,HttpStatus.SERVICE_UNAVAILABLE)
+                    .contains(denied.getStatusCode()))throw denied;
+                releaseCurrent=false;
+            }
+            schools.require(actor,school,READ);
+            if(!schools.hasPermission(actor,school,REVIEW)&&!schools.hasPermission(actor,school,PUBLISH))throw forbidden();
+            // The general action permission check must not preserve a stale
+            // release option when only REVIEW remains current.
+            releaseCurrent=releaseCurrent&&schools.hasPermission(actor,school,PUBLISH);
+        }
         return new RecognitionActions(mayReview&&currentPlacement,mayReview&&currentPlacement,
-            mayRelease&&currentPlacement,publish&&current.state().equals("RELEASED"));
+            releaseCurrent,publish&&current.state().equals("RELEASED"));
     }
     @Transactional
     StaffStudentHonour staffOne(String actor,UUID school,UUID student,UUID id){
@@ -272,8 +310,9 @@ class SchoolStudentRecognitionService {
         schools.require(actor,school,READ);
         return row;
     }
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     StudentHonourReceipt draft(String actor,UUID school,UUID student,UUID year,String kind,String title){
+        prospectiveGate(actor,school,DRAFT);
         staffAccess(actor,school,DRAFT);
         // V6 placement rows are insert-once for the runtime role; read the
         // exact current placement without broadening its database privileges.
@@ -282,6 +321,12 @@ class SchoolStudentRecognitionService {
         schools.require(actor,school,DRAFT);
         day=clock(school);
         p=placement(school,student,year,day.schoolDay(),p.classId());
+        if(withdrawalRecognitionGuardEnabled){
+            var fresh=clock(school);
+            if(!fresh.schoolDay().equals(day.schoolDay()))throw conflict();
+            guardAssertion(school,student,year,p.classId(),fresh);
+            schools.require(actor,school,DRAFT);
+        }
         var saved=scope(db.sql("""
             insert into school_student_honour(school_id,student_id,id,academic_year_id,class_id,title,kind,
                 academic_year_label,class_label,section,recorded_on,author_subject)
@@ -293,13 +338,22 @@ class SchoolStudentRecognitionService {
         schools.require(actor,school,DRAFT);
         placement(school,student,year,day.schoolDay(),p.classId());
         audit(actor,school,saved.id(),"recognition.record.drafted");
+        if(withdrawalRecognitionGuardEnabled){
+            var fresh=clock(school);
+            if(!fresh.schoolDay().equals(day.schoolDay()))throw conflict();
+            placement(school,student,year,fresh.schoolDay(),p.classId());
+            guardAssertion(school,student,year,p.classId(),fresh);
+            schools.require(actor,school,DRAFT);
+        }
         return saved;
     }
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     StudentHonourReceipt change(String actor,UUID school,UUID student,UUID id,String target,long expected){
         boolean reviews=target.equals("APPROVED")||target.equals("DECLINED");
         boolean withdrawing=target.equals("WITHDRAWN");
         String permission=reviews?REVIEW:PUBLISH;
+        boolean releases=target.equals("RELEASED");
+        if(releases)prospectiveGate(actor,school,PUBLISH);
         staffAccess(actor,school,permission);
         var old=scope(db.sql("select state,revision,academic_year_id,class_id,author_subject,reviewer_subject"+FROM+EXACT+" for update"),
             school,student).param("record",id).query(RecognitionReview.class).optional().orElseThrow(SchoolStudentRecognitionService::notFound);
@@ -318,6 +372,12 @@ class SchoolStudentRecognitionService {
             }
             time=observed;
         }
+        if(releases&&withdrawalRecognitionGuardEnabled){
+            var fresh=clock(school);
+            if(!fresh.schoolDay().equals(time.schoolDay()))throw conflict();
+            guardAssertion(school,student,old.academicYearId(),old.classId(),fresh);
+            schools.require(actor,school,PUBLISH);
+        }
         var updates=reviews?"reviewer_subject=:actor":
             withdrawing?"withdrawn_at=greatest(:moment,released_at)":"publisher_subject=:actor,released_at=:moment,released_on=:day";
         var command=scope(db.sql("update school_student_honour set state=:target,revision=revision+1,"+updates+
@@ -329,6 +389,13 @@ class SchoolStudentRecognitionService {
         var saved=command.query(StudentHonourReceipt.class).single();
         if(!withdrawing)verifyPlacement(school,student,old,time.schoolDay());
         audit(actor,school,saved.id(),"recognition.record."+target.toLowerCase(Locale.ROOT));
+        if(releases&&withdrawalRecognitionGuardEnabled){
+            var fresh=clock(school);
+            if(!fresh.schoolDay().equals(time.schoolDay()))throw conflict();
+            verifyPlacement(school,student,old,fresh.schoolDay());
+            guardAssertion(school,student,old.academicYearId(),old.classId(),fresh);
+            schools.require(actor,school,PUBLISH);
+        }
         return saved;
     }
     @Transactional
@@ -366,6 +433,69 @@ class SchoolStudentRecognitionService {
             .param("school",school).param("actor",actor);
         if(child!=null)query.param("child",child);
         return query.query(RecognitionLink.class).optional().orElseThrow(SchoolStudentRecognitionService::notFound);
+    }
+    private void prospectiveGate(String actor,UUID school,String permission){
+        if(!withdrawalRecognitionGuardEnabled)return;
+        schools.scope(school);
+        schools.require(actor,school,permission);
+        EnrollmentCutoverLock.prospectiveWriter(db,school);
+    }
+    private void requireWithdrawalEvidence(){
+        if(!withdrawalCrossDomainGatesApproved||!db.sql("""
+            select has_table_privilege(current_user,'school_withdrawal_intent','SELECT')
+               and has_table_privilege(current_user,'school_withdrawal_intent_revision','SELECT')
+               and has_table_privilege(current_user,'school_withdrawal_approval_evidence','SELECT')
+            """).query(Boolean.class).single())throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+    }
+    private void guardAssertion(UUID school,UUID student,UUID year,UUID clazz,RecognitionClock observed){
+        requireWithdrawalEvidence();
+        // Current recognition is an assertion at the actual instant, not
+        // scheduled attendance. Preserve the immutable reviewed-zone onset.
+        switch(WithdrawalParticipationEvidence.atInstant(db,new WithdrawalParticipationEvidence.Scope(school,student,year,clazz),
+                observed.happenedAt().toInstant())){
+            case NO_RECORDED_CUTOFF,BEFORE_RECORDED_CUTOFF -> {}
+            case SCOPE_ABSENT -> throw notFound();
+            case EXCLUDED_BY_CUTOFF,UNVERIFIED_RECORDED_EVIDENCE -> throw conflict();
+        }
+    }
+    private RecognitionDraftContext guardedDraftContext(String actor,UUID school,UUID student){
+        requireWithdrawalEvidence();
+        var day=clock(school).schoolDay();
+        var rows=scope(db.sql("""
+            select p.year_id academic_year_id,p.class_id,y.label academic_year_label,c.label class_label,c.section
+            from student_placement p join academic_year y on y.school_id=p.school_id and y.id=p.year_id
+                join academic_class c on c.school_id=p.school_id and c.year_id=p.year_id and c.id=p.class_id
+            where p.school_id=:school and p.student_id=:student and :day between y.starts_on and y.ends_on
+            order by y.starts_on desc,p.year_id limit 20
+            """),school,student).param("day",day).query(RecognitionGuardedPlacement.class).list();
+        var eligible=new java.util.ArrayList<RecognitionDraftPlacement>();
+        for(var row:rows){
+            schools.require(actor,school,DRAFT);
+            var fresh=clock(school);
+            if(!fresh.schoolDay().equals(day))throw conflict();
+            try{
+                guardAssertion(school,student,row.academicYearId(),row.classId(),fresh);
+                eligible.add(new RecognitionDraftPlacement(row.academicYearId(),row.academicYearLabel(),row.classLabel(),row.section()));
+            }catch(ResponseStatusException denied){
+                if(denied.getStatusCode()!=HttpStatus.NOT_FOUND&&denied.getStatusCode()!=HttpStatus.CONFLICT)throw denied;
+            }
+        }
+        // Recheck the eligible rows after the remaining bounded reads; no
+        // new grant, class identifier, raw evidence or inferred enrollment leaks.
+        var retained=new java.util.ArrayList<RecognitionDraftPlacement>();
+        for(var row:rows){
+            var projected=new RecognitionDraftPlacement(row.academicYearId(),row.academicYearLabel(),row.classLabel(),row.section());
+            if(!eligible.contains(projected))continue;
+            var fresh=clock(school);
+            if(!fresh.schoolDay().equals(day))throw conflict();
+            try{guardAssertion(school,student,row.academicYearId(),row.classId(),fresh);retained.add(projected);}
+            catch(ResponseStatusException denied){
+                if(denied.getStatusCode()!=HttpStatus.NOT_FOUND&&denied.getStatusCode()!=HttpStatus.CONFLICT)throw denied;
+            }
+        }
+        schools.require(actor,school,DRAFT);
+        if(!clock(school).schoolDay().equals(day))throw conflict();
+        return new RecognitionDraftContext(List.copyOf(retained));
     }
     private void verifyPlacement(UUID school,UUID student,RecognitionReview old,LocalDate day) {
         try{placement(school,student,old.academicYearId(),day,old.classId());}
