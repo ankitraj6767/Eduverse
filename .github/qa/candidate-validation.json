@@ -1,12 +1,14 @@
 {
   "version": 1,
-  "lane": "flutter",
-  "base": "2213a4c1886e7f94392fa5f0790c0f4f0e7376bd",
-  "candidate": "2163dd984209c405f8c555c138b99d93ee391120",
-  "tree": "705fe05247e2a54ffff2dca674d553a6dc389112",
+  "lane": "api",
+  "base": "00ab1e115a39cf6e4a71bb48a53fd87e5e89dcf3",
+  "candidate": "87385c6065c18a041cc067f298e9e0cbf025b1f0",
+  "tree": "471b6090c66b1c198b3a44dfe3530ffe33c87487",
   "paths": [
-    "apps/mobile/lib/features/workspace/data/staff_assigned_quiz_author.dart",
-    "apps/mobile/lib/features/workspace/presentation/staff_assigned_quiz_author_view.dart",
-    "apps/mobile/test/staff_assigned_quiz_author_test.dart"
+    "apps/api/src/main/java/com/eduverse/SchoolInstitutionProfile.java",
+    "apps/api/src/main/resources/db/migration/V132__private_institution_profile.sql",
+    "apps/api/src/test/java/com/eduverse/SchoolInstitutionProfileTest.java",
+    "contracts/openapi/institution-profile.yaml",
+    "docs/PRIVATE_INSTITUTION_PROFILE.md"
   ]
 }
