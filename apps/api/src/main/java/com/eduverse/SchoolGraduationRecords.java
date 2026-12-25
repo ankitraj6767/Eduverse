@@ -19,6 +19,8 @@ import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
@@ -136,6 +138,10 @@ class SchoolGraduationService {
     private static final String STATE_FIELDS="academic_year_id,class_id,drafted_on,drafted_at,author_subject,state,revision";
     private final JdbcClient db;
     private final SchoolService schools;
+    @Value("${eduverse.withdrawal.graduation-guard-enabled:false}")
+    private boolean withdrawalGraduationGuardEnabled;
+    @Value("${eduverse.withdrawal.cross-domain-gates-approved:false}")
+    private boolean withdrawalCrossDomainGatesApproved;
     SchoolGraduationService(JdbcClient db,SchoolService schools){this.db=db;this.schools=schools;}
 
     @Transactional(readOnly=true)
@@ -148,8 +154,9 @@ class SchoolGraduationService {
         return new GraduationStaffCapability(read,draft,release,clock(zone(school,false)).schoolDay());
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     GraduationDraftContext context(String actor,UUID school,UUID student,UUID year,UUID cls){
+        prospectiveGate(actor,school,null);
         scope(school,actor);
         requireAuthoring(actor,school);
         var zone=zone(school,true);
@@ -158,6 +165,12 @@ class SchoolGraduationService {
         var day=clock(zone).schoolDay();
         var source=placement(school,student,year,cls,day);
         requireAuthoring(actor,school);
+        if(withdrawalGraduationGuardEnabled){
+            var fresh=clock(zone);
+            if(!fresh.schoolDay().equals(day))throw conflict();
+            guardCurrentAssertion(school,student,year,cls,fresh);
+            requireAuthoring(actor,school);
+        }
         return new GraduationDraftContext(year,cls,source.academicYearLabel(),source.classLabel(),source.section(),day,zone);
     }
 
@@ -172,8 +185,14 @@ class SchoolGraduationService {
         return row;
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     GraduationActions actions(String actor,UUID school,UUID student,UUID id){
+        if(withdrawalGraduationGuardEnabled){
+            schools.scope(school);
+            require(actor,school,READ);
+            requireAuthoring(actor,school);
+            EnrollmentCutoverLock.prospectiveWriter(db,school);
+        }
         scope(school,actor);
         require(actor,school,READ);
         var old=readState(school,student,id,false);
@@ -192,17 +211,35 @@ class SchoolGraduationService {
             var tick=clock(zone);
             try{
                 placement(school,student,old.academicYearId(),old.classId(),tick.schoolDay());
+                if(withdrawalGraduationGuardEnabled){
+                    var fresh=clock(zone);
+                    if(!fresh.schoolDay().equals(tick.schoolDay()))throw conflict();
+                    guardCurrentAssertion(school,student,old.academicYearId(),old.classId(),fresh);
+                    require(actor,school,READ);
+                    require(actor,school,RELEASE);
+                }
                 if(!tick.schoolDay().isBefore(old.draftedOn())&&!tick.happenedAt().isBefore(old.draftedAt())) releaseDay=tick.schoolDay();
             }catch(ResponseStatusException denied){
-                if(denied.getStatusCode()!=HttpStatus.NOT_FOUND&&denied.getStatusCode()!=HttpStatus.CONFLICT)throw denied;
+                if(denied.getStatusCode()!=HttpStatus.NOT_FOUND&&denied.getStatusCode()!=HttpStatus.CONFLICT&&
+                    !(withdrawalGraduationGuardEnabled&&(denied.getStatusCode()==HttpStatus.SERVICE_UNAVAILABLE||
+                        denied.getStatusCode()==HttpStatus.FORBIDDEN)))throw denied;
+                if(withdrawalGraduationGuardEnabled){
+                    // A lost release grant or unavailable prospective assertion must not
+                    // invent or retain cancellation authority. Recheck the existing rules.
+                    require(actor,school,READ);
+                    canDraft=allowed(actor,school,DRAFT);canRelease=allowed(actor,school,RELEASE);
+                    if(!canDraft&&!canRelease)throw forbidden();
+                    canCancel=canRelease||(canDraft&&old.authorSubject().equals(actor));
+                }
             }
         }
         return releaseDay==null?GraduationActions.unavailable(canCancel):new GraduationActions(true,canCancel,releaseDay,zone);
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     GraduationReceipt draft(String actor,UUID school,UUID student,NewGraduationRecord input){
         UUID year=input.academicYearId(),cls=input.classId();
+        prospectiveGate(actor,school,DRAFT);
         scope(school,actor);
         require(actor,school,DRAFT);
         var zone=zone(school,true);
@@ -214,6 +251,12 @@ class SchoolGraduationService {
         var source=placement(school,student,year,cls,tick.schoolDay());
         if(scoped("select exists(select 1"+FROM+" and state in ('DRAFT','RELEASED'))",school,student)
             .query(Boolean.class).single())throw conflict();
+        if(withdrawalGraduationGuardEnabled){
+            var fresh=clock(zone);
+            sameReview(zone,fresh,input.expectedSchoolDay(),input.expectedTimezone());
+            guardCurrentAssertion(school,student,year,cls,fresh);
+            require(actor,school,DRAFT);
+        }
         var result=scoped("""
             insert into school_graduation_record(school_id,student_id,id,academic_year_id,class_id,
                 academic_year_label,class_label,section,drafted_on,drafted_at,drafted_timezone,author_subject)
@@ -226,11 +269,18 @@ class SchoolGraduationService {
         require(actor,school,DRAFT);
         sameReview(zone,clock(zone),input.expectedSchoolDay(),input.expectedTimezone());
         audit(actor,school,result.id(),"graduation.record.drafted",tick.happenedAt());
+        if(withdrawalGraduationGuardEnabled){
+            var fresh=clock(zone);
+            sameReview(zone,fresh,input.expectedSchoolDay(),input.expectedTimezone());
+            guardCurrentAssertion(school,student,year,cls,fresh);
+            require(actor,school,DRAFT);
+        }
         return result;
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     GraduationReceipt change(String actor,UUID school,UUID student,UUID id,long expected,boolean release,LocalDate expectedDay,String expectedTimezone){
+        if(release)prospectiveGate(actor,school,RELEASE);
         scope(school,actor);
         if(release)require(actor,school,RELEASE);else requireAuthoring(actor,school);
         var zone=zone(school,true);
@@ -246,6 +296,12 @@ class SchoolGraduationService {
             sameReview(zone,tick,expectedDay,expectedTimezone);
             if(old.authorSubject().equals(actor)||tick.schoolDay().isBefore(old.draftedOn()))throw conflict();
             placement(school,student,old.academicYearId(),old.classId(),tick.schoolDay());
+            if(withdrawalGraduationGuardEnabled){
+                var fresh=clock(zone);
+                sameReview(zone,fresh,expectedDay,expectedTimezone);
+                guardCurrentAssertion(school,student,old.academicYearId(),old.classId(),fresh);
+                require(actor,school,RELEASE);
+            }
         }
         var stmt=scoped("update school_graduation_record set state=:state,revision=revision+1,settled_at=:moment,settled_timezone=:zone,"
                 +"settled_by=:actor,released_on="+(release?":day":"null")
@@ -257,7 +313,38 @@ class SchoolGraduationService {
         reauthorizeChange(actor,school,old,release);
         if(release)sameReview(zone,clock(zone),expectedDay,expectedTimezone);
         audit(actor,school,result.id(),release?"graduation.record.released":"graduation.record.cancelled",tick.happenedAt());
+        if(release&&withdrawalGraduationGuardEnabled){
+            var fresh=clock(zone);
+            sameReview(zone,fresh,expectedDay,expectedTimezone);
+            guardCurrentAssertion(school,student,old.academicYearId(),old.classId(),fresh);
+            require(actor,school,RELEASE);
+        }
         return result;
+    }
+
+    private void prospectiveGate(String actor,UUID school,String permission){
+        if(!withdrawalGraduationGuardEnabled)return;
+        schools.scope(school);
+        if(permission==null)requireAuthoring(actor,school);else require(actor,school,permission);
+        // Shared cutover must be outermost, before graduation module, clock,
+        // V24 source and graduation learner locks. Never upgrade this lock.
+        EnrollmentCutoverLock.prospectiveWriter(db,school);
+    }
+
+    private void guardCurrentAssertion(UUID school,UUID student,UUID year,UUID cls,GraduationClock observed){
+        if(!withdrawalCrossDomainGatesApproved||!db.sql("""
+            select has_table_privilege(current_user,'school_withdrawal_intent','SELECT')
+               and has_table_privilege(current_user,'school_withdrawal_intent_revision','SELECT')
+               and has_table_privilege(current_user,'school_withdrawal_approval_evidence','SELECT')
+            """).query(Boolean.class).single())throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+        // Graduation is a new assertion at an actual instant, not scheduled
+        // attendance. A later timezone change must not shift the frozen onset.
+        switch(WithdrawalParticipationEvidence.atInstant(db,new WithdrawalParticipationEvidence.Scope(school,student,year,cls),
+                observed.happenedAt().toInstant())){
+            case NO_RECORDED_CUTOFF,BEFORE_RECORDED_CUTOFF -> {}
+            case SCOPE_ABSENT -> throw notFound();
+            case EXCLUDED_BY_CUTOFF,UNVERIFIED_RECORDED_EVIDENCE -> throw conflict();
+        }
     }
 
     private GraduationSource placement(UUID school,UUID student,UUID year,UUID cls,LocalDate day){
