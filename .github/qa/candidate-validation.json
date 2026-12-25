@@ -1,14 +1,14 @@
 {
   "version": 1,
   "lane": "api",
-  "base": "00ab1e115a39cf6e4a71bb48a53fd87e5e89dcf3",
-  "candidate": "87385c6065c18a041cc067f298e9e0cbf025b1f0",
-  "tree": "471b6090c66b1c198b3a44dfe3530ffe33c87487",
+  "base": "6c25b11fe8b7c9b99cfea9784579fdee80bda931",
+  "candidate": "10e42675f3d7945cfeaeaa4e9635e1fcdc231c1e",
+  "tree": "7404f84b501c940ff95c2f7803e2c39de21740a3",
   "paths": [
     "apps/api/src/main/java/com/eduverse/SchoolInstitutionProfile.java",
     "apps/api/src/main/resources/db/migration/V132__private_institution_profile.sql",
     "apps/api/src/test/java/com/eduverse/SchoolInstitutionProfileTest.java",
     "contracts/openapi/institution-profile.yaml",
-    "docs/PRIVATE_INSTITUTION_PROFILE.md"
+    "docs/NEXT_MILESTONE.md"
   ]
 }
