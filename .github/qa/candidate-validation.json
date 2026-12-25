@@ -1,15 +1,12 @@
 {
   "version": 1,
-  "lane": "api",
-  "base": "b9c325e385333b7b62c249e3bc4093ca8b344175",
-  "candidate": "564b663a116741cc1338f9ee67981e67376d5012",
-  "tree": "8facd58e62102d2b86ce1719d7e306aa7e4f653f",
+  "lane": "flutter",
+  "base": "91358aa306e184168dbf52600f59d2410a0abdaf",
+  "candidate": "79c5d873a6ebca0777e586de6d1d942f144871fd",
+  "tree": "58d04af02b6f9566da0bfc8dab889a09ca6f8d46",
   "paths": [
-    "apps/api/src/main/java/com/eduverse/HomeworkFeedbacks.java",
-    "apps/api/src/main/java/com/eduverse/SchoolDirectory.java",
-    "apps/api/src/main/java/com/eduverse/SchoolModules.java",
-    "apps/api/src/test/java/com/eduverse/HomeworkFeedbackAuthorityTest.java",
-    "apps/api/src/test/java/com/eduverse/HomeworkWholePointsContractTest.java",
-    "apps/api/src/test/java/com/eduverse/SetupReadAuthorityTest.java"
+    "apps/mobile/lib/features/workspace/data/staff_assigned_quiz_author.dart",
+    "apps/mobile/lib/features/workspace/presentation/staff_assigned_quiz_author_view.dart",
+    "apps/mobile/test/staff_assigned_quiz_author_test.dart"
   ]
 }
