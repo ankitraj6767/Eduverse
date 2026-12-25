@@ -1,16 +1,15 @@
 {
   "version": 1,
-  "lane": "web",
-  "base": "1671b8449aeb71781f2b74d11ff4fbc1640d4a3a",
-  "candidate": "05c9f9eb4f56ebae569d99bb5e3c407451db0ea4",
-  "tree": "a3e8f19520ee6ac97916d6d5033fc47e9b90e7dd",
+  "lane": "flutter",
+  "base": "3ee9a4a52922330030782a37570ae272e9888e41",
+  "candidate": "a72d16ffe55f5b021045d90a06c27a82711fe10f",
+  "tree": "e5d186096ceef21e3858b0d70c8f94c851c84b8f",
   "paths": [
-    "apps/web/app/workspace/[schoolId]/institution-profile/actions.ts",
-    "apps/web/app/workspace/[schoolId]/institution-profile/form.tsx",
-    "apps/web/app/workspace/[schoolId]/institution-profile/page.tsx",
-    "apps/web/lib/institution-profile-api.ts",
-    "apps/web/lib/institution-profile-contracts.ts",
-    "apps/web/lib/institution-profile-ticket.ts",
-    "apps/web/test/institution-profile.test.ts"
+    "apps/mobile/lib/features/workspace/data/reviewed_institution_profile.dart",
+    "apps/mobile/lib/features/workspace/data/school_directory.dart",
+    "apps/mobile/lib/features/workspace/presentation/academic_browse.dart",
+    "apps/mobile/lib/features/workspace/presentation/reviewed_institution_profile_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
+    "apps/mobile/test/reviewed_institution_profile_test.dart"
   ]
 }
