@@ -27,6 +27,7 @@ import 'learner_day_timetable_view.dart';
 import 'reviewed_class_staff_view.dart';
 
 part 'workspace_appearance_view.dart';
+part 'school_setup_review_view.dart';
 part 'reviewed_school_accent_view.dart';
 part 'workspace_quick_links_view.dart';
 part 'workspace_quick_link_configuration_view.dart';
@@ -220,6 +221,7 @@ part 'reviewed_manual_promotion_view.dart';
 part 'workspace_pager.dart';
 
 enum _WorkspaceArea {
+  schoolSetupReview,
   students,
   academics,
   assigned,
@@ -376,6 +378,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   SubjectGroupYear? _subjectGroupYear;
   _AcademicCatalogueArea? _academicCatalogueArea;
   bool _showStaffTerminologySettings = false;
+  final _setupReview=GlobalKey<_SchoolSetupReviewState>();
   final _subjectGroups = GlobalKey<_SubjectGroupsViewState>();
   AcademicClass? _course;
   StaffClassAgendaAccess? _classAgenda;
@@ -776,6 +779,9 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         _showInvite = false;
         // A sent request may have succeeded even when the form was left.
         _load();
+      } else if (_area==_WorkspaceArea.schoolSetupReview) {
+        _setupReview.currentState?._retire();
+        _area=null;
       } else if (_familyAttendance.currentState?._returnToRange() ?? false) {
         return;
       } else if (_operations.currentState?._returnToDate() ?? false) {
@@ -1131,6 +1137,26 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                 },
               )
             : switch (_area) {
+                _WorkspaceArea.schoolSetupReview => _SchoolSetupReviewView(
+                  key:_setupReview,school:school,runtime:widget.runtime,open:(destination,year){
+                    if(!mounted||!identical(_school,school)||_area!=_WorkspaceArea.schoolSetupReview||
+                        session.phase!=SessionPhase.signedIn||session.protectedReadsSuspended||
+                        !widget.runtime.directory.canOpenSchoolSetupDestination(school,destination)) {
+                       return;
+                     }
+                    setState((){
+                      _year=destination==SchoolSetupDestination.academics?year:null;
+                      _course=null;_academicCatalogueArea=null;
+                      _area=switch(destination){
+                        SchoolSetupDestination.academics=>_WorkspaceArea.academics,
+                        SchoolSetupDestination.branding=>_WorkspaceArea.reviewedSchoolAccent,
+                        SchoolSetupDestination.homepage=>_WorkspaceArea.privateHomepagePreview,
+                        SchoolSetupDestination.campus=>_WorkspaceArea.campusCatalogue,
+                        SchoolSetupDestination.campusCreate=>_WorkspaceArea.campusCatalogueCreation,
+                        SchoolSetupDestination.modules=>_WorkspaceArea.schoolModuleOverview,
+                      };
+                    });
+                  }),
                 _WorkspaceArea.students => _studentPage(school),
                 _WorkspaceArea.academics => _academicPage(school),
                 _WorkspaceArea.assigned => _assignedPage(school),
@@ -1559,6 +1585,12 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                           },
                         )
                       : null,
+                  schoolSetupReview: () {
+                    if(identical(_school,school)&&_area==null&&school.canOpenSchoolSetupReview&&
+                        session.phase==SessionPhase.signedIn&&!session.protectedReadsSuspended){
+                      setState(()=>_area=_WorkspaceArea.schoolSetupReview);
+                    }
+                  },
                   students: () =>
                       setState(() => _area = _WorkspaceArea.students),
                   academics: () =>

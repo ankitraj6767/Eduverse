@@ -145,6 +145,7 @@ part 'reviewed_school_notice_creation.dart';
 part 'private_academic_programs_draft.dart';
 part 'private_homepage_preview.dart';
 part 'school_module_overview.dart';
+part 'school_setup_review.dart';
 part 'school_role_capabilities.dart';
 part 'school_role_definitions.dart';
 part 'member_canteen.dart';

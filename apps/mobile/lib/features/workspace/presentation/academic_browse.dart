@@ -3,6 +3,7 @@ part of 'workspace_screen.dart';
 class _SchoolTools extends StatelessWidget {
   const _SchoolTools({
     required this.school,
+    required this.schoolSetupReview,
     required this.pinnedWorkspaceTools,
     required this.students,
     required this.academics,
@@ -86,6 +87,7 @@ class _SchoolTools extends StatelessWidget {
   });
   final SchoolMembership school;
   final Widget? pinnedWorkspaceTools;
+  final VoidCallback schoolSetupReview;
   final VoidCallback students;
   final VoidCallback academics;
   final VoidCallback assigned;
@@ -794,6 +796,10 @@ class _SchoolTools extends StatelessWidget {
           allowed: true,
           open: campusCatalogue,
         ),
+      if(school.canOpenSchoolSetupReview)
+        _tool(icon:Icons.settings_outlined,label:'Review school setup',
+          description:'Review bounded saved setup and open an authorized editor. No changes or readiness claim.',
+          allowed:true,open:schoolSetupReview),
     ];
     return _List(count: tools.length, item: (_, index) => tools[index]);
   }
