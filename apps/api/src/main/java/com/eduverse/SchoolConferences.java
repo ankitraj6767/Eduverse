@@ -24,6 +24,7 @@ import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -43,6 +44,21 @@ class SchoolConferences {
         @PathVariable UUID year,@PathVariable UUID cls,@RequestParam(defaultValue="40") @Min(1) @Max(100) int limit,
         @RequestParam(required=false) UUID after) {
         return result(HttpStatus.OK,meetings.staff(SchoolDirectory.subject(jwt),school,year,cls,limit,after));
+    }
+    // Exact own-only route is deliberately separate from the legacy
+    // staff register's manager/assigned union. No facilitator input.
+    @GetMapping("/academic-years/{year}/classes/{cls}/my-conference-slots")
+    ResponseEntity<List<StaffConferenceSlot>> ownSlots(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+        @PathVariable UUID year,@PathVariable UUID cls,@RequestParam(defaultValue="40") @Min(1) @Max(100) int limit,
+        @RequestParam(required=false) UUID after,HttpServletRequest request) {
+        var params=request.getParameterMap();
+        if(request.getContentLengthLong()>0||request.getHeader("Transfer-Encoding")!=null
+            ||params.entrySet().stream().anyMatch(e->e.getValue().length!=1
+                ||!java.util.Set.of("limit","after").contains(e.getKey()))
+            ||(params.containsKey("limit")&&!Integer.toString(limit).equals(params.get("limit")[0]))
+            ||(params.containsKey("after")&&(after==null||!after.toString().equals(params.get("after")[0]))))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        return result(HttpStatus.OK,meetings.ownSlots(SchoolDirectory.subject(jwt),school,year,cls,limit,after));
     }
     @PostMapping(STAFF)
     ResponseEntity<StaffConferenceSlot> plan(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID year,
@@ -168,6 +184,45 @@ class SchoolConferenceService {
         if(after!=null) q.param("after",after);
         return q.query(StaffConferenceSlot.class).list();
     }
+    @Transactional(isolation=Isolation.READ_COMMITTED)
+    List<StaffConferenceSlot> ownSlots(String actor,UUID school,UUID year,UUID cls,int limit,UUID after) {
+        if(actor==null||actor.isBlank()||actor.length()>255||
+            actor.codePoints().anyMatch(cp->cp==0||Character.getType(cp)==Character.SURROGATE))
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        if(limit<1||limit>100)throw invalid();
+        on(school);
+        // Preserve the existing module -> exact class-staff lock order.
+        // Never use staffAccess: gaining a manager grant cannot broaden this route.
+        requireOwnSlotAuthority(actor,school,year,cls);
+        ClassStaffService.scopedLock(db,school,year,cls,actor,true);
+        requireOwnSlotAuthority(actor,school,year,cls);
+        var query=classQuery(STAFF+" and c.facilitator_subject=:actor"+page("c.id",after),school,year,cls)
+            .param("actor",actor).param("limit",limit);
+        if(after!=null)query.param("after",after);
+        var rows=query.query(StaffConferenceSlot.class).list();
+        // The SELECT may wait. Reobserve the current active school/member,
+        // literal assigned grant, module and assignment together before disclosure.
+        requireOwnSlotAuthority(actor,school,year,cls);
+        return rows;
+    }
+
+    private void requireOwnSlotAuthority(String actor,UUID school,UUID year,UUID cls) {
+        boolean allowed=classQuery("""
+            select exists(
+                select 1 from school s
+                join school_membership m on m.school_id=s.id and m.subject=:actor and m.active
+                join class_staff cs on cs.school_id=s.id and cs.year_id=:year and cs.class_id=:class and cs.subject=m.subject
+                join academic_class c on c.school_id=cs.school_id and c.year_id=cs.year_id and c.id=cs.class_id
+                join membership_role mr on mr.school_id=m.school_id and mr.subject=m.subject
+                join role_permission rp on rp.school_id=mr.school_id and rp.role_id=mr.role_id and rp.permission=:permission
+                join school_module_catalog catalog on catalog.module_key='conferences'
+                left join school_module_setting setting on setting.school_id=s.id and setting.module_key=catalog.module_key
+                where s.id=:school and s.active and coalesce(setting.enabled,catalog.default_enabled)
+            )
+            """,school,year,cls).param("actor",actor).param("permission",ASSIGNED).query(Boolean.class).single();
+        if(!allowed)throw forbidden();
+    }
+
     @Transactional
     StaffConferenceSlot plan(String actor,UUID school,UUID year,UUID cls,NewConferenceSlot input) {
         boolean broad=staffAccess(actor,school,year,cls);

@@ -1,0 +1,59 @@
+openapi: 3.0.3
+info:
+  title: Eduverse exact own assigned conference schedule
+  version: 1.0.0
+  description: >-
+    Read the existing recorded slots facilitated by the authenticated current
+    educator in one exact assigned class. The separate own-only scope does not
+    fall back to school-wide manager access even when held concurrently.
+    No learner, guardian, booking identifier, link, outbound message, meeting
+    delivery, scheduling mutation or physical attendance is disclosed.
+security: [{bearerAuth: []}]
+paths:
+  /api/v1/schools/{school}/academic-years/{year}/classes/{cls}/my-conference-slots:
+    get:
+      operationId: ownAssignedConferenceSlots
+      description: >-
+        Requires the literal conferences.slots.assigned grant, enabled
+        conferences module, active school membership and current exact
+        assignment, rechecked before and after the recorded slot query.
+        Rows belong only to the authenticated facilitator, ordered by UUID
+        with a bounded cursor. An open recorded state is not a booking promise.
+        The reserved boolean reflects a recorded active booking only.
+      parameters:
+        - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+        - {in: path, name: year, required: true, schema: {type: string, format: uuid}}
+        - {in: path, name: cls, required: true, schema: {type: string, format: uuid}}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 40}}
+        - {in: query, name: after, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Exact bounded own historical/current recorded slots; no booking identity or live claim.
+          headers: {Cache-Control: {schema: {type: string, enum: [no-store]}}}
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 100
+                items: {$ref: '#/components/schemas/OwnSlot'}
+        '400': {description: Unexpected query/body, invalid cursor or page size.}
+        '401': {description: Unauthenticated or invalid actor identity.}
+        '403': {description: Current literal own assigned authority unavailable.}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
+  schemas:
+    OwnSlot:
+      type: object
+      additionalProperties: false
+      required: [id, label, facilitatorLabel, startsAt, endsAt, timezone, state, revision, reserved]
+      properties:
+        id: {type: string, format: uuid}
+        label: {type: string, minLength: 1, maxLength: 120}
+        facilitatorLabel: {type: string, minLength: 1, maxLength: 120}
+        startsAt: {type: string, format: date-time}
+        endsAt: {type: string, format: date-time}
+        timezone: {type: string, minLength: 1, maxLength: 64}
+        state: {type: string, enum: [OPEN, CANCELLED]}
+        revision: {type: integer, minimum: 0, maximum: 9007199254740991}
+        reserved: {type: boolean}
