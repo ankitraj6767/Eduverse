@@ -111,6 +111,7 @@ export default async function ExamMarksPage({ params, searchParams }: {
     <p className="lead">Private school records. Recording a mark, approving it, and releasing it are separate actions.</p>
     {!session && <section className={'panel ' + styles.panel}>
       <h2>Select an exam</h2>
+      <p><Link className="button secondary" href={'/workspace/'+school.id+'/exam-marks/session-check'} prefetch={false}>Check a known examination session</Link></p>
       {currentSessions.length ? <ul className="academic-list">{currentSessions.map((row) => <li key={row.id}>
         <div><strong>{row.title}</strong><p className="hint">{row.classLabel} · Section {row.section} · {row.subjectLabel} · <time dateTime={row.examOn}>{row.examOn}</time></p></div>
         <Link className="button secondary" aria-label={'Open marks for ' + row.title}
