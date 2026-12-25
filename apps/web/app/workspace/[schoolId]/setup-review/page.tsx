@@ -5,8 +5,10 @@ import {ACADEMICS_MANAGE,ACADEMICS_READ,BRAND_PERMISSION} from '../../../../lib/
 import {CAMPUS_DIRECTORY_MANAGE,CAMPUS_DIRECTORY_READ,campusPath} from '../../../../lib/campus-directory-contracts';
 import {canHomepageManage,homepageCmsPath} from '../../../../lib/homepage-cms-contracts';
 import {schoolModuleLabel} from '../../../../lib/school-module-contracts';
-import {setupBrand,setupCampus,setupHomepage,setupModules,setupYearDetails,setupYears} from '../../../../lib/school-setup-review-api';
+import {setupBrand,setupCampus,setupConfigurationPolicies,setupCurrentMembership,setupHomepage,setupModules,setupYearDetails,setupYears,type ConfigurationReview} from '../../../../lib/school-setup-review-api';
 import {canOpenSchoolSetupReview,schoolSetupReviewPath,schoolSetupReviewQuery,SETUP_MODULES_MANAGE} from '../../../../lib/school-setup-review-contracts';
+import {FEES_MANAGE} from '../../../../lib/fee-plan-contracts';
+import {EXAMS_MANAGE} from '../../../../lib/exam-contracts';
 import {HomeworkFrame} from '../homework/frame';
 
 export const metadata:Metadata={title:'Review school setup',robots:{index:false,follow:false},referrer:'no-referrer'};
@@ -16,6 +18,13 @@ function Unconfirmed({kind}:{kind:'forbidden'|'unavailable'|undefined}){
   if(kind==='forbidden')return <p>Unavailable to this account or disabled for this school. No status was inferred.</p>;
   if(kind==='unavailable')return <p>Could not verify the saved settings. No status was inferred.</p>;
   return <p>This account cannot verify these settings.</p>;
+}
+function PolicyStatus({review,kind,href}:{review:ConfigurationReview|undefined;kind:'fee plans'|'grading scales';href:string}){
+  if(review?.kind==='disabled')return <p>The configured module is disabled. No {kind} were requested.</p>;
+  if(review?.kind==='available')return <><p>{review.data.count===0?'No '+kind+' were returned on the checked page.':
+    (review.data.more?'At least ':'')+review.data.count+' '+(review.data.count===1?(kind==='fee plans'?'fee plan':'grading scale'):kind)+' recorded on the checked page.'}</p>
+    <p><a href={href}>Open {kind}</a></p></>;
+  return <Unconfirmed kind={review?.kind}/>;
 }
 function yearCount(count:number,singular:string,label:string,limit:number){
   return count===0?'No '+label+' returned for this year.':
@@ -28,31 +37,49 @@ export default async function SchoolSetupReview({params,searchParams}:{
   const query=schoolSetupReviewQuery.safeParse(await searchParams);
   if(!query.success)notFound();
   const {school,token}=await signedSchool((await params).schoolId);
-  const grants=school.permissions;
+
+  const original=school.permissions;
+  if(!canOpenSchoolSetupReview(original))notFound();
+  const first=(grant:string)=>original.includes(grant);
+  if(query.data.year&&!first(ACADEMICS_READ))notFound();
+
+  const base='/workspace/'+school.id;
+  let [years,brand,homepage,modules,campus]=await academicView(Promise.all([
+    first(ACADEMICS_READ)?setupYears(token,school.id):undefined,
+    first(BRAND_PERMISSION)?setupBrand(token,school.id,school.slug):undefined,
+    canHomepageManage(original)?setupHomepage(token,school.id):undefined,
+    first(SETUP_MODULES_MANAGE)?setupModules(token,school.id):undefined,
+    first(CAMPUS_DIRECTORY_READ)?setupCampus(token,school.id):undefined,
+  ]));
+  let [fees,grading]=await academicView(setupConfigurationPolicies(token,school,modules));
+  let selected=years?.kind==='available'?years.data.find(row=>row.id===query.data.year):undefined;
+  if(query.data.year&&years?.kind==='available'&&!selected)notFound();
+  let academic=selected?await academicView(setupYearDetails(token,school.id,selected)):undefined;
+
+  // The render can await independent sections and the selected year's reads.
+  // Reprove once after ALL reads, preserving only original still-current grants.
+  const final=await academicView(setupCurrentMembership(token,school));
+  if(final.kind!=='available')notFound();
+  const grants=original.filter(grant=>final.data.permissions.includes(grant));
   if(!canOpenSchoolSetupReview(grants))notFound();
   const has=(grant:string)=>grants.includes(grant);
   const canAcademic=has(ACADEMICS_READ);
   if(query.data.year&&!canAcademic)notFound();
-
-  const base='/workspace/'+school.id;
   const brandAllowed=has(BRAND_PERMISSION),homepageAllowed=canHomepageManage(grants);
   const modulesAllowed=has(SETUP_MODULES_MANAGE),campusRead=has(CAMPUS_DIRECTORY_READ),campusManage=has(CAMPUS_DIRECTORY_MANAGE);
-  const [years,brand,homepage,modules,campus]=await academicView(Promise.all([
-    canAcademic?setupYears(token,school.id):undefined,
-    brandAllowed?setupBrand(token,school.id,school.slug):undefined,
-    homepageAllowed?setupHomepage(token,school.id):undefined,
-    modulesAllowed?setupModules(token,school.id):undefined,
-    campusRead?setupCampus(token,school.id):undefined,
-  ]));
-  const selected=years?.kind==='available'?years.data.find(row=>row.id===query.data.year):undefined;
-  if(query.data.year&&years?.kind==='available'&&!selected)notFound();
-  const academic=selected?await academicView(setupYearDetails(token,school.id,selected)):undefined;
+  if(!canAcademic){years=undefined;selected=undefined;academic=undefined;}
+  if(!brandAllowed)brand=undefined;
+  if(!homepageAllowed)homepage=undefined;
+  if(!modulesAllowed)modules=undefined;
+  if(!campusRead)campus=undefined;
+  if(fees?.kind==='disabled'?!modulesAllowed:!has(FEES_MANAGE))fees=undefined;
+  if(grading?.kind==='disabled'?!modulesAllowed:!has(EXAMS_MANAGE))grading=undefined;
 
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school onboarding" title="Review school setup">
     <p className="lead">Review saved setup for this school, then continue to the authorized editor. This page makes no changes, publishes nothing and is not a launch-readiness checklist.</p>
     <nav className="pagination" aria-label="School setup review sections">
       <a href="#setup-academic">Academic year</a><a href="#setup-website">Website and branding</a>
-      <a href="#setup-campus">Campuses</a><a href="#setup-modules">Modules</a>
+      <a href="#setup-campus">Campuses</a><a href="#setup-modules">Modules</a><a href="#setup-policies">Fee and grading policies</a>
     </nav>
     <section className="panel" aria-labelledby="setup-academic">
       <h2 id="setup-academic">Academic year</h2>
@@ -108,6 +135,13 @@ export default async function SchoolSetupReview({params,searchParams}:{
         <p>These settings do not grant people access to a module.</p>
         <p><a href={base+'/modules'}>Open module settings</a></p>
       </>:<Unconfirmed kind={modules?.kind}/>}
+    </section>
+    <section className="panel" aria-labelledby="setup-policies">
+      <h2 id="setup-policies">Fee and grading policies</h2>
+      <h3>Configured fee plans</h3><PolicyStatus review={fees} kind="fee plans" href={base+'/fees'}/>
+      <p>Recorded plans do not establish recurring billing, invoice creation, charges or collection.</p>
+      <h3>Latest grading scale versions</h3><PolicyStatus review={grading} kind="grading scales" href={base+'/grading-scales'}/>
+      <p>Recorded scale versions do not establish GPA, assessment results or curriculum compliance.</p>
     </section>
     <p className="hint">This review does not verify institution profile details, workflow configuration, communications or delivery, data imports, or domain activation.</p>
   </HomeworkFrame>;

@@ -3385,7 +3385,7 @@ const requestHandler = async (request, response) => {
     { id: reportPublisherSchool, slug: 'fixture-report-publisher', displayName: 'Fixture Report Publisher School', permissions: [reportPublishPermission] },
     { id: reportApproverSchool, slug: 'fixture-report-approver', displayName: 'Fixture Report Approver School', permissions: [reportApproverPermission] },
     { id: limited, slug: 'maple', displayName: 'Maple Academy', permissions: [calendarRead, 'students.read', 'academics.read', management] },
-  ]);
+  ], {'Cache-Control': 'no-store'});
   const circulationPath = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/library\/(loan-capabilities|lendable-copies|borrowers|loans)(?:\/([0-9a-f-]+)(\/return)?)?$/);
   const circulationIssuePath = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/library\/books\/([0-9a-f-]+)\/copies\/([0-9a-f-]+)\/loans$/);
   if (circulationPath || circulationIssuePath) {
