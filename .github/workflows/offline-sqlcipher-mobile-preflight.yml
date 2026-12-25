@@ -1,0 +1,87 @@
+name: Exact QA-only mobile SQLCipher target provenance preflight
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/qa/offline-sqlcipher-mobile-preflight.json
+permissions:
+  contents: read
+  attestations: read
+jobs:
+  target-provenance-only:
+    if: github.repository == 'ankitraj6767/Eduverse' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.created == false && github.event.deleted == false && github.event.forced == false && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          path: control
+          fetch-depth: 3
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: ankitraj6767/Eduverse
+          ref: d453ded91f30bdbff2875c3269388f317eeafbda
+          path: candidate
+          fetch-depth: 2
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Verify one-use trigger, exact selected QA source and unchanged product pins
+        run: /usr/bin/python3 -B -I control/scripts/qa/offline_sqlcipher_mobile_preflight.py --control "$GITHUB_WORKSPACE/control" --candidate "$GITHUB_WORKSPACE/candidate"
+      - name: Verify four public target artifacts and prepare disposable input copy only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          ulimit -c 0
+          [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
+          token="$GH_TOKEN"
+          unset GH_TOKEN
+          [[ "${#token}" -ge 1 && "${#token}" -le 512 && "$token" =~ ^[A-Za-z0-9_.-]+$ ]]
+          private=$(mktemp -d "$RUNNER_TEMP/eduverse-target-preflight.XXXXXX")
+          cleanup() {
+            status=$?
+            unset token
+            rm -rf -- "$private" >/dev/null 2>&1 || status=1
+            if [[ -e "$private" || -L "$private" ]]; then
+              printf '%s\n' 'TARGET_SCRATCH_CLEANUP FAILED'
+              status=1
+            else
+              printf '%s\n' 'TARGET_SCRATCH_CLEANUP SUCCESS'
+            fi
+            exit "$status"
+          }
+          trap cleanup EXIT
+          trap 'exit 1' HUP INT TERM
+          mkdir -m 700 "$private/home" "$private/tmp"
+          local_env=(/usr/bin/env -i PATH=/usr/bin:/bin HOME="$private/home" TMPDIR="$private/tmp" LANG=C.UTF-8 CI=true)
+          download() {
+            local url="$1" name="$2" digest="$3" limit="$4"
+            [[ ! -e "$private/$name" && ! -L "$private/$name" ]]
+            (ulimit -f 65536; "${local_env[@]}" /usr/bin/curl --disable --proto '=https' --proto-redir '=https' --tlsv1.2 --fail --silent --location --max-redirs 5 --connect-timeout 15 --max-time 90 --max-filesize "$limit" --output "$private/$name" "$url" >/dev/null 2>&1)
+            [[ -f "$private/$name" && ! -L "$private/$name" && "$(wc -c < "$private/$name")" -le "$limit" ]]
+            printf '%s  %s\n' "$digest" "$private/$name" | /usr/bin/sha256sum -c --status
+          }
+          download 'https://github.com/simolus3/sqlite3.dart/releases/download/sqlite3-3.9.4/libsqlcipher4.arm.android.so' 'libsqlcipher4.arm.android.so' '05a19f280abf1826efde2a2bf137ff96fc4d580a8ae069e2e6b6bad30ec9b020' 12000000
+          download 'https://github.com/simolus3/sqlite3.dart/releases/download/sqlite3-3.9.4/libsqlcipher4.arm64.android.so' 'libsqlcipher4.arm64.android.so' '3bf44cf74b12b0fca8d03db67b8c9f1698cdc88f0459cc4543837669888fe44e' 12000000
+          download 'https://github.com/simolus3/sqlite3.dart/releases/download/sqlite3-3.9.4/libsqlcipher4.x64.android.so' 'libsqlcipher4.x64.android.so' 'a0754b0ea73603beb5361c90c4b91e5386cfec2244506e4da3c9a707b14dec12' 12000000
+          download 'https://github.com/simolus3/sqlite3.dart/releases/download/sqlite3-3.9.4/libsqlcipher4.arm64.ios.dylib' 'libsqlcipher4.arm64.ios.dylib' 'e5946fbb87eef722357928c488814e27f495f2d1ac2811e6763dae5f8a190652' 12000000
+          download 'https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_linux_amd64.tar.gz' 'gh_2.108.0_linux_amd64.tar.gz' '09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e' 32000000
+          printf '%s\n' 'TARGET_PUBLIC_DIGESTS VERIFIED'
+          verifier="$GITHUB_WORKSPACE/candidate/qa/offline_sqlcipher_mobile_preflight/verify_target_artifacts.py"
+          [[ "$("${local_env[@]}" GIT_NO_REPLACE_OBJECTS=1 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 /usr/bin/git -c core.hooksPath=/dev/null hash-object --no-filters "$verifier")" == '2cc10c57282478beef2412424f5f1dc79a2b7ebe' ]]
+          printf '%s' "$token" | "${local_env[@]}" /usr/bin/python3 -B -I "$verifier" --private "$private" --repository "$GITHUB_WORKSPACE/candidate"
+          unset token
+          /usr/bin/python3 -B -I "$GITHUB_WORKSPACE/control/scripts/qa/offline_sqlcipher_mobile_preflight.py" --control "$GITHUB_WORKSPACE/control" --candidate "$GITHUB_WORKSPACE/candidate"
+          rm -rf -- "$private" >/dev/null 2>&1
+          [[ ! -e "$private" && ! -L "$private" ]]
+          trap - EXIT HUP INT TERM
+          printf '%s\n' 'TARGET_SCRATCH_CLEANUP SUCCESS'
+          printf '%s\n' 'MOBILE_TARGET_PROVENANCE_PASS exact four public target attestations; disposable dependency inputs only; no target execution, resolution, build, device, product or Scenario E claim.'
