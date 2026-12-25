@@ -14,6 +14,8 @@ import { HomeworkFrame } from '../../homework/frame';
 import styles from '../../homework/homework.module.css';
 import { libraryAccess } from '../access';
 import { LibraryBookMetadata } from '../projection';
+import {currentReplacementReview} from '../../../../../lib/library-draft-replacement-api';
+import {replacementPath,sameTitle} from '../../../../../lib/library-draft-replacement-contracts';
 import { AddCopyForm, LibraryBookStateForm, LibraryCopyLookupForm, RetireCopyForm } from './forms';
 
 export const metadata: Metadata = {title: 'Staff library book', robots: {index: false, follow: false}};
@@ -47,6 +49,12 @@ export default async function StaffLibraryBookPage({params, searchParams}: {
   const canLocateLoans = records?.verified && [LIBRARY_LOANS_READ, LIBRARY_LOANS_MANAGE].some(grant=>school.permissions.includes(grant));
   const loanLinks = canLocateLoans ? await Promise.all(copies.map(copy=>
     createStaffCopyLoanHref(token, school.id, book.id, copy.id, view.data.after))) : [];
+  const replacementScope={school:school.id,book:book.id};
+  const replacement=canManage&&book.state==='DRAFT'&&book.revision===0
+    ?await currentReplacementReview(token,replacementScope).catch(()=>null):null;
+  const replacementUrl=replacement&&replacement.member.id===school.id&&replacement.member.slug===school.slug&&
+    replacement.member.displayName===school.displayName&&sameTitle(replacement.review.original,book)
+    ?replacementPath(replacementScope):null;
   const canChangeBook = records !== null && canManage && book.state !== 'ARCHIVED';
   const detail = base + '/' + book.id;
   const url = detail + (view.data.after ? '?' + new URLSearchParams({after:view.data.after}) : '');
@@ -57,6 +65,7 @@ export default async function StaffLibraryBookPage({params, searchParams}: {
         <h2 id="book-details">Book record</h2>
         <LibraryBookMetadata book={book} />
         {staffReservationsUrl && <p><a className="button secondary" href={staffReservationsUrl}>Open exact book reservations</a></p>}
+        {replacementUrl&&<p><Link className="button secondary" href={replacementUrl} prefetch={false}>Review exact draft replacement</Link></p>}
         {canChangeBook && <LibraryBookStateForm school={school.id} book={book} url={url}/>}
         {book.state === 'ARCHIVED' && <p className="hint">This book cannot be republished or receive new copies. Existing accession records remain in the staff inventory.</p>}
       </section>
