@@ -137,6 +137,7 @@ part 'staff_recorded_fee_intent.dart';
 part 'reviewed_staff_receipt_reversal.dart';
 part 'guardian_conferences.dart';
 part 'managed_class_conference_schedule.dart';
+part 'own_assigned_conference_schedule.dart';
 part 'guardian_exam_results.dart';
 part 'linked_children.dart';
 part 'member_announcements.dart';

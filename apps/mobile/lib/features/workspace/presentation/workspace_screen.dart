@@ -101,6 +101,7 @@ part 'staff_recorded_fee_intent_section.dart';
 part 'admission_invoice_ownership_view.dart';
 part 'guardian_conference_view.dart';
 part 'managed_class_conference_schedule_view.dart';
+part 'own_assigned_conference_schedule_view.dart';
 part 'guardian_exam_results_view.dart';
 part 'hostel_attendance_view.dart';
 part 'reviewed_hostel_mark_view.dart';
@@ -397,6 +398,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   bool _showStaffHomeworkDraftRelease = false;
   bool _showAssignedPrivateHomework = false;
   bool _showStaffAssignedLearning = false;
+  bool _showOwnConferenceSchedule = false;
+  final _ownConferenceSchedule = GlobalKey<_OwnAssignedConferenceScheduleViewState>();
   bool _freshSchoolsAfterLessonCorrection = false;
   bool _freshSchoolsAfterHomeworkUnpublish = false;
   bool _showClassActivity = false;
@@ -663,6 +666,35 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       setState(() => _showClassAnnouncements = true);
 
   void _openClassActivity() => setState(() => _showClassActivity = true);
+
+  void _openOwnConferenceSchedule(SchoolMembership school, AssignedClass assigned,
+      WorkspaceRuntime runtime) {
+    if (identical(_school, school) && identical(_assigned, assigned) &&
+        identical(widget.runtime, runtime) && _classTool == null &&
+        runtime.directory.canReadOwnConferenceSchedule(school, assigned)) {
+      setState(() => _showOwnConferenceSchedule = true);
+    }
+  }
+
+  void _loseOwnConferenceScope(SchoolMembership school, AssignedClass assigned,
+      WorkspaceRuntime runtime) {
+    if (!mounted || !identical(_school, school) || !identical(_assigned, assigned) ||
+        !identical(widget.runtime, runtime) || !_showOwnConferenceSchedule ||
+        _area != _WorkspaceArea.assigned) {
+      return;
+    }
+    setState(() {
+      _showOwnConferenceSchedule = false;
+      _assigned = null;
+      _classTool = null;
+      _school = null;
+      _area = null;
+      _request?.cancel();
+      _request = null;
+      _memberships = Future.value(<SchoolMembership>[]);
+      _freshSchoolsAfterLessonCorrection = true;
+    });
+  }
 
   void _openStaffAssignedLearning() =>
       setState(() => _showStaffAssignedLearning = true);
@@ -962,6 +994,9 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       } else if (_showClassAnnouncements) {
         if (_classAnnouncements.currentState?._back() ?? false) return;
         _showClassAnnouncements = false;
+      } else if (_showOwnConferenceSchedule) {
+        _ownConferenceSchedule.currentState?._retire();
+        _showOwnConferenceSchedule = false;
       } else if (_showClassActivity) {
         _showClassActivity = false;
       } else if (_showStaffAssignedLearning) {

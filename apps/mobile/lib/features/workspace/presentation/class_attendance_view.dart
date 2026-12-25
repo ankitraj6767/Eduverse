@@ -20,6 +20,7 @@ class _ClassTools extends StatelessWidget {
     this.openClosureDraft,
     this.openCorrectionReview,
     this.openConferenceSchedule,
+    this.ownConferenceSchedule,
     this.openClassActivity,
     this.openReviewedClassStaff,
     this.sectionLabel = 'Section',
@@ -42,6 +43,7 @@ class _ClassTools extends StatelessWidget {
   final VoidCallback? openClosureDraft;
   final VoidCallback? openCorrectionReview;
   final VoidCallback? openConferenceSchedule;
+  final VoidCallback? ownConferenceSchedule;
   final VoidCallback? openClassActivity;
   final VoidCallback? openReviewedClassStaff;
   final String sectionLabel;
@@ -72,6 +74,7 @@ class _ClassTools extends StatelessWidget {
     count:
         _conferencePosition +
         (openConferenceSchedule == null ? 0 : 1) +
+        (ownConferenceSchedule == null ? 0 : 1) +
         (openClassActivity == null ? 0 : 1) +
         (openReviewedClassStaff == null ? 0 : 1) +
         (recordedSummaryAvailable ? 1 : 0),
@@ -175,11 +178,22 @@ class _ClassTools extends StatelessWidget {
           onTap: openConferenceSchedule,
         ),
       ),
+      _ when ownConferenceSchedule != null &&
+          i == _conferencePosition + (openConferenceSchedule == null ? 0 : 1) => Card(
+        child: ListTile(
+          leading: const Icon(Icons.event_note_outlined),
+          title: const Text('My conference schedule'),
+          subtitle: const Text('Read only your recorded slots for this assigned class.'),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: ownConferenceSchedule,
+        ),
+      ),
       _
           when openClassActivity != null &&
               i ==
                   _conferencePosition +
-                      (openConferenceSchedule == null ? 0 : 1) =>
+                      (openConferenceSchedule == null ? 0 : 1) +
+                      (ownConferenceSchedule == null ? 0 : 1) =>
         Card(
           child: ListTile(
             leading: const Icon(Icons.interests_outlined),
@@ -196,6 +210,7 @@ class _ClassTools extends StatelessWidget {
               i ==
                   _conferencePosition +
                       (openConferenceSchedule == null ? 0 : 1) +
+                      (ownConferenceSchedule == null ? 0 : 1) +
                       (openClassActivity == null ? 0 : 1) =>
         Card(
           child: ListTile(
@@ -208,6 +223,7 @@ class _ClassTools extends StatelessWidget {
         ),
       _ when recordedSummaryAvailable &&
           i == _conferencePosition + (openConferenceSchedule == null ? 0 : 1) +
+              (ownConferenceSchedule == null ? 0 : 1) +
               (openClassActivity == null ? 0 : 1) +
               (openReviewedClassStaff == null ? 0 : 1) => _option(
         Icons.fact_check_outlined, 'Recorded attendance summary',

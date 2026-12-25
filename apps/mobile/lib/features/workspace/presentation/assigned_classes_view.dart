@@ -23,6 +23,12 @@ extension _AssignedClassesRoutes on _SchoolPickerState {
         ),
       );
     }
+    if (_showOwnConferenceSchedule) {
+      return _OwnAssignedConferenceScheduleView(
+        key: _ownConferenceSchedule, school: school, assigned: assigned, runtime: runtime,
+        onScopeLost: () => _loseOwnConferenceScope(school, assigned, runtime),
+      );
+    }
     if (_showClassAnnouncements && school.canPublishClassNotices) {
       return _StaffClassAnnouncementsView(
         key: _classAnnouncements,
@@ -253,6 +259,8 @@ extension _AssignedClassesRoutes on _SchoolPickerState {
         attendanceDeniedMessage: 'Attendance is disabled for this class.',
         open: _selectClassTool,
         openTimetable: _openAssignedTimetable,
+        ownConferenceSchedule: runtime.directory.canReadOwnConferenceSchedule(school, assigned)
+            ? () => _openOwnConferenceSchedule(school, assigned, runtime) : null,
         openCorrectionReview:
             runtime.directory.canReviewAssignedCorrections(school, assigned)
             ? _openCorrectionReview
