@@ -1,11 +1,16 @@
 {
   "version": 1,
   "lane": "flutter",
-  "base": "716d59777825e7e7b69ce518eb1330c7d87683dc",
-  "candidate": "5196708c42d7a71543ca950c86e5324dff682c01",
-  "tree": "976558dc013435e424e486aca64ea7a1c2d7a393",
+  "base": "d9634767f770ce3927a5897c5a31cd5872fd0030",
+  "candidate": "0b5babdafab0751f921f2918626a07410e931285",
+  "tree": "2451b1d08db28c3cefb33181184d5d7735cd98ee",
   "paths": [
-    "apps/mobile/lib/features/workspace/data/reviewed_attendance.dart",
-    "apps/mobile/test/reviewed_attendance_test.dart"
+    "apps/mobile/lib/features/workspace/data/own_assigned_conference_schedule.dart",
+    "apps/mobile/lib/features/workspace/data/school_directory.dart",
+    "apps/mobile/lib/features/workspace/presentation/assigned_classes_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/class_attendance_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/own_assigned_conference_schedule_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
+    "apps/mobile/test/own_assigned_conference_schedule_test.dart"
   ]
 }
