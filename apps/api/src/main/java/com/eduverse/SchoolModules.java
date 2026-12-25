@@ -36,8 +36,8 @@ class SchoolModules {
     SchoolModules(SchoolModuleService modules) { this.modules=modules; }
 
     @GetMapping
-    List<SchoolModule> list(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school) {
-        return modules.list(SchoolDirectory.subject(jwt),school);
+    ResponseEntity<List<SchoolModule>> list(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(modules.list(SchoolDirectory.subject(jwt),school));
     }
 
     @GetMapping("/{module}/reviewed-change")
@@ -107,16 +107,20 @@ class SchoolModuleService {
 
     SchoolModuleService(JdbcClient db,SchoolService schools) { this.db=db; this.schools=schools; }
 
-    @Transactional(readOnly=true)
+    @Transactional(readOnly=true,isolation=Isolation.READ_COMMITTED)
     List<SchoolModule> list(String actor,UUID school) {
         schools.require(actor,school,MANAGE);
-        return db.sql("""
+        var rows=db.sql("""
             select catalog.module_key as key,coalesce(setting.enabled,catalog.default_enabled) as enabled,
                 coalesce(setting.revision,0) as revision
             from school_module_catalog catalog
             left join school_module_setting setting on setting.school_id=:school and setting.module_key=catalog.module_key
             order by catalog.module_key
             """).param("school",school).query(SchoolModule.class).list();
+        // Catalog defaults and stored settings remain distinct; neither
+        // implies continued authorization after the projection completed.
+        schools.require(actor,school,MANAGE);
+        return rows;
     }
 
     @Transactional

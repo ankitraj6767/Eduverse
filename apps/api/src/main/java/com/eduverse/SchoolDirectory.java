@@ -14,11 +14,14 @@ import java.time.ZoneId;
 import java.util.UUID;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.CacheControl;
+import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -58,8 +61,8 @@ class SchoolDirectory {
     }
 
     @GetMapping("/schools/{id}/branding")
-    BrandConfiguration branding(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID id) {
-        return service.branding(subject(jwt), id);
+    ResponseEntity<BrandConfiguration> branding(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID id) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.branding(subject(jwt), id));
     }
 
     @PutMapping("/schools/{id}/branding")
@@ -151,13 +154,17 @@ class SchoolService {
         return new StudentSummary(id, body.studentNumber(), name);
     }
 
-    @Transactional(readOnly=true)
+    @Transactional(readOnly=true,isolation=Isolation.READ_COMMITTED)
     BrandConfiguration branding(String subject, UUID school) {
         require(subject, school, "schools.brand.configure");
-        return db.sql("""
+        var selected=db.sql("""
             select slug,display_name,brand_color,timezone,locale,public_enabled,brand_revision
             from school where id=:school and active
-            """).param("school",school).query(BrandConfiguration.class).single();
+            """).param("school",school).query(BrandConfiguration.class).optional();
+        // The exact private projection is not authority. Observe the same
+        // current grant (including active membership/school) after the read.
+        require(subject, school, "schools.brand.configure");
+        return selected.orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
     }
 
     @Transactional

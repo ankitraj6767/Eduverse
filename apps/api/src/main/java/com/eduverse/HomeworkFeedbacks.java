@@ -13,12 +13,16 @@ import jakarta.validation.constraints.Size;
 import java.io.IOException;
 import java.time.OffsetDateTime;
 import java.util.UUID;
+import java.util.Optional;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.CacheControl;
+import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -34,19 +38,19 @@ class HomeworkFeedbacks {
         return feedback.mine(SchoolDirectory.subject(jwt),school,id);
     }
     @GetMapping(STAFF)
-    HomeworkFeedback read(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID year,
+    ResponseEntity<HomeworkFeedback> read(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID year,
             @PathVariable UUID cls,@PathVariable UUID id,@PathVariable UUID student) {
-        return feedback.read(SchoolDirectory.subject(jwt),school,year,cls,id,student);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(feedback.read(SchoolDirectory.subject(jwt),school,year,cls,id,student));
     }
     @PutMapping(STAFF)
-    HomeworkFeedback grade(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID year,
+    ResponseEntity<HomeworkFeedback> grade(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID year,
             @PathVariable UUID cls,@PathVariable UUID id,@PathVariable UUID student,@Valid @RequestBody GradeHomework body) {
-        return feedback.grade(SchoolDirectory.subject(jwt),school,year,cls,id,student,body);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(feedback.grade(SchoolDirectory.subject(jwt),school,year,cls,id,student,body));
     }
     @PutMapping(STAFF+"/publication")
-    HomeworkFeedback publish(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID year,
+    ResponseEntity<HomeworkFeedback> publish(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID year,
             @PathVariable UUID cls,@PathVariable UUID id,@PathVariable UUID student,@Valid @RequestBody ReleaseFeedback body) {
-        return feedback.publish(SchoolDirectory.subject(jwt),school,year,cls,id,student,body);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(feedback.publish(SchoolDirectory.subject(jwt),school,year,cls,id,student,body));
     }
 }
 
@@ -94,17 +98,22 @@ class HomeworkFeedbackService {
             .optional().orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     HomeworkFeedback read(String actor,UUID school,UUID year,UUID cls,UUID id,UUID student) {
         allow(actor,school,year,cls,false);
-        submission(school,year,cls,id,student,false);
-        return view(school,id,student);
+        var selected=submission(school,year,cls,id,student,false);
+        var receipt=view(school,id,student);
+        var basis=observe(actor,school,year,cls,id,student,false);
+        checkSelection(selected,basis);
+        return checkedReceipt(receipt,basis);
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     HomeworkFeedback grade(String actor,UUID school,UUID year,UUID cls,UUID id,UUID student,GradeHomework body) {
         allow(actor,school,year,cls,true);
-        long current=submission(school,year,cls,id,student,true);
+        var selected=submission(school,year,cls,id,student,true);
+        var before=observe(actor,school,year,cls,id,student,true);
+        long current=checkSelection(selected,before);
         if(current!=body.submissionRevision()) throw new ResponseStatusException(HttpStatus.CONFLICT);
         if(body.score()>body.maxScore()) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         // Stamp the grade statement, which starts after reading the locked submission revision.
@@ -120,15 +129,28 @@ class HomeworkFeedbackService {
         var query=key(statement,school,id,student).param("submission",current).param("score",body.score())
             .param("max",body.maxScore()).param("comment",body.comment().strip());
         if(body.expectedRevision()!=0) query.param("expected",body.expectedRevision());
-        if(query.update()==0) throw new ResponseStatusException(HttpStatus.CONFLICT);
+        if(query.update()==0) {
+            checkSelection(selected,observe(actor,school,year,cls,id,student,true));
+            throw new ResponseStatusException(HttpStatus.CONFLICT);
+        }
         audit(actor,school,id,student,"academic.homework.feedback-saved");
-        return view(school,id,student);
+        var receipt=view(school,id,student);
+        var after=observe(actor,school,year,cls,id,student,true);
+        checkSelection(selected,after);
+        var saved=checkedReceipt(receipt,after);
+        if(saved.revision()!=body.expectedRevision()+1 || saved.submissionRevision()!=current ||
+                saved.score()!=body.score() || saved.maxScore()!=body.maxScore() ||
+                !saved.comment().equals(body.comment().strip()) || saved.published())
+            throw new ResponseStatusException(HttpStatus.CONFLICT);
+        return saved;
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     HomeworkFeedback publish(String actor,UUID school,UUID year,UUID cls,UUID id,UUID student,ReleaseFeedback body) {
         allow(actor,school,year,cls,true);
-        long current=submission(school,year,cls,id,student,true);
+        var selected=submission(school,year,cls,id,student,true);
+        var before=observe(actor,school,year,cls,id,student,true);
+        long current=checkSelection(selected,before);
         int changed=key("""
             update homework_feedback set published=:published,revision=revision+1
             where school_id=:school and homework_id=:id and student_id=:student and revision=:expected
@@ -136,11 +158,21 @@ class HomeworkFeedbackService {
             """,school,id,student).param("published",body.published()).param("expected",body.expectedRevision())
             .param("withdrawing",!body.published()).param("submission",current).update();
         if(changed==0) {
-            view(school,id,student);
+            var receipt=view(school,id,student);
+            var after=observe(actor,school,year,cls,id,student,true);
+            checkSelection(selected,after);
+            checkedReceipt(receipt,after);
             throw new ResponseStatusException(HttpStatus.CONFLICT);
         }
         audit(actor,school,id,student,body.published()?"academic.homework.feedback-published":"academic.homework.feedback-withdrawn");
-        return view(school,id,student);
+        var receipt=view(school,id,student);
+        var after=observe(actor,school,year,cls,id,student,true);
+        checkSelection(selected,after);
+        var saved=checkedReceipt(receipt,after);
+        if(saved.revision()!=body.expectedRevision()+1 || saved.published()!=body.published() ||
+                (body.published()&&saved.submissionRevision()!=current))
+            throw new ResponseStatusException(HttpStatus.CONFLICT);
+        return saved;
     }
 
     private void allow(String actor,UUID school,UUID year,UUID cls,boolean write) {
@@ -149,20 +181,67 @@ class HomeworkFeedbackService {
         homework.access(actor,school,year,cls,false);
     }
 
-    private long submission(UUID school,UUID year,UUID cls,UUID id,UUID student,boolean lock) {
+    private Optional<Long> submission(UUID school,UUID year,UUID cls,UUID id,UUID student,boolean lock) {
         return key("""
             select w.revision from homework_submission w join class_homework h on h.school_id=w.school_id and h.id=w.homework_id
             join student_placement p on p.school_id=h.school_id and p.year_id=h.year_id and p.class_id=h.class_id
                 and p.student_id=w.student_id
             where w.school_id=:school and w.homework_id=:id and w.student_id=:student and h.year_id=:year and h.class_id=:class
             """+(lock?" for share of w":""),school,id,student).param("year",year).param("class",cls).query(Long.class)
-            .optional().orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
+             .optional();
     }
 
-    private HomeworkFeedback view(UUID school,UUID id,UUID student) {
+    private Optional<HomeworkFeedback> view(UUID school,UUID id,UUID student) {
         return key("select "+COLUMNS+" from homework_feedback where school_id=:school and homework_id=:id and student_id=:student",
-            school,id,student).query(HomeworkFeedback.class).optional()
-            .orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
+            school,id,student) .query(HomeworkFeedback.class).optional();
+    }
+
+    record CurrentFeedbackBasis(boolean allowed,boolean classExists,Long submissionRevision,Long feedbackRevision) {}
+
+    // Reprove both literal submission grants and the existing assignment/broad
+    // read alternative together with the exact original placement and receipt.
+    // No new advisory lock after feedback/submission locks; a late grant loss
+    // rolls back the mutation and audit in the same READ_COMMITTED transaction.
+    private CurrentFeedbackBasis observe(String actor,UUID school,UUID year,UUID cls,UUID id,UUID student,boolean write){
+        return key("""
+            with effective as (
+                select rp.permission from school_membership m
+                join school s on s.id=m.school_id and s.active
+                join membership_role mr on mr.school_id=m.school_id and mr.subject=m.subject
+                join role_permission rp on rp.school_id=mr.school_id and rp.role_id=mr.role_id
+                where m.school_id=:school and m.subject=:actor and m.active
+                  and not exists (
+                    select 1 from school_module_catalog module
+                    left join school_module_setting setting on setting.school_id=m.school_id and setting.module_key=module.module_key
+                    where module.module_key=split_part(rp.permission,'.',1) and not coalesce(setting.enabled,module.default_enabled))
+            )
+            select (exists(select 1 from effective where permission='academics.submissions.read')
+                and (not :write or exists(select 1 from effective where permission='academics.submissions.grade'))
+                and exists(select 1 from effective where permission in ('academics.assignments.manage','academics.assignments.read'))
+                and (exists(select 1 from effective where permission in ('academics.manage','academics.read'))
+                  or exists(select 1 from class_staff where school_id=:school and year_id=:year and class_id=:class and subject=:actor))) as allowed,
+                exists(select 1 from academic_class where school_id=:school and year_id=:year and id=:class) as class_exists,
+                (select w.revision from homework_submission w join class_homework h on h.school_id=w.school_id and h.id=w.homework_id
+                    join student_placement p on p.school_id=h.school_id and p.year_id=h.year_id and p.class_id=h.class_id and p.student_id=w.student_id
+                    where w.school_id=:school and w.homework_id=:id and w.student_id=:student and h.year_id=:year and h.class_id=:class) as submission_revision,
+                (select f.revision from homework_feedback f where f.school_id=:school and f.homework_id=:id and f.student_id=:student) as feedback_revision
+            """,school,id,student).param("actor",actor).param("year",year).param("class",cls).param("write",write)
+            .query(CurrentFeedbackBasis.class).single();
+    }
+
+    private long checkSelection(Optional<Long> selected,CurrentFeedbackBasis basis){
+        if(!basis.allowed())throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        if(!basis.classExists()||selected.isEmpty()||basis.submissionRevision()==null)
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        if(!selected.get().equals(basis.submissionRevision()))throw new ResponseStatusException(HttpStatus.CONFLICT);
+        return selected.get();
+    }
+
+    private HomeworkFeedback checkedReceipt(Optional<HomeworkFeedback> receipt,CurrentFeedbackBasis basis){
+        if(receipt.isEmpty()||basis.feedbackRevision()==null)throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        var value=receipt.get();
+        if(value.revision()!=basis.feedbackRevision())throw new ResponseStatusException(HttpStatus.CONFLICT);
+        return value;
     }
 
     private JdbcClient.StatementSpec key(String query,UUID school,UUID id,UUID student) {

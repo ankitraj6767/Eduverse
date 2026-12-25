@@ -37,7 +37,7 @@ final class HomeworkWholePointsContractTest {
     private static final String SUBMISSIONS="/api/v1/schools/"+SCHOOL+"/academic-years/"+YEAR+"/classes/"+CLS+
         "/homework/"+HOMEWORK+"/submissions";
     private static final String PATH=SUBMISSIONS+"/"+STUDENT+"/feedback";
-    private static final List<String> ACCESS=List.of("academics.submissions.read","academics.submissions.grade","class","submission");
+    private static final List<String> ACCESS=List.of("academics.submissions.read","academics.submissions.grade","class","submission","proof");
 
     @Test void rawNonIntegerGradeTokensCannotBeTurnedIntoDifferentScores() {
         assertAll(
@@ -52,7 +52,7 @@ final class HomeworkWholePointsContractTest {
     @Test void wholeScoresAtBothAcceptedBoundsRetainExactGradingWrites() throws Exception {
         var insert=new Fixture();
         insert.request("0","1",2,0).andExpect(status().isOk());
-        assertEquals(List.of("academics.submissions.read","academics.submissions.grade","class","submission","insert","audit","view"),insert.calls);
+        assertEquals(List.of("academics.submissions.read","academics.submissions.grade","class","submission","proof","insert","audit","view","proof"),insert.calls);
         assertEquals(Map.of("school",SCHOOL,"id",HOMEWORK,"student",STUDENT,"submission",2L,"score",0,"max",1,"comment","Nice work"),insert.scoreBind);
         var interior=new Fixture();
         interior.request("8","9",2,0).andExpect(status().isOk());
@@ -60,7 +60,7 @@ final class HomeworkWholePointsContractTest {
         assertEquals(9,interior.scoreBind.get("max"));
         var update=new Fixture();
         update.request("1000","1000",2,4).andExpect(status().isOk());
-        assertEquals(List.of("academics.submissions.read","academics.submissions.grade","class","submission","update","audit","view"),update.calls);
+        assertEquals(List.of("academics.submissions.read","academics.submissions.grade","class","submission","proof","update","audit","view","proof"),update.calls);
         assertEquals(Map.of("school",SCHOOL,"id",HOMEWORK,"student",STUDENT,"submission",2L,"score",1000,
             "max",1000,"comment","Nice work","expected",4L),update.scoreBind);
     }
@@ -69,8 +69,8 @@ final class HomeworkWholePointsContractTest {
         for(int expected : List.of(0,4)) {
             var fixture=new Fixture();
             fixture.request("8","9",2,expected).andExpect(status().isOk());
-            assertEquals(List.of("academics.submissions.read","academics.submissions.grade","class","submission",
-                expected==0?"insert":"update","audit","view"),fixture.calls);
+            assertEquals(List.of("academics.submissions.read","academics.submissions.grade","class","submission","proof",
+                expected==0?"insert":"update","audit","view","proof"),fixture.calls);
             assertEquals(2L,fixture.scoreBind.get("submission"));
             assertEquals(expected==0?null:4L,fixture.scoreBind.get("expected"));
             var sql=fixture.scoreSql;
@@ -182,6 +182,7 @@ final class HomeworkWholePointsContractTest {
             var statement=sql.stripLeading();
             final String kind;
             if(statement.startsWith("select w.revision"))kind="submission";
+            else if(statement.startsWith("with effective as"))kind="proof";
             else if(statement.startsWith("select w.student_id,s.display_name"))kind="submission-list";
             else if(statement.startsWith("select exists(select 1 from class_homework"))kind="homework";
             else if(statement.startsWith("insert into homework_feedback"))kind="insert";
@@ -225,6 +226,8 @@ final class HomeworkWholePointsContractTest {
                 (proxy,method,args)->switch(kind+"/"+method.getName()) {
                     case "homework/single" -> true;
                     case "submission/optional" -> originalPlacement?Optional.of(2L):Optional.empty();
+                    case "proof/single" -> new HomeworkFeedbackService.CurrentFeedbackBasis(true,true,originalPlacement?2L:null,
+                        scoreBind==null?null:(Long)scoreBind.getOrDefault("expected",0L)+1);
                     case "submission-list/list" -> originalPlacement?List.of(new ReviewedHomeworkAnswer(STUDENT,"Exact learner",
                         "Original class answer",2L,OffsetDateTime.parse("2027-01-01T09:30:00Z"))):List.of();
                     case "view/optional" -> Optional.of(new HomeworkFeedback(2L,(Integer)scoreBind.get("score"),(Integer)scoreBind.get("max"),
