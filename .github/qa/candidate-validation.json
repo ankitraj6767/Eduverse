@@ -1,11 +1,16 @@
 {
   "version": 1,
-  "lane": "api",
-  "base": "a1c78af5042533d9944f2dbe62413dc1588041c7",
-  "candidate": "7767e2f183d907667ef99d11db161840e4efcb19",
-  "tree": "19aa0102fd4d358ef06ec876eff0b2f76312b0b5",
+  "lane": "flutter",
+  "base": "d54e92764ce6ff9cf28b82f4e14e71fd1c607d65",
+  "candidate": "cd1be08727afddeefba57ab5be4aac82554d51d6",
+  "tree": "37554cb5f56375cf271a46e03167bcb04c4bc5a2",
   "paths": [
-    "apps/api/src/main/java/com/eduverse/ClassActivityParticipation.java",
-    "apps/api/src/test/java/com/eduverse/WithdrawalClassActivityParticipationGuardTest.java"
+    "apps/mobile/lib/features/workspace/data/own_assigned_conference_schedule.dart",
+    "apps/mobile/lib/features/workspace/data/school_directory.dart",
+    "apps/mobile/lib/features/workspace/presentation/assigned_classes_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/class_attendance_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/own_assigned_conference_schedule_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
+    "apps/mobile/test/own_assigned_conference_schedule_test.dart"
   ]
 }
