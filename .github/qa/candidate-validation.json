@@ -1,15 +1,11 @@
 {
   "version": 1,
-  "lane": "flutter",
-  "base": "29db8c87e7af0cdaff512398d8cba739fea9fc29",
-  "candidate": "d875fe26422ce661364fec40c745055f165f1ac3",
-  "tree": "265202da9f376bb34d578151ddcca3254f73d8c2",
+  "lane": "web",
+  "base": "b150fc092b8d19c8bc04ff83fad277711033cd7a",
+  "candidate": "38cd174893f2278f0a7ad4876697f685a96126a9",
+  "tree": "f5fb716d4c37319eba892c698d7f3e723e225258",
   "paths": [
-    "apps/mobile/lib/features/workspace/data/reviewed_institution_profile.dart",
-    "apps/mobile/lib/features/workspace/data/school_directory.dart",
-    "apps/mobile/lib/features/workspace/presentation/academic_browse.dart",
-    "apps/mobile/lib/features/workspace/presentation/reviewed_institution_profile_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
-    "apps/mobile/test/reviewed_institution_profile_test.dart"
+    "apps/web/app/workspace/[schoolId]/setup-review/page.tsx",
+    "apps/web/test/school-setup-review.test.ts"
   ]
 }
