@@ -1,26 +1,12 @@
 {
   "version": 1,
   "lane": "flutter",
-  "base": "36194a550932bf7a46683a0be4b2e3358c6fcd7a",
-  "candidate": "f5e6bd9787c011952674e57959d14c04fe804f7a",
-  "tree": "c543c2a9ec33d11dc764a7010b8ac72de50f31ae",
+  "base": "70c76b8c5d50a9daa07020871b1ba2be816d5697",
+  "candidate": "6cdc578a6b2d49bc9a5ccb1522526f3b1145581c",
+  "tree": "0c2f5170d4fdb2ff0f95bae90ca66ecef6aad0e1",
   "paths": [
-    "apps/mobile/lib/features/workspace/data/family_homework.dart",
-    "apps/mobile/lib/features/workspace/data/reviewed_admission_guardian_invitation.dart",
-    "apps/mobile/lib/features/workspace/data/school_directory.dart",
-    "apps/mobile/lib/features/workspace/data/staff_followups.dart",
-    "apps/mobile/lib/features/workspace/data/student_homework_feedback.dart",
-    "apps/mobile/lib/features/workspace/presentation/admissions_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/family_homework_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/reviewed_admission_guardian_invitation_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/staff_followups_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/student_homework_feedback_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
-    "apps/mobile/test/family_homework_test.dart",
-    "apps/mobile/test/reviewed_admission_guardian_invitation_test.dart",
-    "apps/mobile/test/staff_followup_create_test.dart",
-    "apps/mobile/test/staff_followup_create_widget_test.dart",
-    "apps/mobile/test/student_homework_feedback_test.dart",
-    "apps/mobile/test/support/staff_followup_create_trace.dart"
+    "apps/mobile/lib/features/workspace/data/facility_maintenance.dart",
+    "apps/mobile/lib/features/workspace/presentation/facility_maintenance_view.dart",
+    "apps/mobile/test/facility_maintenance_test.dart"
   ]
 }
