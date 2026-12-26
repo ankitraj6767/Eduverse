@@ -239,10 +239,32 @@ class _ReviewedCampusCatalogueCreationViewState extends State<_ReviewedCampusCat
     setState(() {
       _request = null;
       _outcome = result;
-      review.forget();
-      _review = null;
+      if (result != CampusCatalogueCreationOutcome.uncertain ||
+          !_runtime.directory.canObserveCampusCatalogueCreation(_school, review)) {
+        review.forget();
+        _review = null;
+      }
       _code.clear();
       _label.clear();
+    });
+  }
+
+  Future<void> _observe() async {
+    final review = _review;
+    if (!_current || _request != null || review == null ||
+        _outcome != CampusCatalogueCreationOutcome.uncertain ||
+        !_runtime.directory.canObserveCampusCatalogueCreation(_school, review)) {
+      return;
+    }
+    final request = CancelToken();
+    setState(() => _request = request);
+    final result = await _runtime.directory.observeCampusCatalogueCreation(_school, review, cancel: request);
+    if (!_pending(request)) return;
+    setState(() {
+      _request = null;
+      _outcome = result;
+      review.forget();
+      _review = null;
     });
   }
 
@@ -295,8 +317,15 @@ class _ReviewedCampusCatalogueCreationViewState extends State<_ReviewedCampusCat
           CampusCatalogueCreationOutcome.notSent =>
             'No campus catalogue creation request was sent by this confirmation. Return for a fresh review.',
           CampusCatalogueCreationOutcome.uncertain =>
-            'The campus catalogue creation outcome could not be verified. Do not resend or search by code. Ask an authorized directory reader if needed.',
+            review != null && _runtime.directory.canObserveCampusCatalogueCreation(_school, review)
+                ? 'The campus catalogue creation outcome could not be verified. Do not resend. Check only the exact reviewed entry.'
+                : 'The campus catalogue creation outcome could not be verified. Do not resend or search by code. Ask an authorized directory reader if needed.',
+          CampusCatalogueCreationOutcome.observed =>
+            'The exact initial campus catalogue entry is currently observed. This does not establish which request created it.',
         })),
+      if (outcome == CampusCatalogueCreationOutcome.uncertain && review != null && !busy &&
+          _runtime.directory.canObserveCampusCatalogueCreation(_school, review))
+        OutlinedButton(onPressed: _observe, child: const Text('Check exact campus catalogue entry without creating')),
     ]);
   }
 }

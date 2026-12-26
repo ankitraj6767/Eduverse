@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:eduverse_mobile/app/eduverse_app.dart';
 import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
@@ -22,12 +23,13 @@ final _school = SchoolMembership.fromJson(_member);
 
 void main() {
   late WorkspaceSession session;
+  late DateTime clock;
   late Dio dio;
   late SchoolDirectory directory;
   late DirectoryAdapter api;
   late bool granted, enabled, duplicate, renamed, read, lateLoss, lost;
   late String bearer, expectedCode;
-  late Object? receipt;
+  late Object? receipt, observationReceipt, observationPoint;
   String? fault;
   Future<void> Function()? afterPost;
 
@@ -37,11 +39,14 @@ void main() {
     bearer = 'Bearer access-initial';
     expectedCode = _code;
     receipt = {'id': _id, 'revision': 0};
+    observationReceipt = {'id': _id, 'revision': 0};
+    observationPoint = {'id': _id, 'code': _code, 'label': _label, 'state': 'ACTIVE', 'revision': 0};
     fault = null;
     afterPost = null;
+    clock = now;
     session = WorkspaceSession(
       FakeAuth()..onRefresh = (_) => issued('campus-rotated', expires: 600),
-      MemoryVault(), now: () => now,
+      MemoryVault(), now: () => clock,
     );
     dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'));
     dio.interceptors.add(InterceptorsWrapper(onResponse: (r, h) {
@@ -71,6 +76,11 @@ void main() {
       expect(r.followRedirects, isFalse);
       expect(r.queryParameters, isEmpty);
       if (r.method == 'POST') {
+        if (r.path == '$_path/creation/observation') {
+          expect(r.data, {'code': expectedCode, 'label': _label});
+          expect(granted && read && enabled, isTrue);
+          return (200, observationReceipt);
+        }
         expect(r.path, _path);
         expect(r.data, {'code': expectedCode, 'label': _label});
         if (lateLoss) granted = false;
@@ -89,6 +99,10 @@ void main() {
       }
       if (r.path == _cap) {
         return (200, {'canRead': read, 'canManage': enabled});
+      }
+      if (r.path == '$_path/$_id') {
+        expect(granted && read && enabled, isTrue);
+        return (200, observationPoint);
       }
       throw StateError('Unexpected campus catalogue scan or private point read');
     });
@@ -236,6 +250,119 @@ void main() {
     expect(posts(), 1);
   });
 
+  final bothSchool = SchoolMembership.fromJson({..._member, 'permissions': [_manage, _read]});
+  Future<ReviewedCampusCatalogueCreation> uncertainBoth() async {
+    read = true;
+    final r = await directory.reviewCampusCatalogueCreation(bothSchool, _code, _label, cancel: CancelToken());
+    lost = true;
+    expect(await directory.confirmCampusCatalogueCreation(bothSchool, r, confirmed: true, cancel: CancelToken()),
+      CampusCatalogueCreationOutcome.uncertain);
+    expect(directory.canObserveCampusCatalogueCreation(bothSchool,r),isTrue);
+    return r;
+  }
+
+  test('exact both-grant observation is private and never resends creation', () async {
+    final r = await uncertainBoth();
+    expect(posts(),1);
+    expect(await directory.observeCampusCatalogueCreation(bothSchool,r,cancel:CancelToken()),CampusCatalogueCreationOutcome.observed);
+    expect(r.text,isNull);
+    expect(api.requests.where((x)=>x.method=='POST').map((x)=>x.path),[_path,'$_path/creation/observation']);
+    expect(api.requests.where((x)=>x.path=='$_path/$_id').length,1);
+    expect(await directory.confirmCampusCatalogueCreation(bothSchool,r,confirmed:true,cancel:CancelToken()),CampusCatalogueCreationOutcome.notSent);
+    expect(posts(),2);
+  });
+  for (final variant in ['grant','module','receipt','point','rotation']) {
+    test('creation observation $variant cannot disclose evidence or resend', () async {
+      final r = await uncertainBoth();
+      switch (variant) {
+        case 'grant': read=false;break;
+        case 'module': enabled=false;break;
+        case 'receipt': observationReceipt={'id':_id,'revision':1};break;
+        case 'point': observationPoint={'id':_id,'code':_code,'label':'Different','state':'ACTIVE','revision':0};break;
+        default:
+          await session.access(rejected:await session.access());
+          bearer='Bearer campus-rotated';
+      }
+      expect(await directory.observeCampusCatalogueCreation(bothSchool,r,cancel:CancelToken()),CampusCatalogueCreationOutcome.uncertain);
+      expect(r.text,isNull);
+      expect(api.requests.where((x)=>x.path==_path&&x.method=='POST').length,1);
+      expect(api.requests.where((x)=>x.path=='$_path/creation/observation').length,
+        ['receipt','point'].contains(variant)?1:0);
+      expect(await directory.confirmCampusCatalogueCreation(bothSchool,r,confirmed:true,cancel:CancelToken()),CampusCatalogueCreationOutcome.notSent);
+    });
+  }
+
+  test('idle observed expiry scrubs retained exact campus observation without new requests', () async {
+    final r = await uncertainBoth();
+    final before = api.requests.length;
+    clock = clock.add(const Duration(minutes: 10));
+    expect(r.text, isNull);
+    clock = now;
+    expect(r.text, isNull);
+    expect(await directory.observeCampusCatalogueCreation(bothSchool,r,cancel:CancelToken()),CampusCatalogueCreationOutcome.uncertain);
+    expect(await directory.confirmCampusCatalogueCreation(bothSchool,r,confirmed:true,cancel:CancelToken()),CampusCatalogueCreationOutcome.notSent);
+    expect(api.requests.length,before);
+    expect(posts(),1);
+  });
+
+  for (final loss in ['observed expiry', 'bearer rotation']) {
+    test('held campus observation detaches on $loss without late revival or resend', () async {
+      final r = await uncertainBoth();
+      final oldLease = await session.access();
+      final caller = CancelToken();
+      final listening = Completer<void>(), detached = Completer<void>(), prefix = Completer<void>();
+      var delivered = 0;
+      final body = StreamController<Uint8List>.broadcast(
+        onListen: () { if (!listening.isCompleted) listening.complete(); },
+        onCancel: () { if (!detached.isCompleted) detached.complete(); },
+      );
+      dio.interceptors.add(InterceptorsWrapper(onResponse: (reply, handler) {
+        if (reply.requestOptions.path == '$_path/creation/observation') {
+          reply.data = ResponseBody(body.stream.map((chunk) {
+            delivered++;
+            if (!prefix.isCompleted) prefix.complete();
+            return chunk;
+          }), 200, headers: {'content-type': ['application/json'], 'cache-control': ['no-store']});
+        }
+        handler.next(reply);
+      }));
+      final pending = directory.observeCampusCatalogueCreation(bothSchool,r,cancel:caller);
+      try {
+        await listening.future.timeout(const Duration(seconds: 2));
+        expect(body.hasListener,isTrue);
+        body.add(Uint8List.fromList('{"id":"$_id",'.codeUnits));
+        await prefix.future.timeout(const Duration(seconds: 2));
+        expect(delivered,1);
+        if (loss == 'observed expiry') {
+          clock = clock.add(const Duration(minutes: 10));
+          expect(r.text,isNull);
+        } else {
+          await session.access(rejected:oldLease);
+          bearer='Bearer campus-rotated';
+        }
+        expect(await pending.timeout(const Duration(seconds: 2)),CampusCatalogueCreationOutcome.uncertain);
+        await detached.future.timeout(const Duration(seconds: 2));
+        expect(body.hasListener,isFalse);
+        expect(caller.isCancelled,isFalse);
+        expect(r.text,isNull);
+        clock=now;
+        body.add(Uint8List.fromList('"revision":0}'.codeUnits));
+        await Future<void>.delayed(Duration.zero);
+        expect(delivered,1);
+        expect(r.text,isNull);
+        final requests=api.requests.length;
+        expect(await directory.observeCampusCatalogueCreation(bothSchool,r,cancel:CancelToken()),CampusCatalogueCreationOutcome.uncertain);
+        expect(await directory.confirmCampusCatalogueCreation(bothSchool,r,confirmed:true,cancel:CancelToken()),CampusCatalogueCreationOutcome.notSent);
+        expect(api.requests.length,requests);
+        expect(api.requests.where((x)=>x.path==_path&&x.method=='POST').length,1);
+        expect(api.requests.where((x)=>x.path=='$_path/$_id'),isEmpty);
+      } finally {
+        await body.close().timeout(const Duration(seconds: 2));
+        expect(body.isClosed,isTrue);
+      }
+    });
+  }
+
   test('protected read relock clears review before any dispatch', () async {
     final r = await review(), before = api.requests.length;
     final epoch = session.suspendProtectedReads();
@@ -329,6 +456,21 @@ void main() {
     expect(find.byType(TextField), findsNothing);
     expect(api.requests.where((r) => r.path == _path && r.method == 'GET'), isEmpty);
     await tap(tester, 'Return to school tools', 'School tools · Read only');
+  });
+
+  testWidgets('both-grant uncertain creation offers exact read-only observation and hides reviewed text', (tester) async {
+    read=true;
+    await openCreation(tester);
+    await prepareCreation(tester);
+    lost=true;
+    await tap(tester,'Create reviewed campus catalogue entry',
+      'The campus catalogue creation outcome could not be verified. Do not resend. Check only the exact reviewed entry.');
+    expect(find.text('Catalogue code: $_code'),findsNothing);
+    expect(find.text('Catalogue label: $_label'),findsNothing);
+    await tap(tester,'Check exact campus catalogue entry without creating',
+      'The exact initial campus catalogue entry is currently observed. This does not establish which request created it.');
+    expect(posts(),2);
+    expect(find.text('Create reviewed campus catalogue entry'),findsNothing);
   });
 
   testWidgets('cached manager with disabled current capability never mounts creation inputs', (tester) async {

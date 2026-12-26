@@ -35,7 +35,7 @@ extension CampusCatalogueCreationGrant on SchoolMembership {
       permissions.contains(_campusCatalogueManage);
 }
 
-enum CampusCatalogueCreationOutcome { notSent, uncertain, recorded }
+enum CampusCatalogueCreationOutcome { notSent, uncertain, recorded, observed }
 
 final class ReviewedCampusCatalogueCreation {
   ReviewedCampusCatalogueCreation._(
@@ -50,18 +50,27 @@ final class ReviewedCampusCatalogueCreation {
   final int _key, _epoch;
   CampusCatalogueCreationText? _text;
   void Function()? _unregister;
-  bool _attempted = false, _busy = false;
-  CampusCatalogueCreationText? get text => _text;
+  bool _attempted = false, _busy = false, _retained = false;
+  CancelToken? _observation;
+  CampusCatalogueCreationText? get text {
+    if (!_directory._session.isCurrentBearer(_lease)) {
+      forget();
+    }
+    return _text;
+  }
   void forget() {
     _unregister?.call();
     _unregister = null;
     _text = null;
+    _retained = false;
+    _observation?.cancel();
+    _observation = null;
   }
 }
 
 // Native school+code uniqueness reserves retired codes too. Fence one local
 // dispatch per normalized school/code (even on success), without claiming the
-// client knows whether any proposed code is unused. No lookup or auto retry.
+// client knows whether any proposed code is unused. No list scan or auto retry.
 final _campusCreationFences = Expando<_LessonDraftFences>();
 
 extension ReviewedCampusCatalogueCreationDirectory on SchoolDirectory {
@@ -201,6 +210,16 @@ extension ReviewedCampusCatalogueCreationDirectory on SchoolDirectory {
       }
       return result;
     } catch (_) {
+      if (review._attempted && school.canReadCampusCatalogue &&
+          !cancel.isCancelled && _campusCreationCurrent(school, review)) {
+        try {
+          await _withStaffFollowupTransport(cancel, (request) async {
+            final reader = _CampusCreationReader(this, school, review._scope, review._lease, request);
+            await reader.prove(both: true);
+          });
+          review._retained = !cancel.isCancelled && _campusCreationCurrent(school, review);
+        } catch (_) { /* Authority or transport unavailable: retain nothing. */ }
+      }
       return review._attempted
           ? CampusCatalogueCreationOutcome.uncertain
           : CampusCatalogueCreationOutcome.notSent;
@@ -208,6 +227,67 @@ extension ReviewedCampusCatalogueCreationDirectory on SchoolDirectory {
       review._busy = false;
       // A new explicit review can be opened if no dispatch occurred. The
       // per-code fence is never cleared for any attempted dispatch.
+      if (!review._retained) {
+        review.forget();
+      }
+    }
+  }
+
+  bool canObserveCampusCatalogueCreation(SchoolMembership school, ReviewedCampusCatalogueCreation review) =>
+      review._attempted && review._retained && !review._busy && school.canReadCampusCatalogue &&
+      _campusCreationCurrent(school, review);
+
+  Future<CampusCatalogueCreationOutcome> observeCampusCatalogueCreation(
+    SchoolMembership school, ReviewedCampusCatalogueCreation review, {required CancelToken cancel}
+  ) async {
+    final text = review.text;
+    if (text == null || cancel.isCancelled || !canObserveCampusCatalogueCreation(school, review)) {
+      return CampusCatalogueCreationOutcome.uncertain;
+    }
+    review._busy = true;
+    try {
+      final result = await _withStaffFollowupTransport(cancel, (request) async {
+        review._observation = request;
+        final reader = _CampusCreationReader(this, school, review._scope, review._lease, request);
+        await reader.prove(both: true);
+        final raw = await reader.wire('${_campusRoot(school)}/creation/observation',
+          body: {'code': text.code, 'label': text.label}, expectedStatus: 200, beforeSend: () {
+            if (review.text != text || !_campusCreationCurrent(school, review)) {
+              throw _forbidden;
+            }
+          });
+        final wire = _StaffCategoryWire(raw);
+        final answer = wire._object(2, (key) => switch (key) {
+          'id' => wire._string(), 'revision' => wire._revision(), _ => throw _invalid,
+        });
+        wire._end();
+        final id = _id(answer);
+        if (_campusCreateUuidV4.stringMatch(id) != id || answer['revision'] != 0) {
+          throw _invalid;
+        }
+        await reader.prove(both: true);
+        final point = _StaffCategoryWire(await reader.wire('${_campusRoot(school)}/$id', expectedStatus: 200));
+        final row = point._object(5, (key) => switch (key) {
+          'id' || 'code' || 'label' || 'state' => point._string(), 'revision' => point._revision(), _ => throw _invalid,
+        });
+        point._end();
+        if (_id(row) != id || row['code'] != text.code || row['label'] != text.label ||
+            row['state'] != 'ACTIVE' || row['revision'] != 0) {
+          throw _invalid;
+        }
+        await reader.prove(both: true);
+        if (cancel.isCancelled || review.text != text || !_campusCreationCurrent(school, review)) {
+          throw _forbidden;
+        }
+        return CampusCatalogueCreationOutcome.observed;
+      });
+      return !cancel.isCancelled && _campusCreationCurrent(school, review)
+          ? result : CampusCatalogueCreationOutcome.uncertain;
+    } catch (_) {
+      return CampusCatalogueCreationOutcome.uncertain;
+    } finally {
+      review._observation = null;
+      review._busy = false;
       review.forget();
     }
   }
@@ -242,7 +322,7 @@ final class _CampusCreationReader {
     current();
   }
 
-  Future<void> membership() async {
+  Future<void> membership({bool both = false}) async {
     await live();
     final rows = await directory._readMemberships(
       cancel: request, retryUnauthorized: false,
@@ -254,28 +334,30 @@ final class _CampusCreationReader {
     if (ids.length != rows.length || exact.length != 1 ||
         exact.single.slug.value != school.slug.value ||
         exact.single.displayName != school.displayName ||
-        !exact.single.canCreateCampusCatalogue) {
+        !exact.single.canCreateCampusCatalogue || (both && !exact.single.canReadCampusCatalogue)) {
       throw _forbidden;
     }
   }
 
-  Future<void> prove() async {
-    await membership();
+  Future<void> prove({bool both = false}) async {
+    await membership(both: both);
     final decoder = _StaffCategoryWire(
-      await wire('${directory._campusRoot(school)}/capabilities'),
+      await wire('${directory._campusRoot(school)}/capabilities', expectedStatus: both ? 200 : null),
     );
     final cap = decoder._object(2, (key) => switch (key) {
       'canRead' || 'canManage' => decoder._boolean(),
       _ => throw _invalid,
     });
     decoder._end();
-    if (cap['canManage'] != true) throw _forbidden;
-    await membership();
+    if (cap['canManage'] != true || (both && cap['canRead'] != true)) {
+      throw _forbidden;
+    }
+    await membership(both: both);
     await live();
   }
 
   Future<String> wire(String path, {
-    Map<String, Object?>? body, void Function()? beforeSend,
+    Map<String, Object?>? body, void Function()? beforeSend, int? expectedStatus,
   }) async {
     ResponseBody? remaining;
     try {
@@ -290,7 +372,7 @@ final class _CampusCreationReader {
           responseType: ResponseType.stream,
           followRedirects: false,
           receiveDataWhenStatusError: false,
-          validateStatus: (code) => code == (body == null ? 200 : 201),
+          validateStatus: (code) => code == (expectedStatus ?? (body == null ? 200 : 201)),
           contentType: body == null ? null : Headers.jsonContentType,
           headers: {
             'Authorization': 'Bearer ${lease.token}',
@@ -306,6 +388,7 @@ final class _CampusCreationReader {
       final raw = await readBoundedUtf8Body(
         received.stream, maxBytes: 2048, ensureCurrent: current,
         abort: request.cancel,
+        cancellation: expectedStatus == 200 ? request.whenCancel : null,
       );
       if (envelope.identity && envelope.length != null &&
           utf8.encode(raw).length != envelope.length) {
@@ -324,7 +407,14 @@ final class _CampusCreationReader {
       throw _invalid;
     } finally {
       final body = remaining;
-      if (body != null) await body.stream.listen((_) {}).cancel();
+      if (body != null) {
+        if (expectedStatus == 200) {
+          if (!request.isCancelled) request.cancel();
+          unawaited(_detachClassNoticeCreationBody(body));
+        } else {
+          await body.stream.listen((_) {}).cancel();
+        }
+      }
     }
   }
 }
