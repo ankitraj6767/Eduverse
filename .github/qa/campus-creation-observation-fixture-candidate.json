@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "base": "e34e4c8532096504d3c3e5388a5e4d9f5950e840",
+  "candidate": "b77926ad4575a6281dc852cfe3aaee0f77926a5a",
+  "tree": "0d1306b2b6102d6b0f308be6249a9f587a6b7148",
+  "paths": [
+    "apps/web/e2e/campus-creation-observation-fixture.mjs",
+    "apps/web/e2e/campus-creation-observation.spec.ts",
+    "apps/web/e2e/fixture.mjs"
+  ]
+}
