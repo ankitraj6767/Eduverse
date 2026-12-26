@@ -17,7 +17,8 @@ async function wire(status:number,...args:Parameters<typeof response>){
 export class IncompleteCampusPage extends Error {
   constructor(){super('Incomplete campus directory page');}
 }
-export async function getCampusDirectoryCapabilities(token:string,school:string){
+export async function getCampusDirectoryCapabilities(token:string,school:string,strict=false){
+  if(strict)return campusCapabilities.parse(await strictCampusObservationWire(await response(base(school)+'/capabilities',token)));
   return campusCapabilities.parse(await wire(200,base(school)+'/capabilities',token));
 }
 export async function listSchoolCampuses(token:string,school:string,after?:string){
@@ -56,5 +57,40 @@ export async function retireSchoolCampus(token:string,school:string,prior:Campus
   const receipt=campusReceipt.parse(await wire(200,exact(school,prior.id)+'/retirement',token,
     {expectedRevision:prior.revision},'PUT'));
   checkedCampusUpdate(receipt,prior);
+  return receipt;
+}
+
+const privateDirectives=new Set(['no-store','no-cache','private','must-revalidate','max-age=0']);
+const observationInvalid=()=>Error('Exact campus observation unavailable');
+async function strictCampusObservationWire(result:Response){
+  const h=result.headers,cache=(h.get('cache-control')??'').split(',').map(v=>v.trim().toLowerCase()),
+    media=h.get('content-type')??'',length=h.get('content-length'),encoding=h.get('content-encoding')?.trim().toLowerCase(),age=h.get('age');
+  if(result.status!==200||result.redirected||h.has('content-range')||!cache.includes('no-store')||
+    !cache.every(v=>privateDirectives.has(v))||new Set(cache).size!==cache.length||(age!==null&&age!=='0')||
+    (encoding!==undefined&&!['identity','gzip','br','deflate'].includes(encoding))||
+    (length!==null&&(!/^(?:0|[1-9][0-9]{0,3})$/.test(length)||Number(length)>1024))||
+    !/^application\/json(?:[ \t]*;[ \t]*charset[ \t]*=[ \t]*(?:utf-8|"utf-8"))?$/i.test(media)){
+    void result.body?.cancel().catch(()=>{});throw observationInvalid();
+  }
+  const reader=result.body?.getReader();if(!reader)throw observationInvalid();
+  try{
+    let size=0,raw='';const decoder=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true});
+    for(;;){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>1024)throw observationInvalid();raw+=decoder.decode(value,{stream:true});}
+    if((!encoding||encoding==='identity')&&length!==null&&Number(length)!==size)throw observationInvalid();
+    raw+=decoder.decode();
+    const pair=/"([A-Za-z]+)"[ \t\r\n]*:[ \t\r\n]*(?:"[0-9a-f-]+"|true|false|0)/g;
+    const keys=[...raw.matchAll(pair)].map(m=>m[1]);
+    // These native observations contain exactly two flat fields; reject duplicate or escaped keys,
+    // fractional/alternate revision representations and any non-JSON framing before Zod.
+    if(keys.length!==2||new Set(keys).size!==2||!/^\s*\{\s*X\s*,\s*X\s*\}\s*$/.test(raw.replace(pair,'X'))||
+      /[^\x20\t\r\n\x21-\x7e]/.test(raw))throw observationInvalid();
+    return JSON.parse(raw) as unknown;
+  }finally{void reader.cancel().catch(()=>{});reader.releaseLock();}
+}
+/** Native POST is an exact read-only observation, not a repeated create or causal receipt. */
+export async function observeInitialSchoolCampus(token:string,school:string,input:unknown){
+  const result=await response(base(school)+'/creation/observation',token,campusCreateInput.parse(input),'POST');
+  const receipt=campusReceipt.parse(await strictCampusObservationWire(result));
+  if(receipt.revision!==0)throw observationInvalid();
   return receipt;
 }

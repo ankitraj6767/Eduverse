@@ -21,13 +21,16 @@ export async function campusAccess(schoolId:string,required:'either'|'read'='eit
   if(!available(grants,required))notFound();
   return {...access,...grants};
 }
-export async function campusMutationAccess(schoolId:string,required:'create'|'edit'){
+export async function campusMutationAccess(schoolId:string,required:'create'|'edit',strictObservation=false){
   // Mutations report revoked/expired access safely; never rely on permissions from the page render.
   const token=await sessionToken();
   if(!token)throw new ApiError(401);
-  const school=(await memberships(token)).find(item=>item.id===schoolId);
+  const members=await memberships(token,strictObservation?{requireCompleteResponse:true}:undefined);
+  if(strictObservation&&(members.length>400||new Set(members.map(item=>item.id)).size!==members.length||await sessionToken()!==token))throw new ApiError(403);
+  const school=members.find(item=>item.id===schoolId);
   if(!school||!eligible(school.permissions))throw new ApiError(403);
-  const grants=campusGrants(school.permissions,await getCampusDirectoryCapabilities(token,schoolId));
+  const grants=campusGrants(school.permissions,await getCampusDirectoryCapabilities(token,schoolId,strictObservation));
+  if(strictObservation&&await sessionToken()!==token)throw new ApiError(403);
   if(!available(grants,required))throw new ApiError(403);
   return {school,token,canRead:grants.canRead};
 }
