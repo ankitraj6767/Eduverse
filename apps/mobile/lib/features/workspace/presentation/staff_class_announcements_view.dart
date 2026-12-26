@@ -25,6 +25,8 @@ class _StaffClassAnnouncementsViewState
   bool _publishedMode = false;
   bool _createDraft=false;
   final _draftCreation=GlobalKey<_ReviewedClassNoticeCreationState>();
+  StaffClassNotice? _editDraft;
+  final _draftEdit=GlobalKey<_ReviewedClassNoticeEditState>();
   StaffClassNoticeChoice? _choice;
   StaffClassNotice? _exact;
   CancelToken? _request;
@@ -49,8 +51,10 @@ class _StaffClassAnnouncementsViewState
     if (mounted && !_current) {
       _request?.cancel();
       _draftCreation.currentState?._retire();
+      _draftEdit.currentState?._retire();
       setState(() {
         _createDraft=false;
+        _editDraft=null;
         _choice = null;
         _exact = null;
         _pendingPublication = null;
@@ -62,7 +66,12 @@ class _StaffClassAnnouncementsViewState
     }
   }
 
+  void _closeEdit(){
+    _draftEdit.currentState?._retire();
+    if(mounted){setState((){_editDraft=null;_choice=null;_exact=null;_confirm=false;_result=null;});}
+  }
   bool _back() {
+    if(_editDraft!=null){_closeEdit();return true;}
     if(_createDraft){_draftCreation.currentState?._retire();setState(()=>_createDraft=false);return true;}
     if (_choice == null) {
       if (!_publishedMode) return false;
@@ -86,6 +95,8 @@ class _StaffClassAnnouncementsViewState
   void dispose() {
     widget.runtime.session.removeListener(_privacyChanged);
     _draftCreation.currentState?._retire();
+    _draftEdit.currentState?._retire();
+    _editDraft=null;
     _request?.cancel();
     _exact = null;
     _pendingPublication = null;
@@ -216,6 +227,10 @@ class _StaffClassAnnouncementsViewState
         return _ReviewedClassNoticeCreationPane(key:_draftCreation,school:school,assigned:assigned,runtime:widget.runtime,
           onBack:(){_draftCreation.currentState?._retire();if(mounted)setState(()=>_createDraft=false);});
       }
+      if(_editDraft case final selected?){
+        return _ReviewedClassNoticeEditPane(key:_draftEdit,school:school,assigned:assigned,runtime:widget.runtime,
+          selected:selected,onBack:_closeEdit);
+      }
       if (choice == null) {
         return _WorkspacePager<StaffClassNoticePage, StaffClassNoticeCursor>(
           key: ValueKey(_publishedMode),
@@ -231,7 +246,7 @@ class _StaffClassAnnouncementsViewState
           content: (page, number, first, next) => _page([
             _Heading(_publishedMode ? 'Published class announcements' : 'Class announcement drafts', _audience),
             Text(_publishedMode ? 'Review one currently recorded published class notice. This does not indicate delivery.' :
-              'Create or review one private draft for this class. Use the web workspace to edit an existing draft.'),
+              'Create, edit or review one private draft for this class.'),
             if(!_publishedMode)
               OutlinedButton(onPressed:()=>setState(()=>_createDraft=true),child:const Text('Create private class draft')),
             OutlinedButton(onPressed: () => setState(() => _publishedMode = !_publishedMode),
@@ -284,6 +299,8 @@ class _StaffClassAnnouncementsViewState
           Text(exact.title, style: Theme.of(context).textTheme.titleLarge),
           Text(exact.body),
           if (canPublish) ...[
+            OutlinedButton(onPressed:()=>setState((){_editDraft=exact;_exact=null;_confirm=false;}),
+              child:const Text('Edit exact private class draft')),
             const Text(
               'Only this class is selected. Publishing shows the notice in Eduverse; it does not send external notifications.',
             ),
@@ -456,6 +473,153 @@ class _ReviewedClassNoticeCreationState extends State<_ReviewedClassNoticeCreati
         })),
         if(_outcome==ClassNoticeCreationOutcome.uncertain&&_review?.mayCheck==true&&!busy)
           OutlinedButton(onPressed:()=>_submit(check:true),child:const Text('Check exact class draft without saving')),
+      ],
+      TextButton(onPressed:_close,child:const Text('Return to class drafts')),
+    ]);
+  }
+}
+
+
+class _ReviewedClassNoticeEditPane extends StatefulWidget{
+  const _ReviewedClassNoticeEditPane({super.key,required this.school,required this.assigned,
+    required this.runtime,required this.selected,required this.onBack});
+  final SchoolMembership school;
+  final AssignedClass assigned;
+  final WorkspaceRuntime runtime;
+  final StaffClassNotice selected;
+  final VoidCallback onBack;
+  @override
+  State<_ReviewedClassNoticeEditPane> createState()=>_ReviewedClassNoticeEditState();
+}
+
+class _ReviewedClassNoticeEditState extends State<_ReviewedClassNoticeEditPane>{
+  late final _school=widget.school,_assigned=widget.assigned,_runtime=widget.runtime;
+  late final _selected=widget.selected;
+  late final _session=_runtime.session;
+  late final _account=_session.generation,_epoch=_session.protectedReadEpoch;
+  final _title=TextEditingController(),_body=TextEditingController();
+  AccessLease? _lease;
+  VoidCallback? _cleanup;
+  Timer? _expiry;
+  CancelToken? _request;
+  ReviewedClassNoticeEdit? _review;
+  ClassNoticeEditOutcome? _outcome;
+  bool _retired=false,_ready=false,_failed=false,_invalid=false,_confirmed=false;
+  bool get _scope=>mounted&&!_retired&&identical(widget.school,_school)&&identical(widget.assigned,_assigned)&&
+    identical(widget.runtime,_runtime)&&identical(widget.selected,_selected)&&_school.canPublishClassNotices&&_session.phase==SessionPhase.signedIn&&
+    _session.generation==_account&&_session.protectedReadEpoch==_epoch&&!_session.protectedReadsSuspended;
+  bool get _current=>_scope&&_lease!=null&&_session.isCurrentBearer(_lease!)&&
+    _runtime.directory.canReviewClassNoticeCreation(_school,_assigned,_lease!);
+  bool _owns(CancelToken request)=>_current&&identical(_request,request)&&!request.isCancelled;
+  void _retire(){
+    if(_retired)return;
+    _retired=true;_request?.cancel();_request=null;_review?.forget();_review=null;
+    _title.clear();_body.clear();_outcome=null;_confirmed=false;_ready=false;
+    _expiry?.cancel();_expiry=null;_cleanup?.call();_cleanup=null;_lease=null;
+  }
+  void _changed(){if(mounted&&!_retired&&(!_scope||(_lease!=null&&!_current)))setState(_retire);}
+  @override
+  void initState(){
+    super.initState();_session.addListener(_changed);
+    WidgetsBinding.instance.addPostFrameCallback((_)=>_verify());
+  }
+  @override
+  void didUpdateWidget(covariant _ReviewedClassNoticeEditPane oldWidget){
+    super.didUpdateWidget(oldWidget);if(!_scope){_retire();}
+  }
+  @override
+  void dispose(){_session.removeListener(_changed);_retire();_title.dispose();_body.dispose();super.dispose();}
+  void _close(){_retire();widget.onBack();}
+  Future<void> _verify()async{
+    if(!_scope||_request!=null)return;
+    final request=CancelToken();setState(()=>_request=request);
+    try{
+      final lease=await _session.access();
+      if(!_scope||!identical(_request,request)||!_session.isCurrentBearer(lease))throw const NoWorkspaceSession();
+      _lease=lease;
+      _cleanup=_session.registerAccessCleanup(lease,(){if(mounted&&!_retired)setState(_retire);});
+      _expiry=Timer.periodic(const Duration(milliseconds:250),(_)=>_changed());
+      await _runtime.directory.verifyClassNoticeEditAccess(_school,_assigned,_selected,lease,cancel:request);
+      if(!_owns(request))return;
+      setState((){_request=null;_ready=true;_title.text=_selected.title;_body.text=_selected.body;});
+    }catch(_){
+      if(mounted&&!_retired&&identical(_request,request)){setState((){_request=null;_failed=true;});}
+    }
+  }
+  Future<void> _prepare()async{
+    if(!_current||!_ready||_request!=null||_review!=null||_outcome!=null)return;
+    final candidate=reviewSchoolNoticeCreationText(_title.text,_body.text);
+    if(candidate==null||candidate==(title:_selected.title,body:_selected.body)){setState(()=>_invalid=true);return;}
+    final request=CancelToken();
+    setState((){_request=request;_invalid=false;});
+    ReviewedClassNoticeEdit? review;
+    try{
+      review=await _runtime.directory.reviewClassNoticeEdit(_school,_assigned,_selected,_lease!,_title.text,_body.text,cancel:request);
+    }catch(_){/* No preview after an uncertain or revoked proof. */}
+    if(!_owns(request)){review?.forget();return;}
+    if(review==null){setState(_retire);return;}
+    setState((){
+      _request=null;_review=review;_confirmed=false;
+      _title.clear();_body.clear();
+    });
+  }
+  Future<void> _submit({required bool check})async{
+    final review=_review;
+    if(!_current||review==null||_request!=null||
+      (check?(_outcome!=ClassNoticeEditOutcome.uncertain||!review.mayCheck):
+        (!_confirmed||_outcome!=null||!_runtime.directory.canConfirmClassNoticeEdit(_school,review)))){
+      return;
+    }
+    final request=CancelToken();
+    setState((){_request=request;_confirmed=false;});
+    final outcome=check
+      ?await _runtime.directory.checkClassNoticeEdit(_school,review,cancel:request)
+      :await _runtime.directory.confirmClassNoticeEdit(_school,review,confirmed:true,cancel:request);
+    if(!_owns(request)||!identical(_review,review))return;
+    setState((){
+      _request=null;_outcome=outcome;
+      if(outcome!=ClassNoticeEditOutcome.uncertain||!review.mayCheck){review.forget();_review=null;}
+    });
+  }
+  @override
+  Widget build(BuildContext context){
+    if(_lease!=null&&!_current){_retire();}
+    if(_retired){
+      return ListView(padding:const EdgeInsets.all(16),children:[
+        const _Heading('Class draft edit review closed','Return for a fresh current assigned class review.'),
+        TextButton(onPressed:_close,child:const Text('Return to class drafts')),
+      ]);
+    }
+    final text=_review?.text,busy=_request!=null;
+    return ListView(padding:const EdgeInsets.all(16),children:[
+      _Heading('Edit private class announcement draft','${_school.displayName} · ${_assigned.label} · Section ${_assigned.section} · ${_assigned.yearLabel}'),
+      const Text('Only this exact selected class and academic year. Editing this private draft does not publish it or send notifications.'),
+      if(busy)const LinearProgressIndicator(semanticsLabel:'Checking exact class draft authority'),
+      if(_failed)const Text('Current class draft authority could not be verified. No draft is offered.'),
+      if(_ready&&_review==null&&_outcome==null&&!busy)...[
+        TextField(controller:_title,maxLength:160,decoration:const InputDecoration(labelText:'Class draft title')),
+        TextField(controller:_body,maxLength:8000,minLines:2,maxLines:6,decoration:const InputDecoration(labelText:'Class draft body')),
+        if(_invalid)const Text('Enter changed, valid nonempty plain title and body.'),
+        FilledButton(onPressed:_prepare,child:const Text('Review exact class draft edit')),
+      ],
+      if(text!=null&&_outcome==null&&!busy)...[
+        Text('Reviewed title: ${text.title}'),
+        Text('Reviewed body: ${text.body}'),
+        const Text('Preview only. This edits one exact existing private draft for the fixed class and year above.'),
+        CheckboxListTile(value:_confirmed,onChanged:(value){if(_current)setState(()=>_confirmed=value==true);},
+          title:const Text('Confirm this exact private class draft edit once')),
+        FilledButton(onPressed:_confirmed&&_runtime.directory.canConfirmClassNoticeEdit(_school,_review!)
+          ?()=>_submit(check:false):null,child:const Text('Save private class draft edit once')),
+      ],
+      if(_outcome!=null)...[
+        Semantics(liveRegion:true,child:Text(switch(_outcome!){
+          ClassNoticeEditOutcome.recorded=>'Exact private class draft edit receipt and readback matched. Nothing was published or sent.',
+          ClassNoticeEditOutcome.observed=>'Exact desired private class draft observed. This does not prove which attempt edited it.',
+          ClassNoticeEditOutcome.notSent=>'No edit request was sent. Return for fresh current review.',
+          ClassNoticeEditOutcome.uncertain=>'Draft edit could not be verified. Check the exact current draft only; do not resend.',
+        })),
+        if(_outcome==ClassNoticeEditOutcome.uncertain&&_review?.mayCheck==true&&!busy)
+          OutlinedButton(onPressed:()=>_submit(check:true),child:const Text('Check exact class edit without saving')),
       ],
       TextButton(onPressed:_close,child:const Text('Return to class drafts')),
     ]);

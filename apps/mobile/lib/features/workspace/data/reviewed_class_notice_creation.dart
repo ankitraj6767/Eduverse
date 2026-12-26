@@ -255,16 +255,23 @@ final class _ClassNoticeCreationReader{
   }
 
   Future<String> read(String path,{Map<String,Object>? query,Map<String,Object?>? body,
-    void Function()? beforeSend,int expected=200,int bound=64*1024})async{
+    void Function()? beforeSend,int expected=200,int bound=64*1024,String? editId})async{
     ResponseBody? remaining;
     try{
       current();
       if(body!=null){
-        if(path!=base||expected!=201||query!=null||beforeSend==null)throw _invalid;
+        if (beforeSend == null) throw _invalid;
+        if (editId == null) {
+          if(path!=base||expected!=201||query!=null)throw _invalid;
+        } else if (path != '$base/${_comparisonId(editId)}/draft' || expected != 200 ||
+            query?.length != 2 || query?['year'] != assigned.yearId ||
+            query?['schoolClass'] != assigned.classId) {
+          throw _invalid;
+        }
         beforeSend();
       }
       final reply=await directory._dio.request<ResponseBody>(path,data:body,queryParameters:query,
-        cancelToken:request,options:Options(method:body==null?'GET':'POST',responseType:ResponseType.stream,
+        cancelToken:request,options:Options(method:body==null?'GET':editId==null?'POST':'PUT',responseType:ResponseType.stream,
           followRedirects:false,receiveDataWhenStatusError:false,validateStatus:(code)=>code==expected,
           contentType:body==null?null:Headers.jsonContentType,
           headers:{'Authorization':'Bearer ${lease.token}','Accept':'application/json','Cache-Control':'no-store'}));
@@ -291,4 +298,181 @@ final class _ClassNoticeCreationReader{
 Future<void> _detachClassNoticeCreationBody(ResponseBody body)async{
   try{await body.stream.listen((_) {},onError:(Object _) {}).cancel();}
   catch(_){/* Request already cancelled. */}
+}
+
+
+enum ClassNoticeEditOutcome { notSent, uncertain, recorded, observed }
+
+/// Exact privately reviewed edit; shares the existing class notice mutation
+/// fence with publication and withdrawal, and never changes publication state.
+final class ReviewedClassNoticeEdit {
+  ReviewedClassNoticeEdit._(this._directory,this._school,this._assigned,this._lease,
+    this._base,this._text,this._fence,this._key,this._epoch);
+  final SchoolDirectory _directory;
+  SchoolMembership? _school;
+  AssignedClass? _assigned;
+  AccessLease? _lease;
+  StaffClassNotice? _base;
+  SchoolNoticeCreationText? _text;
+  final _ClassNoticeActionFence _fence;
+  final int _key;
+  final Object _epoch;
+  Object? _owner;
+  void Function()? _cleanup,_detachLifetime;
+  CancelToken? _operation;
+  bool _attempted=false,_busy=false,_finished=false;
+
+  bool get _current {
+    final lease=_lease;
+    if(lease==null||!_directory._session.isCurrentBearer(lease)){forget();}
+    return _base!=null&&_text!=null&&_school!=null&&_assigned!=null;
+  }
+  SchoolNoticeCreationText? get text=>_current?_text:null;
+  bool get mayCheck=>_current&&_attempted&&!_busy&&!_finished&&_owner!=null;
+  void forget(){
+    _cleanup?.call();_cleanup=null;_detachLifetime?.call();_detachLifetime=null;
+    _school=null;_assigned=null;_lease=null;_base=null;_text=null;
+    _operation?.cancel();_operation=null;
+  }
+  Future<T> _run<T>(CancelToken caller,Future<T> Function(CancelToken) run)async{
+    if(!_current||caller.isCancelled||_operation!=null)throw _forbidden;
+    final request=_operation=CancelToken();
+    CancelToken? forward=request;
+    unawaited(caller.whenCancel.then<void>((_)=>forward?.cancel()));
+    try{
+      return await Future.any<T>([
+        run(request),request.whenCancel.then<T>((_)=>throw _signedOut),
+      ]).timeout(const Duration(seconds:30),onTimeout:(){request.cancel();throw _unavailable;});
+    }finally{
+      forward=null;
+      if(identical(_operation,request)){_operation=null;}
+    }
+  }
+}
+
+extension ReviewedClassNoticeEditDirectory on SchoolDirectory {
+  bool canOpenClassNoticeEdit(SchoolMembership school,AssignedClass assigned,StaffClassNotice selected,AccessLease lease)=>
+    _session.isCurrentBearer(lease)&&canOfferStaffClassPublication(school,assigned,selected);
+  bool _classNoticeEditCurrent(SchoolMembership school,ReviewedClassNoticeEdit review)=>
+    identical(review._directory,this)&&identical(review._school,school)&&review._current&&
+    canReviewClassNoticeCreation(school,review._assigned!,review._lease!)&&
+    identical(review._fence,_classNoticeFence());
+  bool canConfirmClassNoticeEdit(SchoolMembership school,ReviewedClassNoticeEdit review)=>
+    _classNoticeEditCurrent(school,review)&&!review._attempted&&!review._busy&&!review._finished&&
+    canOfferStaffClassPublication(school,review._assigned!,review._base!);
+
+  bool _matchesExistingClassDraft(StaffClassNotice selected,_SchoolNoticeCreationSnapshot point)=>
+    point.id==selected._choice._id&&point.year==selected._choice._scope.$2.yearId&&
+    point.schoolClass==selected._choice._scope.$2.classId&&point.state=='DRAFT'&&
+    point.publishedAt==null&&point.revision==selected._revision&&
+    point.title==selected.title&&point.body==selected.body;
+  bool _matchesClassNoticeEdit(StaffClassNotice selected,SchoolNoticeCreationText text,_SchoolNoticeCreationSnapshot point)=>
+    point.id==selected._choice._id&&point.year==selected._choice._scope.$2.yearId&&
+    point.schoolClass==selected._choice._scope.$2.classId&&point.state=='DRAFT'&&
+    point.publishedAt==null&&point.revision==selected._revision+1&&point.title==text.title&&point.body==text.body;
+
+  Future<_SchoolNoticeCreationSnapshot> _readClassDraftEditPoint(
+    _ClassNoticeCreationReader reader,StaffClassNotice selected)async{
+    await reader.prove();
+    final point=_schoolNoticeCreationWire(await reader.read('${reader.base}/${selected._choice._id}',
+      query:_classNoticeQuery(reader.assigned)));
+    await reader.prove();
+    reader.current();
+    return point;
+  }
+
+  Future<void> verifyClassNoticeEditAccess(SchoolMembership school,AssignedClass assigned,
+    StaffClassNotice selected,AccessLease lease,{required CancelToken cancel})async{
+    if(cancel.isCancelled||!canOpenClassNoticeEdit(school,assigned,selected,lease))throw _forbidden;
+    final request=CancelToken();
+    CancelToken? forward=request;
+    void Function()? unregister;
+    try{
+      unregister=_session.registerAccessCleanup(lease,request.cancel);
+      unawaited(cancel.whenCancel.then<void>((_)=>forward?.cancel()));
+      final point=await Future.any<_SchoolNoticeCreationSnapshot>([
+        _readClassDraftEditPoint(_ClassNoticeCreationReader(this,school,assigned,lease,request),selected),
+        request.whenCancel.then<_SchoolNoticeCreationSnapshot>((_)=>throw _signedOut),
+      ]).timeout(const Duration(seconds:15),onTimeout:(){request.cancel();throw _unavailable;});
+      if(cancel.isCancelled||!canOpenClassNoticeEdit(school,assigned,selected,lease)||
+          !_matchesExistingClassDraft(selected,point)){throw _invalid;}
+    }finally{
+      forward=null;unregister?.call();request.cancel();
+    }
+  }
+
+  Future<ReviewedClassNoticeEdit> reviewClassNoticeEdit(SchoolMembership school,AssignedClass assigned,
+    StaffClassNotice selected,AccessLease lease,String title,String body,{required CancelToken cancel})async{
+    final text=reviewSchoolNoticeCreationText(title,body);
+    if(text==null||text==(title:selected.title,body:selected.body)||cancel.isCancelled||
+        !canOpenClassNoticeEdit(school,assigned,selected,lease)){throw _forbidden;}
+    final fence=_classNoticeFence(),key=fence.key(selected._choice);
+    final epoch=selected._epoch;
+    if(epoch==null||!identical(fence.epochs[key],epoch))throw _forbidden;
+    final review=ReviewedClassNoticeEdit._(this,school,assigned,lease,selected,text,fence,key,epoch);
+    try{
+      review._cleanup=_session.registerAccessCleanup(lease,review.forget);
+      ReviewedClassNoticeEdit? lifetime=review;
+      review._detachLifetime=()=>lifetime=null;
+      unawaited(cancel.whenCancel.then<void>((_)=>lifetime?.forget()));
+      await review._run(cancel,(request)async{
+        final point=await _readClassDraftEditPoint(_ClassNoticeCreationReader(this,school,assigned,lease,request),selected);
+        if(!_matchesExistingClassDraft(selected,point))throw _invalid;
+      });
+      if(cancel.isCancelled||!canConfirmClassNoticeEdit(school,review))throw _forbidden;
+      return review;
+    }catch(_){review.forget();rethrow;}
+  }
+
+  Future<void> _observeClassNoticeEdit(SchoolMembership school,ReviewedClassNoticeEdit review,
+    _ClassNoticeCreationReader reader,StaffClassNotice selected,SchoolNoticeCreationText text)async{
+    final point=await _readClassDraftEditPoint(reader,selected);
+    if(!_classNoticeEditCurrent(school,review)||!_matchesClassNoticeEdit(selected,text,point))throw _invalid;
+  }
+
+  Future<ClassNoticeEditOutcome> confirmClassNoticeEdit(SchoolMembership school,ReviewedClassNoticeEdit review,
+    {required bool confirmed,required CancelToken cancel})async{
+    final assigned=review._assigned,lease=review._lease,selected=review._base,text=review.text;
+    if(!confirmed||cancel.isCancelled||assigned==null||lease==null||selected==null||text==null||
+        !canConfirmClassNoticeEdit(school,review)){return ClassNoticeEditOutcome.notSent;}
+    review._busy=true;
+    try{
+      await review._run(cancel,(request)async{
+        final reader=_ClassNoticeCreationReader(this,school,assigned,lease,request);
+        final current=await _readClassDraftEditPoint(reader,selected);
+        if(!_matchesExistingClassDraft(selected,current))throw _invalid;
+        final id=selected._choice._id;
+        final raw=await reader.read('${reader.base}/$id/draft',editId:id,query:_classNoticeQuery(assigned),
+          body:{'title':text.title,'body':text.body,'expectedRevision':selected._revision},beforeSend:(){
+            reader.current();
+            if(!_classNoticeEditCurrent(school,review)||review._attempted)throw _forbidden;
+            final owner=review._fence.claim(review._key,review._epoch);
+            if(owner==null)throw _forbidden;
+            review._owner=owner;review._attempted=true;
+          });
+        if(!_matchesClassNoticeEdit(selected,text,_schoolNoticeCreationWire(raw)))throw _invalid;
+        await _observeClassNoticeEdit(school,review,reader,selected,text);
+      });
+      if(cancel.isCancelled||!_classNoticeEditCurrent(school,review))return ClassNoticeEditOutcome.uncertain;
+      review._fence.finish(review._key,review._owner!);review._finished=true;
+      return ClassNoticeEditOutcome.recorded;
+    }catch(_){return review._attempted?ClassNoticeEditOutcome.uncertain:ClassNoticeEditOutcome.notSent;}
+    finally{review._busy=false;}
+  }
+
+  Future<ClassNoticeEditOutcome> checkClassNoticeEdit(SchoolMembership school,ReviewedClassNoticeEdit review,
+    {required CancelToken cancel})async{
+    final assigned=review._assigned,lease=review._lease,selected=review._base,text=review.text;
+    if(assigned==null||lease==null||selected==null||text==null||cancel.isCancelled||
+        !review.mayCheck||!_classNoticeEditCurrent(school,review)){return ClassNoticeEditOutcome.uncertain;}
+    review._busy=true;
+    try{
+      await review._run(cancel,(request)=>_observeClassNoticeEdit(school,review,
+        _ClassNoticeCreationReader(this,school,assigned,lease,request),selected,text));
+      if(cancel.isCancelled||!_classNoticeEditCurrent(school,review))return ClassNoticeEditOutcome.uncertain;
+      review._fence.finish(review._key,review._owner!);review._finished=true;
+      return ClassNoticeEditOutcome.observed;
+    }catch(_){return ClassNoticeEditOutcome.uncertain;}
+    finally{review._busy=false;}
+  }
 }

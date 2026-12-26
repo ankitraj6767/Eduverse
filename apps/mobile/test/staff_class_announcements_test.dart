@@ -23,6 +23,9 @@ const _capabilities = '$_root/capabilities';
 const _id = '7daa7ca4-3c00-4306-abcd-000000000081';
 const _detail = '$_root/$_id';
 const _publication = '$_detail/publication';
+const _edit = '$_detail/draft';
+const _editedTitle = 'Bring a green notebook';
+const _editedBody = 'Use the green notebook next class.';
 const _title = 'Bring a blue notebook';
 const _body = 'Please bring a blue notebook to the next class.';
 const _publish = 'Publish class announcement';
@@ -57,6 +60,9 @@ class _NoticeAdapter implements HttpClientAdapter {
   bool commitPublication = true;
   bool dropCreationReceipt=false;
   bool dropResponse = false;
+  bool dropEditResponse = false;
+  bool malformedEditReceipt = false;
+  ResponseBody? heldEditBody;
   bool noStore = true;
   bool contentRange = false;
   String mediaType = 'application/json';
@@ -113,6 +119,16 @@ class _NoticeAdapter implements HttpClientAdapter {
           detailSignal.complete();
           await detailGate.future;
         }
+        break;
+      case _edit:
+        expect(options.method, 'PUT');
+        expect(options.queryParameters, {'year': firstId, 'schoolClass': firstClassId});
+        final data = options.data as Map<String, Object?>;
+        expect(data, {'title': _editedTitle, 'body': _editedBody, 'expectedRevision': 3});
+        row = {...row, 'title': data['title'], 'body': data['body'], 'revision': 4};
+        if (heldEditBody != null) return heldEditBody!;
+        if (dropEditResponse) {status=503;body=null;}
+        else {body=malformedEditReceipt?{...row,'classId':secondClassId}:row;}
         break;
       case _publication:
         expect(options.method, 'PUT');
@@ -659,5 +675,128 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     });
   }
+
+
+
+  Future<StaffClassNotice> selectedDraft(AssignedClass assigned) async =>
+      directory.checkStaffClassNotice(school,assigned,await select(assigned),cancel:CancelToken());
+  Future<ReviewedClassNoticeEdit> reviewEdit(AssignedClass assigned,StaffClassNotice selected) async =>
+      directory.reviewClassNoticeEdit(school,assigned,selected,await session.access(),
+        ' $_editedTitle ',' $_editedBody ',cancel:CancelToken());
+  Future<ClassNoticeEditOutcome> confirmEdit(ReviewedClassNoticeEdit review,{bool confirmed=true,CancelToken? caller}) =>
+      directory.confirmClassNoticeEdit(school,review,confirmed:confirmed,cancel:caller??CancelToken());
+  Future<ClassNoticeEditOutcome> checkEdit(ReviewedClassNoticeEdit review) =>
+      directory.checkClassNoticeEdit(school,review,cancel:CancelToken());
+
+  test('exact existing assigned draft edit requires explicit confirmation and one revision-bound write',()async{
+    final assigned=(await directory.myClasses(school)).first;
+    final selected=await selectedDraft(assigned);
+    final a=await reviewEdit(assigned,selected),b=await reviewEdit(assigned,selected);
+    expect(a.text,(title:_editedTitle,body:_editedBody));
+    expect(await confirmEdit(a,confirmed:false),ClassNoticeEditOutcome.notSent);
+    expect(adapter.writes,isEmpty);
+    expect(await confirmEdit(a),ClassNoticeEditOutcome.recorded);
+    expect(await confirmEdit(a),ClassNoticeEditOutcome.notSent);
+    expect(await confirmEdit(b),ClassNoticeEditOutcome.notSent);
+    expect(adapter.writes.single.path,_edit);
+    expect(adapter.row['state'],'DRAFT');expect(adapter.row['publishedAt'],isNull);
+    expect(directory.canOfferStaffClassPublication(school,assigned,selected),isFalse);
+  });
+
+  test('no-op and invalid class edit text never create a review or write',()async{
+    final assigned=(await directory.myClasses(school)).first;
+    final selected=await selectedDraft(assigned);
+    final lease=await session.access();
+    for(final proposal in [(_title,_body),('',_body),('Title\u0000',_body)]){
+      await expectLater(directory.reviewClassNoticeEdit(school,assigned,selected,lease,
+        proposal.$1,proposal.$2,cancel:CancelToken()),failure(DirectoryFailureKind.forbidden));
+    }
+    expect(adapter.writes,isEmpty);
+  });
+
+  for(final loss in ['grant','module','assignment','revision','class']){
+    test('fresh exact class draft edit denies $loss before dispatch',()async{
+      final assigned=(await directory.myClasses(school)).first;
+      final selected=await selectedDraft(assigned),review=await reviewEdit(assigned,selected);
+      if(loss=='grant'){adapter.permissions.clear();}
+      else if(loss=='module'){adapter.enabled=false;}
+      else if(loss=='assignment'){adapter.assigned=false;}
+      else if(loss=='revision'){adapter.row=_notice(revision:4);}
+      else{adapter.row=_notice(schoolClass:secondClassId);}
+      expect(await confirmEdit(review),ClassNoticeEditOutcome.notSent);
+      expect(adapter.writes,isEmpty);
+    });
+  }
+
+  for(final malformed in [false,true]){
+    test('uncertain class edit uses exact read-only observation and shares publication fence $malformed',()async{
+      final assigned=(await directory.myClasses(school)).first;
+      final selected=await selectedDraft(assigned),review=await reviewEdit(assigned,selected);
+      adapter.dropEditResponse=!malformed;adapter.malformedEditReceipt=malformed;
+      expect(await confirmEdit(review),ClassNoticeEditOutcome.uncertain);
+      final current=await selectedDraft(assigned);
+      expect(directory.canOfferStaffClassPublication(school,assigned,current),isFalse);
+      final start=adapter.requests.length;
+      expect(await checkEdit(review),ClassNoticeEditOutcome.observed);
+      expect(adapter.requests.skip(start).every((r)=>r.method=='GET'),isTrue);
+      expect(adapter.requests.skip(start).where((r)=>r.path==_detail),hasLength(1));
+      expect(await confirmEdit(review),ClassNoticeEditOutcome.notSent);
+      expect(adapter.writes,hasLength(1));
+      final fresh=await selectedDraft(assigned);
+      expect(directory.canOfferStaffClassPublication(school,assigned,fresh),isTrue);
+    });
+  }
+
+  for(final loss in ['expiry','rotation']){
+    test('held class edit response detaches on $loss with no late revival or resend',()async{
+      final assigned=(await directory.myClasses(school)).first;
+      final selected=await selectedDraft(assigned),review=await reviewEdit(assigned,selected);
+      final lease=await session.access(),caller=CancelToken();
+      final listening=Completer<void>(),detached=Completer<void>(),prefix=Completer<void>();
+      var delivered=0;
+      final stream=StreamController<Uint8List>.broadcast(
+        onListen:(){if(!listening.isCompleted)listening.complete();},
+        onCancel:(){if(!detached.isCompleted)detached.complete();},
+      );
+      adapter.heldEditBody=ResponseBody(stream.stream.map((chunk){
+        delivered++;if(!prefix.isCompleted)prefix.complete();return chunk;
+      }),200,headers:{'content-type':['application/json'],'cache-control':['no-store']});
+      final pending=confirmEdit(review,caller:caller);
+      try{
+        await listening.future.timeout(const Duration(seconds:2));
+        stream.add(Uint8List.fromList('{"id":"$_id",'.codeUnits));
+        await prefix.future.timeout(const Duration(seconds:2));
+        expect(delivered,1);
+        if(loss=='expiry'){clock=now.add(const Duration(days:1));expect(review.text,isNull);}
+        else{await session.access(rejected:lease);}
+        expect(await pending.timeout(const Duration(seconds:2)),ClassNoticeEditOutcome.uncertain);
+        await detached.future.timeout(const Duration(seconds:2));
+        expect(stream.hasListener,isFalse);expect(caller.isCancelled,isFalse);expect(review.text,isNull);
+        clock=now;stream.add(Uint8List.fromList('"state":"DRAFT"}'.codeUnits));
+        await Future<void>.delayed(Duration.zero);expect(delivered,1);expect(review.text,isNull);
+        final before=adapter.requests.length;
+        expect(await confirmEdit(review),ClassNoticeEditOutcome.notSent);
+        expect(await checkEdit(review),ClassNoticeEditOutcome.uncertain);
+        expect(adapter.requests.length,before);expect(adapter.writes,hasLength(1));
+      }finally{await stream.close().timeout(const Duration(seconds:2));}
+    });
+  }
+
+  testWidgets('current exact class draft opens edit preview without sending or publishing',(tester)async{
+    await openDrafts(tester);await tap(tester,_title);
+    await tap(tester,'Edit exact private class draft');
+    Future<void> enter(String label,String value)async{
+      final target=find.widgetWithText(TextField,label).hitTestable();
+      await tester.scrollUntilVisible(target,120,scrollable:find.byType(Scrollable).first);
+      await tester.enterText(target,value);await tester.pumpAndSettle();
+    }
+    await enter('Class draft title',' $_editedTitle ');await enter('Class draft body',' $_editedBody ');
+    await tap(tester,'Review exact class draft edit');
+    expect(find.text('Reviewed title: $_editedTitle'),findsOneWidget);
+    expect(find.text('Reviewed body: $_editedBody'),findsOneWidget);
+    expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton,'Save private class draft edit once')).onPressed,isNull);
+    expect(adapter.writes,isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
 }
