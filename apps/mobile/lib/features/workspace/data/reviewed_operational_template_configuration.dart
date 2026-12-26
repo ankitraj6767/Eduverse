@@ -467,3 +467,372 @@ Future<void> _detachRoutineConfigurationSubscription(StreamSubscription<List<int
     // The exact owner was aborted. Never wait for hostile cleanup.
   }
 }
+
+// Initial creation is deliberately separate from existing-template editing.
+// The zero-revision fence uses a kind and no template ID; it cannot collide
+// with an existing-template attempt, which has a canonical UUID and revision.
+final class ReviewedRoutineTemplateCreation {
+  ReviewedRoutineTemplateCreation._(this._directory, this._school, this._lease,
+      this._lifetime, this._attempts, this._key, this._day, this._kind, this._desired);
+  final SchoolDirectory _directory;
+  SchoolMembership? _school;
+  AccessLease? _lease;
+  final CancelToken _lifetime;
+  _RoutineTemplateAttempts? _attempts;
+  _RoutineConfigurationKey? _key;
+  DateTime? _day;
+  RoutineKind? _kind;
+  String? _receiptId;
+  List<RoutineCode>? _desired;
+  void Function()? _unregister;
+  void Function()? _detachLifetime;
+  CancelToken? _operation;
+  bool _attempted = false, _busy = false, _finished = false, _contradiction = false;
+
+  bool get _current {
+    final lease = _lease;
+    if (_lifetime.isCancelled || lease == null || !_directory._session.isCurrentBearer(lease)) {
+      forget();
+    }
+    return _day != null && _kind != null && _desired != null;
+  }
+
+  // Test-only ownership flag; never exposes the lease, key or bearer.
+  bool get retainsRoutineCreationOwnershipForTesting => _lease != null || _key != null;
+
+  RoutineKind? get kind => _current ? _kind : null;
+  int? get expectedRevision => _current ? 0 : null;
+  List<RoutineCode> get desiredCodes => _current ? _desired! : const [];
+  bool get mayCheck => _current && _attempted && !_busy && !_finished && !_contradiction;
+
+  void _watchLifetime() {
+    // The caller's pending cancellation future keeps only a detachable callback,
+    // not this review after explicit forget or another ownership loss.
+    void Function()? forward = forget;
+    _detachLifetime = () { forward = null; };
+    unawaited(_lifetime.whenCancel.then<void>((_) => forward?.call()));
+  }
+
+  void forget() {
+    _detachLifetime?.call();
+    _detachLifetime = null;
+    _unregister?.call();
+    _unregister = null;
+    _school = null;
+    _lease = null;
+    _attempts = null;
+    _key = null;
+    _day = null;
+    _kind = null;
+    _receiptId = null;
+    _desired = null;
+    final operation = _operation;
+    _operation = null;
+    if (operation != null && !operation.isCancelled) operation.cancel();
+  }
+
+  Future<T> _run<T>(CancelToken caller, Future<T> Function(CancelToken) action) async {
+    if (caller.isCancelled || !_current || _operation != null) throw _forbidden;
+    final operation = _operation = CancelToken();
+    CancelToken? forward = operation;
+    unawaited(caller.whenCancel.then<void>((_) => forward?.cancel()));
+    try {
+      return await Future.any<T>([
+        action(operation),
+        operation.whenCancel.then<T>((_) => throw _signedOut),
+      ]).timeout(const Duration(seconds: 30), onTimeout: () {
+        if (!operation.isCancelled) operation.cancel();
+        throw _unavailable;
+      });
+    } finally {
+      forward = null;
+      if (identical(_operation, operation)) _operation = null;
+    }
+  }
+}
+
+
+extension RoutineTemplateCreationDirectory on SchoolDirectory {
+  bool canReviewRoutineTemplateCreation(SchoolMembership school) =>
+      school.canReorderRoutineTemplates && _session.phase == SessionPhase.signedIn &&
+      !_session.protectedReadsSuspended;
+
+  bool _creationCurrent(SchoolMembership school, ReviewedRoutineTemplateCreation review) =>
+      identical(review._directory, this) && identical(review._school, school) &&
+      review._current && canReviewRoutineTemplateCreation(school) &&
+      identical(review._attempts, _routineConfigurationAttempts());
+
+  Future<ReviewedRoutineTemplateCreation> reviewRoutineTemplateCreation(
+      SchoolMembership school, RoutineCatalogue catalogue, RoutineKind kind,
+      AccessLease lease, List<RoutineCode> proposed, {required CancelToken cancel}) async {
+    final desired = List<RoutineCode>.unmodifiable(proposed);
+    if (desired.isEmpty || desired.length > RoutineCode.values.length ||
+        desired.toSet().length != desired.length ||
+        catalogue.templates.any((row) => row.kind == kind)) {
+      throw _invalid;
+    }
+    if (cancel.isCancelled || !_session.isCurrentBearer(lease) ||
+        !canReviewRoutineTemplateCreation(school)) {
+      throw _forbidden;
+    }
+    _comparisonId(school.id);
+    final attempts = _routineConfigurationAttempts();
+    final key = (school.id, kind, '', 0);
+    if (!_routineConfigurationAvailable(attempts, key)) throw _forbidden;
+    final review = ReviewedRoutineTemplateCreation._(this, school, lease, cancel,
+        attempts, key, catalogue.schoolDay, kind, desired);
+    try {
+      review._unregister = _session.registerAccessCleanup(lease, review.forget);
+      review._watchLifetime();
+      final existing = await review._run(cancel, (operation) =>
+          _RoutineCreationReader(this, school, kind, catalogue.schoolDay, lease, operation, review.forget).exact());
+      if (existing != null || !canConfirmRoutineTemplateCreation(school, review)) throw _forbidden;
+      return review;
+    } on NoWorkspaceSession {
+      review.forget();
+      throw _signedOut;
+    } catch (_) {
+      review.forget();
+      rethrow;
+    }
+  }
+
+  bool canConfirmRoutineTemplateCreation(SchoolMembership school, ReviewedRoutineTemplateCreation review) =>
+      !review._attempted && !review._busy && !review._finished && !review._contradiction &&
+      _creationCurrent(school, review) &&
+      review._attempts != null && review._key != null &&
+      _routineConfigurationAvailable(review._attempts!, review._key!);
+
+  Future<RoutineTemplateConfigurationOutcome> confirmRoutineTemplateCreation(
+      SchoolMembership school, ReviewedRoutineTemplateCreation review,
+      {required bool confirmed, required CancelToken cancel}) async {
+    final day = review._day, kind = review._kind, desired = review._desired;
+    final lease = review._lease, attempts = review._attempts, key = review._key;
+    if (!confirmed || cancel.isCancelled || day == null || kind == null ||
+        desired == null || lease == null || attempts == null || key == null ||
+        !canConfirmRoutineTemplateCreation(school, review)) {
+      return RoutineTemplateConfigurationOutcome.notSent;
+    }
+    review._busy = true;
+    try {
+      await review._run(cancel, (operation) async {
+        final reader = _RoutineCreationReader(this, school, kind, day, lease, operation, review.forget);
+        void current() {
+          reader.current();
+          if (!_creationCurrent(school, review) || review._kind != kind ||
+              !identical(review._desired, desired)) {
+            throw _forbidden;
+          }
+        }
+        final existing = await reader.exact();
+        current();
+        if (existing != null) throw _forbidden;
+        final receipt = await reader.configure(desired, beforeSend: () {
+          current();
+          if (review._attempted || !identical(attempts, review._attempts) || key != review._key ||
+              !_routineConfigurationAvailable(attempts, key) || !attempts.keys.add(key)) {
+            throw _forbidden;
+          }
+          review._attempted = true;
+        });
+        current();
+        try {
+          if (receipt['state'] != 'ACTIVE' || receipt['revision'] != 1) throw _invalid;
+          review._receiptId = _comparisonId(_id(receipt));
+        } catch (_) {
+          review._contradiction = true;
+          rethrow;
+        }
+        await _observeRoutineCreation(reader, review, desired);
+        current();
+      });
+      if (cancel.isCancelled || !_creationCurrent(school, review) || review._contradiction) {
+        return RoutineTemplateConfigurationOutcome.uncertain;
+      }
+      review._finished = true;
+      return RoutineTemplateConfigurationOutcome.recorded;
+    } catch (_) {
+      return review._attempted ? RoutineTemplateConfigurationOutcome.uncertain : RoutineTemplateConfigurationOutcome.notSent;
+    } finally {
+      review._busy = false;
+    }
+  }
+
+  Future<void> _observeRoutineCreation(_RoutineCreationReader reader,
+      ReviewedRoutineTemplateCreation review, List<RoutineCode> desired) async {
+    if (!_creationCurrent(reader.school, review) || review._contradiction) throw _forbidden;
+    final exact = await reader.exact();
+    reader.current();
+    if (!_creationCurrent(reader.school, review) || !identical(desired, review._desired)) throw _forbidden;
+    // A missing kind does not establish failure. A differing exact record
+    // is contradictory and can never be used as proof of this proposal.
+    if (exact == null) throw _invalid;
+    if (!exact.active || exact._revision != 1 || exact._version != 1 ||
+        !_sameRoutineCodes(exact._codes, desired) ||
+        (review._receiptId != null && exact._key != review._receiptId)) {
+      review._contradiction = true;
+      throw _invalid;
+    }
+  }
+
+  Future<RoutineTemplateConfigurationOutcome> checkRoutineTemplateCreation(
+      SchoolMembership school, ReviewedRoutineTemplateCreation review, {required CancelToken cancel}) async {
+    final day = review._day, kind = review._kind, desired = review._desired, lease = review._lease;
+    if (day == null || kind == null || desired == null || lease == null ||
+        cancel.isCancelled || !review.mayCheck || !_creationCurrent(school, review)) {
+      return RoutineTemplateConfigurationOutcome.uncertain;
+    }
+    review._busy = true;
+    try {
+      await review._run(cancel, (operation) async {
+        final reader = _RoutineCreationReader(this, school, kind, day, lease, operation, review.forget);
+        await _observeRoutineCreation(reader, review, desired);
+      });
+      if (cancel.isCancelled || !_creationCurrent(school, review) || review._contradiction) {
+        return RoutineTemplateConfigurationOutcome.uncertain;
+      }
+      review._finished = true;
+      return RoutineTemplateConfigurationOutcome.observed;
+    } catch (_) {
+      return RoutineTemplateConfigurationOutcome.uncertain;
+    } finally {
+      review._busy = false;
+    }
+  }
+}
+final class _RoutineCreationReader {
+  _RoutineCreationReader(this.directory, this.school, this.kind, this.day, this.lease, this.request, this.onDenied);
+  final SchoolDirectory directory;
+  final SchoolMembership school;
+  final RoutineKind kind;
+  final DateTime day;
+  final AccessLease lease;
+  final CancelToken request;
+  final void Function() onDenied;
+  String get root => '/api/v1/schools/${_comparisonId(school.id)}/operational-checklists';
+
+  void current() {
+    if (request.isCancelled || !directory._session.isCurrentBearer(lease) ||
+        !directory.canReviewRoutineTemplateCreation(school)) {
+      onDenied();
+      throw _forbidden;
+    }
+  }
+
+  Future<void> prove() async {
+    current();
+    final List<SchoolMembership> members;
+    try {
+      members = await directory._readMemberships(cancel: request,
+          retryUnauthorized: false, requireCompleteResponse: true, exactPrivateJson: true);
+    } on DirectoryFailure catch (error) {
+      if (error.kind == DirectoryFailureKind.forbidden ||
+          error.kind == DirectoryFailureKind.signInRequired) {
+        onDenied();
+      }
+      rethrow;
+    }
+    current();
+    final matches = members.where((member) => member.id == school.id);
+    if (members.map((member) => _comparisonId(member.id)).toSet().length != members.length ||
+        matches.length != 1 || matches.single.slug.value != school.slug.value ||
+        matches.single.displayName != school.displayName || !matches.single.canReorderRoutineTemplates) {
+      onDenied();
+      throw _forbidden;
+    }
+    final wire = _StaffCategoryWire(await read('$root/capabilities'));
+    final caps = wire._object(5, (key) => switch (key) {
+      'canRead' || 'canConfigure' || 'canComplete' || 'canClose' => wire._boolean(),
+      'schoolToday' => wire._string(), _ => throw _invalid,
+    });
+    wire._end();
+    current();
+    if (caps['canRead'] != true || caps['canConfigure'] != true ||
+        _date(caps, 'schoolToday') != day) {
+      onDenied();
+      throw _forbidden;
+    }
+  }
+
+  Future<RoutineTemplate?> exact() async {
+    await prove();
+    final wire = _StaffCategoryWire(await read('$root/templates'));
+    final rows = wire._boundedRoutineList(RoutineKind.values.length, () {
+      final row = wire._object(6, (key) => switch (key) {
+        'id' || 'state' || 'kind' => wire._string(),
+        'revision' || 'version' => wire._revision(),
+        'itemCodes' => wire._boundedRoutineList(RoutineCode.values.length, wire._string),
+        _ => throw _invalid,
+      });
+      _comparisonId(_id(row));
+      return RoutineTemplate._parse(directory._routineScope(school), day, row);
+    });
+    if (rows.map((row) => row.kind).toSet().length != rows.length ||
+        rows.map((row) => row._key).toSet().length != rows.length) {
+      throw _invalid;
+    }
+    wire._end();
+    final matches = rows.where((row) => row.kind == kind);
+    await prove();
+    current();
+    if (matches.isEmpty) return null;
+    if (matches.length != 1) throw _invalid;
+    return matches.single;
+  }
+
+  Future<Map<String, Object?>> configure(List<RoutineCode> desired,
+      {required void Function() beforeSend}) async {
+    current();
+    final wire = _StaffCategoryWire(await read('$root/templates/${kind._wire}',
+        data: {'itemCodes': desired.map((code) => code._wire).toList(), 'expectedRevision': 0},
+        beforeSend: beforeSend));
+    final receipt = wire._object(3, (key) => switch (key) {
+      'id' || 'state' => wire._string(), 'revision' => wire._revision(), _ => throw _invalid,
+    });
+    wire._end();
+    return receipt;
+  }
+
+  Future<String> read(String path, {Map<String, Object?>? data, void Function()? beforeSend}) async {
+    ResponseBody? remaining;
+    const bound = 8192;
+    try {
+      current();
+      if (data != null) {
+        if (path != '$root/templates/${kind._wire}' || beforeSend == null) throw _invalid;
+        beforeSend();
+      } else if (path != '$root/capabilities' && path != '$root/templates') {
+        throw _invalid;
+      }
+      final reply = await directory._dio.request<ResponseBody>(path, data: data, cancelToken: request,
+          options: Options(method: data == null ? 'GET' : 'PUT', responseType: ResponseType.stream,
+              followRedirects: false, receiveDataWhenStatusError: false, validateStatus: (code) => code == 200,
+              contentType: data == null ? null : Headers.jsonContentType,
+              headers: {'Authorization': 'Bearer ${lease.token}', 'Accept': 'application/json', 'Cache-Control': 'no-store'}));
+      remaining = reply.data;
+      current();
+      final body = remaining, envelope = _assignedCourseDraftEnvelope(reply.headers, bound);
+      if (body == null || reply.statusCode != 200) throw _invalid;
+      remaining = null;
+      final raw = await _readRoutineConfigurationBody(body.stream, bound, request, current);
+      if (envelope.identity && envelope.length != null && utf8.encode(raw).length != envelope.length) {
+        throw _invalid;
+      }
+      current();
+      return raw;
+    } on DioException catch (error) {
+      current();
+      if (const [401, 403, 404].contains(error.response?.statusCode)) onDenied();
+      throw switch (error.response?.statusCode) {401 => _signedOut, 403 || 404 => _forbidden, _ => _unavailable};
+    } on FormatException {
+      throw _invalid;
+    } finally {
+      final body = remaining;
+      if (body != null) {
+        if (!request.isCancelled) request.cancel();
+        unawaited(_detachRoutineConfigurationBody(body));
+      }
+    }
+  }
+}
+

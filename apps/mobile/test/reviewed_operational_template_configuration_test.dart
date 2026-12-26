@@ -28,6 +28,7 @@ Map<String, Object?> row({int revision = 2, bool active = true,
 };
 
 void main() {
+  _initialTemplateCreationTests();
   late WorkspaceSession session;
   late Dio dio;
   late SchoolDirectory directory;
@@ -392,4 +393,277 @@ void main() {
     });
   }
 
+}
+
+void _initialTemplateCreationTests() {
+  group('initial routine template creation', () {
+    late WorkspaceSession session;
+    late Dio dio;
+    late SchoolDirectory directory;
+    late DirectoryAdapter api;
+    late DateTime clock;
+    Map<String, Object?>? current;
+    Object? pointOverride;
+    Object? receiptOverride;
+    bool grant = true, canConfigure = true, lost = false, commit = true;
+    int puts = 0;
+
+    setUp(() async {
+      clock = now;
+      current = null;
+      pointOverride = null;
+      receiptOverride = null;
+      grant = true;
+      canConfigure = true;
+      lost = false;
+      commit = true;
+      puts = 0;
+      session = WorkspaceSession(FakeAuth(), MemoryVault(), now: () => clock);
+      dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'));
+      dio.interceptors.add(InterceptorsWrapper(onResponse: (r, h) {
+        r.headers.set('Cache-Control', 'no-store');
+        h.next(r);
+      }));
+      api = DirectoryAdapter((r) async {
+        if (r.path == membershipPath) {
+          return (200, [{..._member, 'permissions': [_read, if (grant) _configure]}]);
+        }
+        if (r.path == _cap) {
+          return (200, {'canRead': true, 'canConfigure': canConfigure, 'canComplete': false,
+            'canClose': false, 'schoolToday': '2028-02-29'});
+        }
+        if (r.path == _templates && r.method == 'GET') {
+          return (200, pointOverride ?? [if (current != null) current!, row(id: _peer, kind: 'CLOSING')]);
+        }
+        if (r.path == _put && r.method == 'PUT') {
+          puts++;
+          expect(current, isNull);
+          expect(r.data, {'expectedRevision': 0, 'itemCodes': _afterCodes});
+          if (commit) current = row(revision: 1, codes: _afterCodes);
+          return lost ? (503, null) : (200, receiptOverride ??
+              {'id': _id, 'state': 'ACTIVE', 'revision': 1});
+        }
+        throw StateError('Unexpected routine operation');
+      });
+      dio.httpClientAdapter = api;
+      directory = SchoolDirectory(dio, session);
+      await session.restore();
+      await session.signIn();
+    });
+    tearDown(() { session.dispose(); dio.close(force: true); });
+
+    Future<(RoutineCatalogue, AccessLease)> selection() async {
+      final lease = await session.access();
+      return (await directory.operationalRoutines(_school), lease);
+    }
+
+    Future<ReviewedRoutineTemplateCreation> review({List<RoutineCode> codes = _desired}) async {
+      final (catalogue, lease) = await selection();
+      return directory.reviewRoutineTemplateCreation(_school, catalogue, RoutineKind.opening, lease,
+          codes, cancel: CancelToken());
+    }
+
+    Future<RoutineTemplateConfigurationOutcome> confirm(ReviewedRoutineTemplateCreation r, {bool confirmed = true}) =>
+        directory.confirmRoutineTemplateCreation(_school, r, confirmed: confirmed, cancel: CancelToken());
+
+    Future<RoutineTemplateConfigurationOutcome> check(ReviewedRoutineTemplateCreation r) =>
+        directory.checkRoutineTemplateCreation(_school, r, cancel: CancelToken());
+
+    test('missing finite kind requires explicit confirmation and exact revision-one receipt', () async {
+      final r = await review();
+      final second = await review();
+      expect(r.kind, RoutineKind.opening);
+      expect(r.expectedRevision, 0);
+      expect(r.desiredCodes, _desired);
+      final count = api.requests.length;
+      expect(await confirm(r, confirmed: false), RoutineTemplateConfigurationOutcome.notSent);
+      expect(api.requests, hasLength(count));
+      expect(await confirm(r), RoutineTemplateConfigurationOutcome.recorded);
+      expect(await confirm(second), RoutineTemplateConfigurationOutcome.notSent);
+      expect(current, row(revision: 1, codes: _afterCodes));
+      expect(puts, 1);
+      expect(r.mayCheck, isFalse);
+      expect(api.requests.where((r) => r.method == 'PUT').single.path, _put);
+    });
+
+    test('absent review cannot overwrite the kind when another administrator creates it first', () async {
+      final r = await review();
+      current = row(revision: 1, codes: _beforeCodes);
+      expect(await confirm(r), RoutineTemplateConfigurationOutcome.notSent);
+      expect(puts, 0);
+      expect(current, row(revision: 1, codes: _beforeCodes));
+    });
+
+    test('empty or repeated codes and existing kind cannot be reviewed', () async {
+      final (catalogue, lease) = await selection();
+      final count = api.requests.length;
+      for (final codes in [<RoutineCode>[], [RoutineCode.setup, RoutineCode.setup]]) {
+        await expectLater(directory.reviewRoutineTemplateCreation(_school, catalogue,
+            RoutineKind.opening, lease, codes, cancel: CancelToken()), throwsA(isA<DirectoryFailure>()));
+      }
+      await expectLater(directory.reviewRoutineTemplateCreation(_school, catalogue,
+          RoutineKind.closing, lease, _desired, cancel: CancelToken()), throwsA(isA<DirectoryFailure>()));
+      expect(api.requests, hasLength(count));
+      expect(puts, 0);
+    });
+
+    test('complete catalogue duplicate kind or malformed rows cannot establish absence', () async {
+      final (catalogue, lease) = await selection();
+      for (final bad in [
+        [row(id: _id, kind: 'CLOSING'), row(id: _peer, kind: 'CLOSING')],
+        [{'id': _peer, 'kind': 'CLOSING'}],
+      ]) {
+        pointOverride = bad;
+        await expectLater(directory.reviewRoutineTemplateCreation(_school, catalogue,
+            RoutineKind.opening, lease, _desired, cancel: CancelToken()), throwsA(isA<DirectoryFailure>()));
+      }
+      expect(puts, 0);
+    });
+
+    test('lost response permits noncausal exact read-only observation and never resends', () async {
+      final r = await review();
+      lost = true;
+      expect(await confirm(r), RoutineTemplateConfigurationOutcome.uncertain);
+      expect(r.mayCheck, isTrue);
+      expect(await check(r), RoutineTemplateConfigurationOutcome.observed);
+      expect(await confirm(r), RoutineTemplateConfigurationOutcome.notSent);
+      expect(puts, 1);
+    });
+
+    test('missing exact kind after uncertain request is not proof that nothing happened', () async {
+      final r = await review();
+      lost = true; commit = false;
+      expect(await confirm(r), RoutineTemplateConfigurationOutcome.uncertain);
+      expect(await check(r), RoutineTemplateConfigurationOutcome.uncertain);
+      expect(r.mayCheck, isTrue);
+      expect(await confirm(r), RoutineTemplateConfigurationOutcome.notSent);
+      expect(puts, 1);
+    });
+
+    test('different exact creation receipt never establishes the proposed record', () async {
+      final r = await review();
+      receiptOverride = {'id': _peer, 'state': 'ACTIVE', 'revision': 1};
+      expect(await confirm(r), RoutineTemplateConfigurationOutcome.uncertain);
+      expect(r.mayCheck, isFalse);
+      expect(await check(r), RoutineTemplateConfigurationOutcome.uncertain);
+      expect(puts, 1);
+    });
+
+    test('current configure denial before confirmation prevents the write and retires review', () async {
+      final r = await review();
+      canConfigure = false;
+      expect(await confirm(r), RoutineTemplateConfigurationOutcome.notSent);
+      canConfigure = true;
+      expect(r.desiredCodes, isEmpty);
+      expect(await confirm(r), RoutineTemplateConfigurationOutcome.notSent);
+      expect(puts, 0);
+    });
+
+    test('current membership loss after an uncertain write removes retained review', () async {
+      final r = await review();
+      lost = true;
+      expect(await confirm(r), RoutineTemplateConfigurationOutcome.uncertain);
+      grant = false;
+      expect(await check(r), RoutineTemplateConfigurationOutcome.uncertain);
+      grant = true;
+      expect(r.desiredCodes, isEmpty);
+      expect(r.mayCheck, isFalse);
+      expect(await check(r), RoutineTemplateConfigurationOutcome.uncertain);
+      expect(puts, 1);
+    });
+
+
+    for (final heldPoint in ['receipt', 'observation']) {
+      for (final loss in ['observed expiry', 'bearer rotation']) {
+        test('held partial initial creation $heldPoint detaches on $loss without resend', () async {
+          final r = await review();
+          final oldLease = await session.access();
+          if (heldPoint == 'observation') {
+            lost = true;
+            expect(await confirm(r), RoutineTemplateConfigurationOutcome.uncertain);
+            expect(r.mayCheck, isTrue);
+          }
+          final caller = CancelToken();
+          final listening = Completer<void>(), detached = Completer<void>(), prefix = Completer<void>();
+          var delivered = 0;
+          final body = StreamController<Uint8List>.broadcast(
+            onListen: () {
+              if (!listening.isCompleted) listening.complete();
+            },
+            onCancel: () {
+              if (!detached.isCompleted) detached.complete();
+            },
+          );
+          final heldPath = heldPoint == 'receipt' ? _put : _templates;
+          dio.interceptors.add(InterceptorsWrapper(onResponse: (reply, handler) {
+            if (reply.requestOptions.path == heldPath) {
+              reply.data = ResponseBody(body.stream.map((chunk) {
+                delivered++;
+                if (!prefix.isCompleted) prefix.complete();
+                return chunk;
+              }), 200, headers: {
+                'content-type': ['application/json'],
+                'cache-control': ['no-store'],
+              });
+            }
+            handler.next(reply);
+          }));
+          final pending = heldPoint == 'receipt'
+              ? directory.confirmRoutineTemplateCreation(_school, r, confirmed: true, cancel: caller)
+              : directory.checkRoutineTemplateCreation(_school, r, cancel: caller);
+          try {
+            await listening.future.timeout(const Duration(seconds: 2));
+            expect(body.hasListener, isTrue);
+            body.add(Uint8List.fromList(heldPoint == 'receipt'
+                ? '{"id":"'.codeUnits : '[{"id":"'.codeUnits));
+            await prefix.future.timeout(const Duration(seconds: 2));
+            expect(delivered, 1);
+            expect(puts, 1);
+
+            if (loss == 'observed expiry') {
+              clock = clock.add(const Duration(minutes: 10));
+              // Observing the expired owner must retire the exact proof.
+              expect(r.kind, isNull);
+            } else {
+              await session.access(rejected: oldLease);
+            }
+            expect(await pending.timeout(const Duration(seconds: 2)),
+                RoutineTemplateConfigurationOutcome.uncertain);
+            await detached.future.timeout(const Duration(seconds: 2));
+            expect(body.hasListener, isFalse);
+            expect(caller.isCancelled, isFalse);
+            expect(r.kind, isNull);
+            expect(r.desiredCodes, isEmpty);
+            expect(r.retainsRoutineCreationOwnershipForTesting, isFalse);
+            expect(r.mayCheck, isFalse);
+
+            clock = now;
+            body.add(Uint8List.fromList('irrelevant late suffix'.codeUnits));
+            await Future<void>.delayed(Duration.zero);
+            expect(delivered, 1);
+            expect(r.kind, isNull);
+            expect(r.desiredCodes, isEmpty);
+            final requests = api.requests.length;
+            expect(await confirm(r), RoutineTemplateConfigurationOutcome.notSent);
+            expect(await check(r), RoutineTemplateConfigurationOutcome.uncertain);
+            expect(api.requests, hasLength(requests));
+            expect(puts, 1);
+          } finally {
+            await body.close().timeout(const Duration(seconds: 2));
+            expect(body.isClosed, isTrue);
+          }
+        });
+      }
+    }
+
+    test('explicit forget cancels retained ownership and sends nothing', () async {
+      final r = await review();
+      r.forget();
+      expect(r.kind, isNull);
+      expect(r.desiredCodes, isEmpty);
+      expect(r.retainsRoutineCreationOwnershipForTesting, isFalse);
+      expect(await confirm(r), RoutineTemplateConfigurationOutcome.notSent);
+      expect(puts, 0);
+    });
+  });
 }

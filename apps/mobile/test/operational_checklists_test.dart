@@ -239,6 +239,8 @@ class _RoutineOrderFixture extends DirectoryAdapter {
   bool grant = true, capability = true, active = true;
   bool commit = true, saved = false, unknown = false, partial = false;
   bool wrongReceipt = false, revokeAfter = false, wrongReadback = false;
+  bool initialClosing = false, closingCreated = false;
+  List<String> closingCodes = [];
   int revision = 1;
   List<String> resultingCodes = _codesAfter;
   String today = _today;
@@ -274,6 +276,10 @@ class _RoutineOrderFixture extends DirectoryAdapter {
           active: active,
           codes: saved && !wrongReadback ? resultingCodes : _codesBefore,
         ),
+        if (initialClosing && closingCreated) {
+          ..._template(version: 1, codes: closingCodes),
+          'id': _runId, 'kind': 'CLOSING',
+        },
       ];
       // Freeze the response under the bearer that dispatched it, then hold
       // it independently of any new-bearer catalogue request.
@@ -289,6 +295,13 @@ class _RoutineOrderFixture extends DirectoryAdapter {
           for (final code in _codesBefore) {'code': code, 'checked': false},
         ],
       };
+    } else if (initialClosing && options.path == '$_templates/CLOSING' && options.method == 'PUT') {
+      expect(closingCreated, isFalse);
+      final wire = options.data as Map;
+      expect(wire['expectedRevision'], 0);
+      closingCodes = List<String>.from(wire['itemCodes'] as List);
+      closingCreated = true;
+      body = {'id': _runId, 'revision': 1, 'state': 'ACTIVE'};
     } else if (options.path == _orderPath && options.method == 'PUT') {
       await pendingWrite?.future;
       if (commit) {
@@ -1601,6 +1614,45 @@ void main() {
       expect(fixture.writes, hasLength(1));
     },
   );
+  testWidgets('missing kind can be explicitly reviewed and created once from the catalogue', (tester) async {
+    final fixture = _RoutineOrderFixture()..initialClosing = true;
+    Future<void> press(String label) async {
+      final target = find.text(label);
+      final scrollable = find.byType(Scrollable).first;
+      if (target.evaluate().isEmpty) {
+        await tester.scrollUntilVisible(target, 145, maxScrolls: 80, scrollable: scrollable);
+      }
+      await tester.ensureVisible(target);
+      await tester.pump();
+      await tester.tap(target.hitTestable());
+      await tester.pumpAndSettle();
+    }
+    try {
+      await open(tester, fixture, useDay: false);
+      expect(find.text('Create Opening routine template'), findsNothing);
+      await press('Create Closing routine template');
+      expect(fixture.writes, isEmpty);
+      await press('Shared areas ready');
+      await press('Equipment stored');
+      expect(fixture.writes, isEmpty);
+      await press('Review new template');
+      expect(fixture.writes, isEmpty);
+      final confirm = find.widgetWithText(FilledButton, 'Confirm initial template');
+      await tester.scrollUntilVisible(confirm, 145, scrollable: find.byType(Scrollable).first);
+      expect(tester.widget<FilledButton>(confirm).onPressed, isNull);
+      await press('I confirm the reviewed kind and ordered items');
+      await press('Confirm initial template');
+      expect(find.text('The exact initial template was verified as recorded.'), findsOneWidget);
+      expect(fixture.writes, hasLength(1));
+      expect(fixture.writes.single.path, '$_templates/CLOSING');
+      expect(fixture.writes.single.data, {
+        'expectedRevision': 0, 'itemCodes': ['SHARED_AREAS_READY', 'EQUIPMENT_STORED'],
+      });
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+    }
+  });
+
   const membershipEntry = 'Change items · Opening routine';
   const membershipReview = 'Review template item changes';
   const membershipConfirm = 'Confirm template items once';

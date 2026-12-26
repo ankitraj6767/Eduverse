@@ -21,6 +21,8 @@ class _OperationalChecklistsViewState
   RoutineTemplate? _selected, _ordering, _earlier;
   (RoutineCatalogue, AccessLease)? _configurationCatalogue;
   (RoutineTemplate, AccessLease)? _configuration;
+  (RoutineCatalogue, RoutineKind, AccessLease)? _creation;
+  final _creationPane = GlobalKey<_OperationalTemplateCreationViewState>();
   VoidCallback? _unregisterConfiguration;
   Timer? _configurationExpiry;
   final _configurationPane = GlobalKey<_OperationalTemplateConfigurationViewState>();
@@ -177,6 +179,8 @@ class _OperationalChecklistsViewState
   }
 
   void _forgetConfiguration() {
+    _creationPane.currentState?._forget();
+    _creation = null;
     _configurationExpiry?.cancel();
     _configurationExpiry = null;
     _unregisterConfiguration?.call();
@@ -239,6 +243,20 @@ class _OperationalChecklistsViewState
     setState(() => _configuration = (template, selected.$2));
   }
 
+  bool _canCreate(RoutineCatalogue catalogue, RoutineKind kind) {
+    final selected = _configurationCatalogue;
+    return selected != null && identical(selected.$1, catalogue) &&
+        !catalogue.templates.any((template) => template.kind == kind) &&
+        widget.runtime.session.isCurrentBearer(selected.$2) &&
+        widget.runtime.directory.canReviewRoutineTemplateCreation(widget.school);
+  }
+
+  void _openCreation(RoutineCatalogue catalogue, RoutineKind kind) {
+    final selected = _configurationCatalogue;
+    if (selected == null || !_canCreate(catalogue, kind)) return;
+    setState(() => _creation = (catalogue, kind, selected.$2));
+  }
+
   @override
   void didUpdateWidget(covariant _OperationalChecklistsView oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -249,6 +267,10 @@ class _OperationalChecklistsViewState
   }
 
   bool _back() {
+    if (_creation != null) {
+      if (!(_creationPane.currentState?._back() ?? false)) _catalogue();
+      return true;
+    }
     if (_configuration != null) {
       if (!(_configurationPane.currentState?._back() ?? false)) _catalogue();
       return true;
@@ -425,6 +447,12 @@ class _OperationalChecklistsViewState
         ),
       );
     }
+    if (_creation case (final catalogue, final kind, final lease)) {
+      return _OperationalTemplateCreationView(
+        key: _creationPane, school: widget.school, runtime: widget.runtime,
+        catalogue: catalogue, kind: kind, lease: lease, done: _catalogue,
+      );
+    }
     if (_configuration case (final template, final lease)) {
       return _OperationalTemplateConfigurationView(
         key: _configurationPane, school: widget.school, runtime: widget.runtime,
@@ -482,7 +510,7 @@ class _OperationalChecklistsViewState
       signOut: widget.runtime.session.signOut,
       errorTitle: 'Operational checklists could not be verified',
       content: (catalogue, page, first, _) => _List(
-        count: 4 + catalogue.templates.length,
+        count: 5 + catalogue.templates.length,
         item: (context, index) {
           if (index == 0) {
             return _Heading(
@@ -502,6 +530,19 @@ class _OperationalChecklistsViewState
             return catalogue.templates.isEmpty
                 ? const Text('No school routines are configured.')
                 : const SizedBox.shrink();
+          }
+          if (index == 4 + catalogue.templates.length) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (final kind in RoutineKind.values)
+                  if (_canCreate(catalogue, kind))
+                    TextButton(
+                      onPressed: () => _openCreation(catalogue, kind),
+                      child: Text('Create ${kind.label} template'),
+                    ),
+              ],
+            );
           }
           final template = catalogue.templates[index - 4];
           return Card(
@@ -952,5 +993,210 @@ class _OperationalChecklistsViewState
         ),
       },
     );
+  }
+}
+
+class _OperationalTemplateCreationView extends StatefulWidget {
+  const _OperationalTemplateCreationView({
+    super.key, required this.school, required this.runtime, required this.catalogue,
+    required this.kind, required this.lease, required this.done,
+  });
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+  final RoutineCatalogue catalogue;
+  final RoutineKind kind;
+  final AccessLease lease;
+  final VoidCallback done;
+
+  @override
+  State<_OperationalTemplateCreationView> createState() => _OperationalTemplateCreationViewState();
+}
+
+class _OperationalTemplateCreationViewState extends State<_OperationalTemplateCreationView> {
+  late final _runtime = widget.runtime;
+  late final _school = widget.school;
+  RoutineCatalogue? _catalogue;
+  RoutineKind? _kind;
+  AccessLease? _lease;
+  List<RoutineCode> _desired = [];
+  CancelToken? _lifetime, _request;
+  ReviewedRoutineTemplateCreation? _review;
+  RoutineTemplateConfigurationOutcome? _outcome;
+  VoidCallback? _unregister;
+  bool _confirmed = false;
+
+  bool get _live {
+    final lease = _lease;
+    return mounted && identical(widget.runtime, _runtime) &&
+        identical(widget.school, _school) && lease != null &&
+        identical(widget.lease, lease) && identical(widget.catalogue, _catalogue) &&
+        widget.kind == _kind && _runtime.session.isCurrentBearer(lease) &&
+        _runtime.directory.canReviewRoutineTemplateCreation(_school);
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _catalogue = widget.catalogue;
+    _kind = widget.kind;
+    _lease = widget.lease;
+    if (!_live) { _forget(); return; }
+    try {
+      _unregister = _runtime.session.registerAccessCleanup(widget.lease, () {
+        _forget();
+        if (mounted) setState(() {});
+      });
+    } on NoWorkspaceSession {
+      _forget();
+    }
+  }
+
+  void _clearReview() {
+    _request?.cancel();
+    _request = null;
+    _lifetime?.cancel();
+    _lifetime = null;
+    _review?.forget();
+    _review = null;
+    _confirmed = false;
+  }
+
+  void _forget() {
+    _unregister?.call();
+    _unregister = null;
+    _clearReview();
+    _outcome = null;
+    _desired = [];
+    _lease = null;
+    _catalogue = null;
+    _kind = null;
+  }
+
+  @override
+  void didUpdateWidget(covariant _OperationalTemplateCreationView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_live) _forget();
+  }
+
+  @override
+  void dispose() {
+    _forget();
+    super.dispose();
+  }
+
+  bool _back() {
+    if (_request != null) return true;
+    if (_review != null && _outcome == null) {
+      setState(_clearReview);
+      return true;
+    }
+    return false;
+  }
+
+  Future<void> _prepare() async {
+    final catalogue = _catalogue, kind = _kind, lease = _lease;
+    if (!_live || _request != null || _review != null || _outcome != null ||
+        catalogue == null || kind == null || lease == null || _desired.isEmpty) {
+      return;
+    }
+    final token = CancelToken();
+    setState(() { _lifetime = token; _request = token; });
+    ReviewedRoutineTemplateCreation? result;
+    try {
+      result = await _runtime.directory.reviewRoutineTemplateCreation(
+        _school, catalogue, kind, lease, _desired, cancel: token,
+      );
+      if (!_live || !identical(_request, token) || token.isCancelled) {
+        result.forget();
+        return;
+      }
+      setState(() { _request = null; _review = result; });
+    } catch (_) {
+      result?.forget();
+      if (!_live || !identical(_request, token)) return;
+      setState(() {
+        _clearReview();
+        _desired = [];
+        _outcome = RoutineTemplateConfigurationOutcome.notSent;
+      });
+    }
+  }
+
+  Future<void> _operate({bool check = false}) async {
+    final review = _review;
+    if (!_live || _request != null || review == null ||
+        (check ? _outcome != RoutineTemplateConfigurationOutcome.uncertain || !review.mayCheck
+            : _outcome != null || !_confirmed ||
+                !_runtime.directory.canConfirmRoutineTemplateCreation(_school, review))) {
+      return;
+    }
+    final token = CancelToken();
+    setState(() { _request = token; _confirmed = false; });
+    final outcome = check
+        ? await _runtime.directory.checkRoutineTemplateCreation(_school, review, cancel: token)
+        : await _runtime.directory.confirmRoutineTemplateCreation(_school, review, confirmed: true, cancel: token);
+    if (!_live || !identical(_request, token)) return;
+    setState(() {
+      _request = null;
+      _outcome = outcome;
+      _desired = [];
+      if (review.kind == null || outcome == RoutineTemplateConfigurationOutcome.notSent) {
+        _clearReview();
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_live) {
+      _forget();
+      return _Notice('Template creation unavailable', 'Return to the current school catalogue.',
+          actions: [('Return to routines', widget.done)]);
+    }
+    final kind = _kind!, review = _review, outcome = _outcome;
+    if (_request != null) return const _Busy();
+    final children = <Widget>[
+      _Heading('Create routine template', kind.label),
+      const Text('Only a missing template can be created. This does not open or certify a daily routine.'),
+      if (review == null && outcome == null) ...[
+        for (final code in RoutineCode.values)
+          CheckboxListTile(title: Text(code.label), value: _desired.contains(code),
+            onChanged: (included) => setState(() {
+              if (included == true && !_desired.contains(code)) {
+                _desired.add(code);
+              } else {
+                _desired.remove(code);
+              }
+            })),
+        if (_desired.isNotEmpty) ...[
+          const Text('Selected order'),
+          for (var i = 0; i < _desired.length; i++)
+            Text('${i + 1}. ${_desired[i].label}'),
+        ],
+        FilledButton(onPressed: _desired.isEmpty ? null : _prepare, child: const Text('Review new template')),
+      ],
+      if (review != null && outcome == null && review.kind != null) ...[
+        const Text('Review exact initial template · Revision 0'),
+        for (var i = 0; i < review.desiredCodes.length; i++) Text('${i + 1}. ${review.desiredCodes[i].label}'),
+        CheckboxListTile(
+          title: const Text('I confirm the reviewed kind and ordered items'),
+          value: _confirmed, onChanged: (value) => setState(() => _confirmed = value == true),
+        ),
+        FilledButton(onPressed: _confirmed ? () => _operate() : null, child: const Text('Confirm initial template')),
+        TextButton(onPressed: () => setState(_clearReview), child: const Text('Back to selection')),
+      ],
+      if (outcome != null) ...[
+        Text(switch (outcome) {
+          RoutineTemplateConfigurationOutcome.notSent => 'This confirmation was not sent. Reload the catalogue; an earlier change may exist.',
+          RoutineTemplateConfigurationOutcome.uncertain => 'Creation could not be confirmed. No automatic retry will be made.',
+          RoutineTemplateConfigurationOutcome.recorded => 'The exact initial template was verified as recorded.',
+          RoutineTemplateConfigurationOutcome.observed => 'A matching initial template is recorded. This does not establish which request created it.',
+        }),
+        if (outcome == RoutineTemplateConfigurationOutcome.uncertain && review?.mayCheck == true)
+          FilledButton(onPressed: () => _operate(check: true), child: const Text('Check exact template without sending')),
+      ],
+      TextButton(onPressed: widget.done, child: const Text('Return to routines')),
+    ];
+    return _List(count: children.length, item: (_, index) => children[index]);
   }
 }
