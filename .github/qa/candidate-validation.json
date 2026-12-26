@@ -1,13 +1,12 @@
 {
   "version": 1,
   "lane": "flutter",
-  "base": "6796582f4260a8eb6fb0691643977f94e9113a91",
-  "candidate": "d793935de4a3e3834a2f8e4da333891feff6a99e",
-  "tree": "23b3b67ae0abd7acbaf7222b4d441b640874f921",
+  "base": "851e720c064079f0f6a877739cffdb7577274220",
+  "candidate": "9bab7a7ce34818939d3c97c4577d2c1fb37183bb",
+  "tree": "8b115f51734a209776bea689648d98e9e768bbdf",
   "paths": [
-    "apps/mobile/lib/features/workspace/data/school_directory.dart",
-    "apps/mobile/lib/features/workspace/data/staff_class_activity.dart",
-    "apps/mobile/lib/features/workspace/presentation/staff_class_activity_view.dart",
-    "apps/mobile/test/staff_class_activity_test.dart"
+    "apps/mobile/lib/features/workspace/data/reviewed_canteen_draft_creation.dart",
+    "apps/mobile/lib/features/workspace/presentation/staff_canteen_view.dart",
+    "apps/mobile/test/reviewed_canteen_draft_edit_test.dart"
   ]
 }
