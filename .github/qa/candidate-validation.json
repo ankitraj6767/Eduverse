@@ -1,12 +1,14 @@
 {
   "version": 1,
-  "lane": "flutter",
-  "base": "70c76b8c5d50a9daa07020871b1ba2be816d5697",
-  "candidate": "6cdc578a6b2d49bc9a5ccb1522526f3b1145581c",
-  "tree": "0c2f5170d4fdb2ff0f95bae90ca66ecef6aad0e1",
+  "lane": "api",
+  "base": "b1a11a252f7ca864b192b128dcb35fb9de02c0cd",
+  "candidate": "5e4c999c98ca47b3fe061bdac37acf8a457aa9fc",
+  "tree": "b55e689c431e21f1031dcfbf811b599929aada5b",
   "paths": [
-    "apps/mobile/lib/features/workspace/data/facility_maintenance.dart",
-    "apps/mobile/lib/features/workspace/presentation/facility_maintenance_view.dart",
-    "apps/mobile/test/facility_maintenance_test.dart"
+    "apps/api/src/main/java/com/eduverse/SchoolAcademicProgramsDraft.java",
+    "apps/api/src/main/java/com/eduverse/SchoolInvitations.java",
+    "apps/api/src/test/java/com/eduverse/AcademicProgramsCanonicalPreviewTest.java",
+    "apps/api/src/test/java/com/eduverse/InitialOwnerRedemptionCurrentAuthorityTest.java",
+    "contracts/openapi/academic-programs-draft.yaml"
   ]
 }
