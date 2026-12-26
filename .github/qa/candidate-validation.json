@@ -1,9 +1,9 @@
 {
   "version": 1,
   "lane": "flutter",
-  "base": "235cef1d24d74d2a28369c536ad400e8da027ad7",
-  "candidate": "87fa7d653380259027acff3cccc1c27c11b8a026",
-  "tree": "2c68d59f1d6d8241a0deb35b0bdf8dc199b3a627",
+  "base": "9419b4a9efd2d4a28a6e1888155083cc59b43035",
+  "candidate": "c9a6acfdf6b95e7829ff09f55eaf51ad6a5c22e5",
+  "tree": "f398b765db576b7f8a6a516404e90341c596bfd7",
   "paths": [
     "apps/mobile/lib/features/workspace/data/curriculum_objectives.dart",
     "apps/mobile/lib/features/workspace/data/facility_maintenance.dart",
