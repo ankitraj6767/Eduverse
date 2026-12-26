@@ -1,9 +1,9 @@
 {
   "version": 1,
   "lane": "flutter",
-  "base": "ca6c1d606e44e486c484b75be7761c5a9b2a4222",
-  "candidate": "708027e9db1cdfef678b07393f90260d54694346",
-  "tree": "16a5d58c603f8f223d1c3a8ffad09e9c6abff775",
+  "base": "4c5e679293fde6ea0c93a394d06af4a7ad2f6995",
+  "candidate": "f75e852a7500253144bc9f1572474f539450f2e4",
+  "tree": "82a0fa87dc720bc3cb1a421e26518599ea0bb053",
   "paths": [
     "apps/mobile/lib/features/workspace/data/private_academic_programs_draft.dart",
     "apps/mobile/lib/features/workspace/presentation/private_academic_programs_draft_view.dart",
