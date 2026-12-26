@@ -1,0 +1,204 @@
+name: Exact QA-only mobile declared locked dependency metadata
+# Four exact terminal receipts; no solver, package/toolchain invocation or SDK extraction.
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/qa/offline-sqlcipher-mobile-declared-graph.json
+permissions:
+  contents: read
+  actions: read
+jobs:
+  declared-graph-only:
+    if: github.repository == 'ankitraj6767/Eduverse' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.created == false && github.event.deleted == false && github.event.forced == false && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          path: control
+          fetch-depth: 0
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: ankitraj6767/Eduverse
+          ref: 588bff24d9a13bc600d13d2093811a1181a1924e
+          path: candidate
+          fetch-depth: 2
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Verify exact one-use guard and four prior terminal receipts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set +x
+          set -euo pipefail
+          token="$GH_TOKEN"
+          unset GH_TOKEN
+          printf '%s' "$token" | /usr/bin/timeout --signal=TERM --kill-after=10s 180s /usr/bin/python3 -B -I control/scripts/qa/offline_sqlcipher_mobile_declared_graph.py --control "$GITHUB_WORKSPACE/control" --candidate "$GITHUB_WORKSPACE/candidate"
+          unset token
+      - name: Authenticate exact public metadata inputs and inspect declared graph only
+        shell: bash
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          ulimit -c 0
+          ulimit -v 2097152
+          [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
+          private=$(mktemp -d "$RUNNER_TEMP/eduverse-declared-graph.XXXXXX")
+          cleanup() {
+            status=$?
+            rm -rf -- "$private" >/dev/null 2>&1 || status=1
+            if [[ -e "$private" || -L "$private" ]]; then
+              printf '%s\n' 'DECLARED_GRAPH_SCRATCH_CLEANUP FAILED'
+              status=1
+            else
+              printf '%s\n' 'DECLARED_GRAPH_SCRATCH_CLEANUP SUCCESS'
+            fi
+            exit "$status"
+          }
+          trap cleanup EXIT
+          trap 'exit 1' HUP INT TERM
+          mkdir -m 700 "$private/home" "$private/tmp" "$private/archives"
+          local_env=(/usr/bin/env -i PATH=/usr/bin:/bin HOME="$private/home" TMPDIR="$private/tmp" LANG=C.UTF-8)
+          source="$GITHUB_WORKSPACE/candidate/qa/offline_sqlcipher_mobile_graph"
+          [[ "$("${local_env[@]}" /usr/bin/git hash-object --no-filters "$source/verify_declared_graph.py")" == 'd51b73b395cf19d9e7ea05afcc6ee2098f3b7e10' ]]
+          [[ "$("${local_env[@]}" /usr/bin/git hash-object --no-filters "$source/test_declared_graph.py")" == '1c1ed1914de2e1f79845ddd59b33b61637cd7193' ]]
+          [[ "$("${local_env[@]}" /usr/bin/git hash-object --no-filters "$source/verify_archives.py")" == 'b37dde3818174a76a0fada778bcca4318d45b169' ]]
+          [[ "$("${local_env[@]}" /usr/bin/git hash-object --no-filters "$source/resolved.qa.lock")" == '0ef8edf4207bb171d3fc4755ea6e0d8b5a1cfe9b' ]]
+          "${local_env[@]}" /usr/bin/timeout --signal=TERM --kill-after=10s 30s /usr/bin/python3 -I -B "$source/test_declared_graph.py" >"$private/tests.log" 2>&1
+          printf '%s\n' 'DECLARED_GRAPH_SYNTHETIC_TESTS SUCCESS'
+          "${local_env[@]}" /usr/bin/timeout --signal=TERM --kill-after=10s 540s /usr/bin/python3 -I -B - "$source" "$private" <<'PY'
+          import hashlib
+          from pathlib import Path
+          import re
+          import shutil
+          import signal
+          import sys
+          import types
+          import urllib.request
+
+          HOSTED_LIMIT = 64 * 1024 * 1024
+          HOSTED_AGGREGATE = 512 * 1024 * 1024
+          SDK_BYTES = 1518418752
+          SDK_SHA = "4ad17fc8462fbcef2ba19ff4a78c0a16b7147fde1add8578e267ea62cdb92678"
+          SDK_URL = "https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_3.50.1-stable.tar.xz"
+          CHUNK = 1024 * 1024
+          phase = "SETUP"
+          index = 0
+
+          def require(v):
+              if not v:
+                  raise ValueError("public metadata input refused")
+
+          def deadline(*args):
+              raise TimeoutError("public metadata deadline")
+
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs):
+                  return None
+
+          def request(url):
+              return urllib.request.Request(url,headers={
+                  "User-Agent":"Eduverse-QA-declared-graph",
+                  "Accept":"application/octet-stream, application/gzip",
+                  "Accept-Encoding":"identity"})
+
+          def response_length(response,url,limit):
+              require(response.status == 200 and response.geturl() == url
+                      and response.headers.get("Content-Encoding","identity") == "identity")
+              values = response.headers.get_all("Content-Length",[])
+              require(len(values) <= 1)
+              if not values:
+                  return None
+              require(re.fullmatch(r"[0-9]+",values[0]) is not None
+                      and 0 < int(values[0]) <= limit)
+              return int(values[0])
+
+          try:
+              signal.signal(signal.SIGALRM,deadline)
+              source,private = (Path(x) for x in sys.argv[1:])
+              require(source.is_absolute() and source.resolve(strict=True) == source
+                      and private.is_absolute() and private.resolve(strict=True) == private
+                      and private.is_dir() and not list((private/"archives").iterdir()))
+              # Compressed files total <= 2,055,289,664 bytes plus metadata,
+              # temporary logs and filesystem overhead. No expanded SDK
+              # file is written; the staged parser streams bounded XZ.
+              require(shutil.disk_usage(private).free >= 4 * 1024 * 1024 * 1024)
+              frozen = (source/"verify_archives.py").read_bytes()
+              require(0 < len(frozen) <= 128 * 1024 and hashlib.sha1(
+                  f"blob {len(frozen)}\0".encode("ascii")+frozen).hexdigest()
+                  == "b37dde3818174a76a0fada778bcca4318d45b169")
+              validator = types.ModuleType("retained_archive_validator")
+              exec(compile(frozen,"retained_archive_validator","exec"),validator.__dict__)
+              lock = (source/"resolved.qa.lock").read_bytes()
+              require(validator.sha(lock) == validator.LOCK_SHA ==
+                      "08dec7102ad2ea4ea9a8f7f6d08080ae4ce7f212d93f8d01d1939034033f219b")
+              hosted = {n:r for n,r in validator.ROWS.items() if r[1]=="hosted"}
+              require(len(hosted)==79 and len(validator.ROWS)==84)
+              opener = urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect())
+              total = 0
+              for name,row in sorted(hosted.items()):
+                  index += 1
+                  phase = "HOSTED"
+                  version,digest = row[2:]
+                  require(re.fullmatch(r"[a-z][a-z0-9_]*",name) is not None
+                          and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.]+)?",version) is not None
+                          and re.fullmatch(r"[0-9a-f]{64}",digest) is not None)
+                  filename = name+"-"+version+".tar.gz"
+                  url = "https://pub.dev/api/archives/"+filename
+                  signal.alarm(60)
+                  with opener.open(request(url),timeout=15) as response:
+                      expected = response_length(response,url,HOSTED_LIMIT)
+                      payload = response.read(HOSTED_LIMIT+1)
+                      require(expected is None or len(payload)==expected)
+                  signal.alarm(0)
+                  total += len(payload)
+                  require(0 < len(payload) <= HOSTED_LIMIT and total <= HOSTED_AGGREGATE
+                          and hashlib.sha256(payload).hexdigest()==digest)
+                  with (private/"archives"/filename).open("xb") as out:
+                      out.write(payload)
+                  del payload
+              print("DECLARED_GRAPH_HOSTED_COMPRESSED_DIGESTS VERIFIED 79/79",flush=True)
+              phase = "SDK"
+              index = 0
+              # Fixed public official Google Storage URL. No redirects,
+              # proxies, credentials, cookies, URL logging or SDK execution.
+              digest = hashlib.sha256()
+              remaining = SDK_BYTES
+              signal.alarm(240)
+              with opener.open(request(SDK_URL),timeout=20) as response:
+                  advertised = response_length(response,SDK_URL,SDK_BYTES)
+                  require(advertised is None or advertised==SDK_BYTES)
+                  with (private/"flutter.tar.xz").open("xb") as out:
+                      while remaining:
+                          data = response.read(min(CHUNK,remaining))
+                          require(0 < len(data) <= remaining)
+                          remaining -= len(data)
+                          digest.update(data)
+                          out.write(data)
+                      require(response.read(1)==b"")
+              signal.alarm(0)
+              require(digest.hexdigest()==SDK_SHA and (private/"flutter.tar.xz").stat().st_size==SDK_BYTES)
+              print("DECLARED_GRAPH_SDK_COMPRESSED_DIGEST VERIFIED",flush=True)
+          except Exception:
+              print("DECLARED_GRAPH_INPUT_REFUSED",phase,index)
+              sys.exit("Public metadata input refused; no qualification claim.")
+          PY
+          "${local_env[@]}" /usr/bin/timeout --signal=TERM --kill-after=10s 900s /usr/bin/python3 -I -B "$source/verify_declared_graph.py" \
+            --validator "$source/verify_archives.py" --lock "$source/resolved.qa.lock" \
+            --product-pubspec "$GITHUB_WORKSPACE/candidate/apps/mobile/pubspec.yaml" \
+            --archives "$private/archives" --sdk "$private/flutter.tar.xz"
+          [[ -z "$(git -C "$GITHUB_WORKSPACE/control" status --porcelain --untracked-files=all)" ]]
+          [[ -z "$(git -C "$GITHUB_WORKSPACE/candidate" status --porcelain --untracked-files=all)" ]]
+          rm -rf -- "$private" >/dev/null 2>&1
+          [[ ! -e "$private" && ! -L "$private" ]]
+          trap - EXIT HUP INT TERM
+          printf '%s\n' 'DECLARED_GRAPH_SCRATCH_CLEANUP SUCCESS'
+          printf '%s\n' 'DECLARED_LOCKED_METADATA_WITNESS_PASS exact hosted and SDK declared metadata closure, no solver/version compatibility, package execution, legal, adoption, target build/runtime or device claim.'
