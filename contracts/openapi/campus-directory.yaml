@@ -69,6 +69,52 @@ paths:
         '401': {$ref: '#/components/responses/Unauthenticated'}
         '403': {$ref: '#/components/responses/Denied'}
         '409': {$ref: '#/components/responses/Conflict'}
+  /api/v1/schools/{school}/campuses/creation/observation:
+    parameters: [{$ref: '#/components/parameters/School'}]
+    post:
+      operationId: observeInitialSchoolCampus
+      description: >-
+        Read-only observation after an uncertain create response. Requires both
+        current campuses.directory.read and campuses.directory.manage and the
+        enabled campuses module in the exact school. Uses the same code and
+        label normalization as create. Only the exact initially ACTIVE revision
+        zero row matching both canonical values can be returned. Absence,
+        different label, renamed or retired row yield the same no-store 404.
+        Neither a match nor an absence proves whether a prior request created
+        a record; never replay or create from this observation. No mutation,
+        audit event or change to campus access or any other domain occurs.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [code, label]
+              properties:
+                code:
+                  type: string
+                  description: After stripping, 1–32 ASCII letters, numbers, hyphen and underscore; first must be alphanumeric.
+                label: {$ref: '#/components/schemas/Label'}
+      responses:
+        '200':
+          description: Current matching catalogue observation, not a causal creation receipt.
+          headers: {Cache-Control: {$ref: '#/components/headers/NoStore'}}
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [id, revision]
+                properties:
+                  id: {type: string, format: uuid}
+                  revision: {type: integer, const: 0}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Denied'}
+        '404':
+          description: No current matching initial campus observation.
+          headers: {Cache-Control: {$ref: '#/components/headers/NoStore'}}
   /api/v1/schools/{school}/campuses/{campus}:
     parameters: [{$ref: '#/components/parameters/School'}, {$ref: '#/components/parameters/CampusId'}]
     get:

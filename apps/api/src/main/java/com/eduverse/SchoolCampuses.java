@@ -54,6 +54,13 @@ class SchoolCampuses {
         return privateResult(HttpStatus.CREATED,service.create(SchoolDirectory.subject(jwt),school,input));
     }
 
+    @PostMapping("/creation/observation")
+    ResponseEntity<CampusCatalogueReceipt> observeCreation(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@RequestBody NewCampusCatalogueRow input){
+        return service.observeCreation(SchoolDirectory.subject(jwt),school,input)
+            .map(receipt->privateResult(HttpStatus.OK,receipt))
+            .orElseGet(()->ResponseEntity.status(HttpStatus.NOT_FOUND).cacheControl(CacheControl.noStore()).build());
+    }
+
     @PutMapping("/{campus}/label")
     ResponseEntity<CampusCatalogueReceipt> rename(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID campus,
         @RequestBody ReviseCampusCatalogueLabel input){
@@ -194,6 +201,42 @@ class SchoolCampusDirectory {
         schools.require(actor,school,MANAGE);
         if(saved.isEmpty()||!saved.get().equals(new CampusCatalogueRow(id,code,label,"ACTIVE",0)))throw conflict();
         return new CampusCatalogueReceipt(id,0);
+    }
+
+    // A current exact observation only, never a causal receipt for a prior attempt.
+    @Transactional(isolation=Isolation.READ_COMMITTED)
+    java.util.Optional<CampusCatalogueReceipt> observeCreation(String actor,UUID school,NewCampusCatalogueRow input){
+        schools.scope(school);
+        requireObservation(actor,school);
+        SchoolModuleService.lock(db,school,MODULE,true);
+        requireObservation(actor,school);
+        String code=input.code().strip();
+        if(!code.matches("[A-Za-z0-9][A-Za-z0-9_-]{0,31}"))throw invalid();
+        code=code.toUpperCase(Locale.ROOT);
+        String label=label(input.label());
+        // Immutable school+code is unique. Lock the exact row against a concurrent
+        // rename/retire, then use a fresh statement to reprove both existing grants.
+        var row=db.sql(EXACT+" and code=:code for share")
+            .param("school",school).param("code",code).query(CampusCatalogueRow.class).optional();
+        requireObservation(actor,school);
+        return row.filter(saved->saved.label().equals(label)&&saved.state().equals("ACTIVE")&&saved.revision()==0)
+            .map(saved->new CampusCatalogueReceipt(saved.id(),0));
+    }
+
+    private void requireObservation(String actor,UUID school){
+        // Both grants must coexist in one current active school/member observation.
+        if(!db.sql("""
+            select exists(select 1 from school_membership m join school s on s.id=m.school_id and s.active
+                where m.school_id=:school and m.subject=:actor and m.active and (
+                    select count(distinct rp.permission) from membership_role mr
+                    join role_permission rp on rp.school_id=mr.school_id and rp.role_id=mr.role_id
+                    where mr.school_id=m.school_id and mr.subject=m.subject
+                    and rp.permission in ('campuses.directory.read','campuses.directory.manage')
+                    and not exists(select 1 from school_module_catalog mod
+                        left join school_module_setting pref on pref.school_id=m.school_id and pref.module_key=mod.module_key
+                        where mod.module_key=split_part(rp.permission,'.',1) and not coalesce(pref.enabled,mod.default_enabled))
+                )=2)
+            """).param("school",school).param("actor",actor).query(Boolean.class).single())throw denied();
     }
 
     @Transactional
