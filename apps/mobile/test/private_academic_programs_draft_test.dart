@@ -10,7 +10,7 @@ import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart'
-    show AppLifecycleState, Scrollable;
+    show AppLifecycleState, Scrollable, SizedBox, TextField, ValueKey;
 
 import 'my_children_test.dart' show activeMember, membershipPath;
 import 'workspace_directory_test.dart' show DirectoryAdapter, schoolId;
@@ -71,6 +71,14 @@ class _ProgramsWire extends DirectoryAdapter {
   Object? payload = _saved();
   String? raw;
   Completer<void>? wait;
+  final authorWrites = <RequestOptions>[];
+  String? authorReceipt;
+  bool alterAuthorReadback = false, revokeAfterAuthor = false, commitAuthor = true;
+  Stream<Uint8List>? heldAuthorBody, heldPreviewBody;
+  final previews = <RequestOptions>[];
+  String? previewRaw, canonicalTitle;
+  int previewStatus = 200;
+  bool revokeAfterPreview = false, reviseAfterPreview = false;
 
   @override
   Future<ResponseBody> fetch(
@@ -107,6 +115,49 @@ class _ProgramsWire extends DirectoryAdapter {
         'canWithdraw': publishedRevision != null,
       }), status, headers: {'content-type': ['application/json'], if (noStore) 'cache-control': ['no-store']});
     }
+    if (request.path == '$_path/preview') {
+      expect(request.method, 'POST');
+      expect(request.followRedirects, isFalse);
+      expect(request.queryParameters, isEmpty);
+      expect(request.headers['Cache-Control'], 'no-store');
+      expect(request.headers['Authorization'], 'Bearer access-initial');
+      final posted = request.data as Map<String, Object>;
+      previews.add(request);
+      final result = previewRaw ?? jsonEncode({'expectedRevision': posted['expectedRevision'],
+        'proposal': {'title': canonicalTitle ?? posted['title'], 'blocks': posted['blocks']}});
+      if (revokeAfterPreview) granted = false;
+      if (reviseAfterPreview) payload = _saved(8);
+      if (heldPreviewBody case final held?) {
+        return ResponseBody(held, 200, headers: {'content-type': ['application/json'], 'cache-control': ['no-store']});
+      }
+      return ResponseBody.fromString(result, previewStatus,
+        headers: {'content-type': ['application/json'], 'cache-control': ['no-store']});
+    }
+    if (request.path == _path && request.method == 'PUT') {
+      expect(request.queryParameters, isEmpty);
+      expect(request.headers['Cache-Control'], 'no-store');
+      expect(request.headers['Authorization'], 'Bearer access-initial');
+      expect(request.followRedirects, isFalse);
+      final posted = request.data as Map<String, Object>;
+      final previous = payload as Map<String, Object?>;
+      expect(posted['expectedRevision'], previous['revision']);
+      authorWrites.add(request);
+      final revision = (posted['expectedRevision']! as int) + 1;
+      if (commitAuthor) {
+        payload = {'revision': revision, 'draft': {
+          'title': alterAuthorReadback ? 'Contradictory fictional title' : posted['title'],
+          'blocks': posted['blocks'],
+        }};
+      }
+      if (revokeAfterAuthor) {
+        granted = false;
+      }
+      if (heldAuthorBody case final held?) {
+        return ResponseBody(held, 200, headers: {'content-type': ['application/json'], 'cache-control': ['no-store']});
+      }
+      return ResponseBody.fromString(authorReceipt ?? jsonEncode({'revision': revision}), 200,
+        headers: {'content-type': ['application/json'], 'cache-control': ['no-store']});
+    }
     expect(request.method, 'GET');
     expect(data, isNull);
     if (request.path == membershipPath) {
@@ -142,8 +193,10 @@ void main() {
   late Dio dio;
   late SchoolDirectory directory;
   late _ProgramsWire wire;
+  late DateTime clock;
   setUp(() {
-    session = WorkspaceSession(FakeAuth(), MemoryVault(), now: () => now);
+    clock = now;
+    session = WorkspaceSession(FakeAuth(), MemoryVault(), now: () => clock);
     wire = _ProgramsWire();
     dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'))
       ..httpClientAdapter = wire;
@@ -453,4 +506,271 @@ void main() {
       }
     },
   );
+
+  final authorSchool = SchoolMembership.fromJson(_grant);
+  Future<void> authorLogin() async {
+    await session.restore();
+    await session.signIn();
+  }
+  Future<ReviewedProgramsAuthor> openAuthor() async =>
+    directory.openProgramsAuthor(authorSchool, await session.access(), lifetime: CancelToken());
+  Future<bool> reviewAuthor(ReviewedProgramsAuthor owner, List<String> fields) =>
+      owner.review(fields, cancel: CancelToken());
+  Future<ProgramsAuthorOutcome> saveAuthor(ReviewedProgramsAuthor owner, {bool confirmed = true}) =>
+    directory.confirmProgramsAuthor(authorSchool, owner, confirmed: confirmed, cancel: CancelToken());
+
+  test('private revision zero explicit review and exact one PUT receipt and current observation', () async {
+    await authorLogin();
+    wire.payload = {'revision': 0, 'draft': null};
+    final owner = await openAuthor();
+    expect(owner.before?.revision, 0);
+    expect(owner.fields, ['', '', '', '']);
+    expect(await reviewAuthor(owner, ['Fictional Programs', 'Programs', 'B.Tech', 'Neutral synthetic course work']), isTrue);
+    expect(await saveAuthor(owner, confirmed: false), ProgramsAuthorOutcome.notSent);
+    expect(wire.authorWrites, isEmpty);
+    expect(await saveAuthor(owner), ProgramsAuthorOutcome.recorded);
+    expect(wire.authorWrites.single.data, {'expectedRevision': 0,
+      'title': 'Fictional Programs', 'blocks': [
+        {'kind': 'PROGRAMS', 'heading': 'Programs', 'items': [
+          {'title': 'B.Tech', 'summary': 'Neutral synthetic course work'},
+        ]},
+      ]});
+    expect(owner.before, isNull);
+    expect(owner.proposed, isNull);
+    expect(await saveAuthor(owner), ProgramsAuthorOutcome.notSent);
+    expect(wire.authorWrites, hasLength(1));
+    expect(wire.pointerWrites, isEmpty);
+  });
+
+  test('existing draft preserves block kinds order and entries, refuses unchanged and links', () async {
+    await authorLogin();
+    final owner = await openAuthor();
+    final values = owner.fields.toList();
+    expect(await reviewAuthor(owner, values), isFalse);
+    expect(await reviewAuthor(owner, [...values]..[0] = 'fixture.invalid'), isFalse);
+    expect(await reviewAuthor(owner, [...values]..[0] = 'Revised fictional title'), isTrue);
+    expect(owner.proposed?.kinds, ['OVERVIEW','PROGRAMS','LEARNING_APPROACH']);
+    expect(await saveAuthor(owner), ProgramsAuthorOutcome.recorded);
+    expect(wire.authorWrites.single.data, {'expectedRevision': 7, 'title': 'Revised fictional title', 'blocks': _blocks});
+    expect(wire.requests.where((r) => r.path == _publication), isEmpty);
+  });
+
+  for (final issue in ['revision', 'changed same revision', 'grant', 'module', 'duplicate receipt', 'wrong receipt', 'late grant', 'different readback']) {
+    test('author $issue does not expose or resend uncertain content', () async {
+      await authorLogin();
+      final owner = await openAuthor();
+      expect(await reviewAuthor(owner, owner.fields.toList()..[0] = 'Revised neutral title'), isTrue);
+      switch (issue) {
+        case 'revision':
+          wire.payload = _saved(8);
+        case 'changed same revision':
+          wire.payload = {'revision': 7, 'draft': {'title': 'Different fictional draft', 'blocks': _blocks}};
+        case 'grant':
+          wire.granted = false;
+        case 'module':
+          wire.status = 403;
+        case 'duplicate receipt':
+          wire.authorReceipt = '{"revision":8,"revision":8}';
+        case 'wrong receipt':
+          wire.authorReceipt = '{"revision":9}';
+        case 'late grant':
+          wire.revokeAfterAuthor = true;
+        case 'different readback':
+          wire.alterAuthorReadback = true;
+      }
+      final beforeWrite = ['revision','changed same revision','grant','module'].contains(issue);
+      expect(await saveAuthor(owner), beforeWrite ? ProgramsAuthorOutcome.notSent : ProgramsAuthorOutcome.uncertain);
+      expect(owner.before, isNull);
+      expect(owner.proposed, isNull);
+      expect(await saveAuthor(owner), ProgramsAuthorOutcome.notSent);
+      expect(wire.authorWrites, hasLength(beforeWrite ? 0 : 1));
+    });
+  }
+
+  test('native canonical preview freezes normalized proposal and exact PUT, never raw text', () async {
+    await authorLogin();
+    final owner = await openAuthor();
+    wire.canonicalTitle = 'Café fictional programs';
+    expect(await reviewAuthor(owner, owner.fields.toList()..[0] = 'Cafe\u0301 fictional programs'), isTrue);
+    expect(wire.previews.single.data['title'], 'Cafe\u0301 fictional programs');
+    expect(owner.proposed?.title, 'Café fictional programs');
+    expect(wire.authorWrites, isEmpty);
+    owner.discard();
+    expect(await saveAuthor(owner), ProgramsAuthorOutcome.notSent);
+    expect(await reviewAuthor(owner, owner.fields.toList()..[0] = 'Cafe\u0301 fictional programs'), isTrue);
+    expect(await saveAuthor(owner), ProgramsAuthorOutcome.recorded);
+    expect(wire.authorWrites.single.data['title'], 'Café fictional programs');
+  });
+
+  test('earlier uncertain attempt fence rejects second owner without implying nothing was sent', () async {
+    await authorLogin();
+    final first = await openAuthor(), second = await openAuthor();
+    expect(await reviewAuthor(first, first.fields.toList()..[0] = 'Revised neutral title'), isTrue);
+    expect(await reviewAuthor(second, second.fields.toList()..[0] = 'Revised other title'), isTrue);
+    wire.commitAuthor = false;
+    wire.authorReceipt = '{"revision":9}';
+    expect(await saveAuthor(first), ProgramsAuthorOutcome.uncertain);
+    expect(await saveAuthor(second), ProgramsAuthorOutcome.uncertain);
+    expect(wire.authorWrites, hasLength(1));
+    expect(second.proposed, isNull);
+  });
+
+  for (final issue in ['revision', 'extra', 'duplicate', 'shape', 'unchanged', 'deny', 'late grant', 'late revision']) {
+    test('canonical preview $issue never opens confirmation or dispatches PUT', () async {
+      await authorLogin();
+      final owner = await openAuthor();
+      final proposal = {'title': 'Revised neutral title', 'blocks': _blocks};
+      switch (issue) {
+        case 'revision': wire.previewRaw = jsonEncode({'expectedRevision': 8, 'proposal': proposal});
+        case 'extra': wire.previewRaw = jsonEncode({'expectedRevision': 7, 'proposal': proposal, 'extra': 0});
+        case 'duplicate': wire.previewRaw = '{"expectedRevision":7,"expectedRevision":7,"proposal":${jsonEncode(proposal)}}';
+        case 'shape': wire.previewRaw = jsonEncode({'expectedRevision': 7, 'proposal': {'title': 'Revised neutral title', 'blocks': [_blocks[1]]}});
+        case 'unchanged': wire.canonicalTitle = _title;
+        case 'deny': wire.previewStatus = 403;
+        case 'late grant': wire.revokeAfterPreview = true;
+        case 'late revision': wire.reviseAfterPreview = true;
+      }
+      expect(await reviewAuthor(owner, owner.fields.toList()..[0] = 'Revised neutral title'), isFalse);
+      expect(owner.proposed, isNull);
+      expect(await saveAuthor(owner), ProgramsAuthorOutcome.notSent);
+      expect(wire.authorWrites, isEmpty);
+    });
+  }
+
+  for (final preview in [true, false]) {
+    for (final rotate in [true, false]) {
+    test('held ${preview ? 'preview' : 'receipt'} detaches after ${rotate ? 'bearer rotation' : 'observed expiry'} and no rollback revival', () async {
+      await authorLogin();
+      final owner = await openAuthor();
+      if (!preview) {
+        expect(await reviewAuthor(owner, owner.fields.toList()..[0] = 'Revised neutral title'), isTrue);
+      }
+      final lease = await session.access();
+      final listening = Completer<void>(), detached = Completer<void>(), prefix = Completer<void>();
+      final body = StreamController<Uint8List>.broadcast(
+        onListen: () { listening.complete(); },
+        onCancel: () { if (!detached.isCompleted) detached.complete(); },
+      );
+      var delivered = 0;
+      final stream = body.stream.map((part) { delivered++; if (!prefix.isCompleted) prefix.complete(); return part; });
+      if (preview) {
+        wire.heldPreviewBody = stream;
+      } else {
+        wire.heldAuthorBody = stream;
+      }
+      final caller = CancelToken();
+      final Future<Object> pending = preview
+          ? owner.review(owner.fields.toList()..[0] = 'Revised neutral title', cancel: caller)
+          : directory.confirmProgramsAuthor(authorSchool, owner, confirmed: true, cancel: caller);
+      await listening.future.timeout(const Duration(seconds: 2));
+      expect(body.hasListener, isTrue);
+      body.add(Uint8List.fromList(utf8.encode('{')));
+      await prefix.future.timeout(const Duration(seconds: 2));
+      expect(delivered, 1);
+      if (rotate) {
+        await session.access(rejected: lease);
+      } else {
+        clock = now.add(const Duration(minutes: 6));
+      }
+      expect(owner.current, isFalse);
+      expect(await pending.timeout(const Duration(seconds: 2)), preview ? false : ProgramsAuthorOutcome.uncertain);
+      await detached.future.timeout(const Duration(seconds: 2));
+      expect(body.hasListener, isFalse);
+      expect(caller.isCancelled, isFalse);
+      clock = now;
+      body.add(Uint8List.fromList(utf8.encode('}')));
+      await body.close().timeout(const Duration(seconds: 2));
+      expect(delivered, 1);
+      expect(body.isClosed, isTrue);
+      expect(owner.before, isNull);
+      expect(owner.proposed, isNull);
+      expect(await saveAuthor(owner), ProgramsAuthorOutcome.notSent);
+      expect(wire.authorWrites, hasLength(preview ? 0 : 1));
+    });
+    }
+  }
+
+  testWidgets('private mounted editor explicitly reviews and clears fields on observed bearer expiry', (tester) async {
+    await openSchool(tester);
+    await press(tester, _entry);
+    await press(tester, 'Review private Academic Programs authoring');
+    await press(tester, 'Load exact draft for authoring');
+    final field = find.byKey(const ValueKey('program-author-field-0'));
+    await tester.ensureVisible(field);
+    expect(tester.widget<TextField>(field).controller?.text, _title);
+    wire.canonicalTitle = 'Café fictional title';
+    await tester.enterText(field, 'Cafe\u0301 fictional title');
+    await press(tester, 'Review exact private Programs draft');
+    expect(find.text('Review private revision 8'), findsOneWidget);
+    expect(find.text('Café fictional title'), findsOneWidget);
+    expect(find.text('Cafe\u0301 fictional title'), findsNothing);
+    expect(wire.authorWrites, isEmpty);
+    final count = wire.requests.length;
+    clock = now.add(const Duration(minutes: 6));
+    final pane = find.byWidgetPredicate((w) => w.runtimeType.toString() == '_PrivateProgramsAuthorView');
+    tester.element(pane).markNeedsBuild();
+    await tester.pump();
+    expect(find.text('Café fictional title'), findsNothing);
+    expect(find.text(_title), findsNothing);
+    expect(find.text('Confirm save exact private Programs draft'), findsNothing);
+    clock = now;
+    await tester.pump();
+    expect(find.text('Café fictional title'), findsNothing);
+    expect(wire.requests.length, count);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('held mounted save scrubs reviewed text and detaches before late receipt', (tester) async {
+    await openSchool(tester);
+    await press(tester, _entry);
+    await press(tester, 'Review private Academic Programs authoring');
+    await press(tester, 'Load exact draft for authoring');
+    final field = find.byKey(const ValueKey('program-author-field-0'));
+    await tester.ensureVisible(field);
+    await tester.enterText(field, 'Revised neutral title');
+    await press(tester, 'Review exact private Programs draft');
+    final listening = Completer<void>(), detached = Completer<void>();
+    final body = StreamController<Uint8List>.broadcast(onListen: () { listening.complete(); },
+      onCancel: () { if (!detached.isCompleted) { detached.complete(); } });
+    var delivered = 0;
+    wire.heldAuthorBody = body.stream.map((part) { delivered++; return part; });
+    await press(tester, 'Confirm save exact private Programs draft', settle: false);
+    for (var i = 0; i < 30 && !listening.isCompleted; i++) {
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    expect(listening.isCompleted, isTrue);
+    expect(wire.authorWrites, hasLength(1));
+    body.add(Uint8List.fromList(utf8.encode('{"revision":')));
+    await tester.pump();
+    expect(delivered, 1);
+    expect(body.hasListener, isTrue);
+    clock = now.add(const Duration(minutes: 6));
+    final pane = find.byWidgetPredicate((w) => w.runtimeType.toString() == '_PrivateProgramsAuthorView');
+    tester.element(pane).markNeedsBuild();
+    await tester.pump();
+    expect(find.text('Revised neutral title'), findsNothing);
+    expect(find.text('Confirm save exact private Programs draft'), findsNothing);
+    for (var i = 0; i < 30 && !detached.isCompleted; i++) {
+      await tester.pump();
+    }
+    expect(detached.isCompleted, isTrue);
+    expect(body.hasListener, isFalse);
+    clock = now;
+    body.add(Uint8List.fromList(utf8.encode('8}')));
+    final closed = Completer<void>();
+    unawaited(body.close().then<void>((_) => closed.complete()));
+    for (var i = 0; i < 30 && !closed.isCompleted; i++) {
+      await tester.pump();
+    }
+    expect(closed.isCompleted, isTrue);
+    expect(delivered, 1);
+    expect(body.isClosed, isTrue);
+    await tester.pumpAndSettle();
+    expect(find.text('Revised neutral title'), findsNothing);
+    expect(find.text('Confirm save exact private Programs draft'), findsNothing);
+    expect(wire.authorWrites, hasLength(1));
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+  });
 }

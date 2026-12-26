@@ -473,3 +473,459 @@ extension PrivateProgramsPublicationDirectory on SchoolDirectory {
     }
   }
 }
+
+typedef ProgramsAuthorDocument = ({
+  String? title, int revision, List<String> kinds, List<PrivateAcademicProgramBlock> blocks,
+});
+
+ProgramsAuthorDocument _authorProgramDocument(String raw) {
+  final wire = _StaffCategoryWire(raw), kinds = <String>[];
+  final row = wire._object(2, (key) => switch (key) {
+    'revision' => wire._revision(),
+    'draft' => _nullableProgramsValue(wire, () => _readProgramsContent(wire, kinds: kinds)),
+    _ => throw _invalid,
+  });
+  wire._end();
+  final revision = row['revision']! as int, draft = row['draft'];
+  if (revision == 0 && identical(draft, _programsNoDraft)) {
+    return (title: null, revision: 0, kinds: const <String>[], blocks: const <PrivateAcademicProgramBlock>[]);
+  }
+  if (revision < 1 || draft is! _PrivateProgramsContent) {
+    throw _invalid;
+  }
+  return _checkedAuthorProgramContent(draft, revision, kinds);
+}
+
+ProgramsAuthorDocument _checkedAuthorProgramContent(_PrivateProgramsContent draft, int revision, List<String> kinds) {
+  _authorProgramText(draft.title, 100);
+  for (final block in draft.blocks) {
+    _authorProgramText(block.heading, 100);
+    if (block.body case final body?) {
+      _authorProgramText(body, 480);
+    }
+    for (final item in block.items) {
+      _authorProgramText(item.title, 100);
+      _authorProgramText(item.summary, 250);
+    }
+  }
+  return (title: draft.title, revision: revision, kinds: List.unmodifiable(kinds), blocks: draft.blocks);
+}
+
+Map<String, Object> _authorProgramBody(ProgramsAuthorDocument doc) => {
+  'title': doc.title!,
+  'blocks': [
+    for (var i = 0; i < doc.blocks.length; i++) {
+      'kind': doc.kinds[i], 'heading': doc.blocks[i].heading,
+      if (doc.blocks[i].body case final body?) 'body': body else
+        'items': [for (final item in doc.blocks[i].items) {'title': item.title, 'summary': item.summary}],
+    },
+  ],
+};
+
+String _authorProgramIdentity(ProgramsAuthorDocument doc) =>
+    doc.title == null ? '' : jsonEncode(_authorProgramBody(doc));
+
+final _authorProgramDegree = RegExp(
+  r"""(^|[\p{Zs}(\["'‘“])(?:(?:B|M)\.(?:Tech|Sc|Com|Ed)|Ph\.D)\.?(?=$|[\p{Zs})\]"'’”,;!])""",
+  unicode: true,
+);
+final _authorProgramDomain = RegExp(
+  r'[\p{L}\p{M}\p{N}-]+[.\u3002\uff0e\uff61](?:xn--[a-z0-9-]+|[\p{L}][\p{L}\p{M}]{1,23})',
+  unicode: true, caseSensitive: false,
+);
+final _authorProgramDegreeLike = RegExp(
+  r'(?:B|M)\.(?:Tech|Sc|Com|Ed)|Ph\.D', caseSensitive: false,
+);
+String _authorProgramText(String raw, int bound) {
+  final text = _programDraftText(raw, bound);
+  final nonDegrees = text.replaceAllMapped(_authorProgramDegree, (m) => '${m[1]} ');
+  if (text.trim() != text || text.contains('//') ||
+      _authorProgramDomain.hasMatch(nonDegrees) || _authorProgramDegreeLike.hasMatch(nonDegrees)) {
+    throw _invalid;
+  }
+  return text;
+}
+
+List<String> _authorProgramFields(ProgramsAuthorDocument doc) => [
+  doc.title ?? '',
+  if (doc.revision == 0) ...['', '', ''] else
+    for (final block in doc.blocks) ...[
+      block.heading,
+      if (block.body case final body?) body else
+        for (final item in block.items) ...[item.title, item.summary],
+    ],
+];
+
+ProgramsAuthorDocument _prepareAuthorPrograms(ProgramsAuthorDocument before, List<String> input) {
+  if (before.revision >= 9007199254740991 || input.length != _authorProgramFields(before).length) {
+    throw _invalid;
+  }
+  var i = 0;
+  final title = input[i++];
+  final kinds = before.revision == 0 ? const ['PROGRAMS'] : before.kinds;
+  final blocks = <PrivateAcademicProgramBlock>[];
+  if (before.revision == 0) {
+    blocks.add((heading: input[i++], body: null,
+      items: List.unmodifiable([(title: input[i++],
+        summary: input[i++])])));
+  } else {
+    for (final original in before.blocks) {
+      final heading = input[i++];
+      if (original.body != null) {
+        blocks.add((heading: heading, body: input[i++], items: const []));
+      } else {
+        final entries = <PrivateAcademicProgramEntry>[];
+        for (var j = 0; j < original.items.length; j++) {
+          final label = input[i++];
+          entries.add((title: label, summary: input[i++]));
+        }
+        blocks.add((heading: heading, body: null, items: List.unmodifiable(entries)));
+      }
+    }
+  }
+  final ProgramsAuthorDocument doc = (title: title, revision: before.revision + 1, kinds: kinds, blocks: List<PrivateAcademicProgramBlock>.unmodifiable(blocks));
+  if (utf8.encode(jsonEncode({'expectedRevision': before.revision, ..._authorProgramBody(doc)})).length > 24 * 1024) {
+    throw _invalid;
+  }
+  return doc;
+}
+
+ProgramsAuthorDocument _canonicalProgramsPreview(String raw, ProgramsAuthorDocument basis, ProgramsAuthorDocument submitted) {
+  final wire = _StaffCategoryWire(raw), kinds = <String>[];
+  final row = wire._object(2, (key) => switch (key) {
+    'expectedRevision' => wire._revision(),
+    'proposal' => _readProgramsContent(wire, kinds: kinds),
+    _ => throw _invalid,
+  });
+  wire._end();
+  final draft = row['proposal'];
+  if (row['expectedRevision'] != basis.revision || draft is! _PrivateProgramsContent ||
+      kinds.length != submitted.kinds.length) {
+    throw _invalid;
+  }
+  for (var i = 0; i < kinds.length; i++) {
+    if (kinds[i] != submitted.kinds[i] ||
+        (draft.blocks[i].body == null) != (submitted.blocks[i].body == null) ||
+        draft.blocks[i].items.length != submitted.blocks[i].items.length) {
+      throw _invalid;
+    }
+  }
+  final result = _checkedAuthorProgramContent(draft, basis.revision + 1, kinds);
+  if (_authorProgramIdentity(result) == _authorProgramIdentity(basis) ||
+      utf8.encode(jsonEncode({'expectedRevision': basis.revision, ..._authorProgramBody(result)})).length > 24 * 1024) {
+    throw _invalid;
+  }
+  return result;
+}
+
+bool _sameAuthorBasis(ProgramsAuthorDocument before, ProgramsAuthorDocument fresh) =>
+    fresh.revision == before.revision && _authorProgramIdentity(fresh) == _authorProgramIdentity(before);
+
+enum ProgramsAuthorOutcome { notSent, uncertain, recorded }
+final _programAuthorAttempts = Expando<_MemberInviteAttempts>();
+
+final class ReviewedProgramsAuthor {
+  ReviewedProgramsAuthor._(this._directory, this._school, this._lease, this._life);
+  final SchoolDirectory _directory;
+  SchoolMembership? _school;
+  AccessLease? _lease;
+  CancelToken? _life, _active;
+  void Function()? _unregister, _detach;
+  ProgramsAuthorDocument? _before, _proposed;
+  bool _used = false, _sent = false;
+  bool get mayHaveSent => _sent;
+  bool get current {
+    final lease = _lease;
+    if (lease == null || _life == null || _life!.isCancelled ||
+        !_directory._session.isCurrentBearer(lease)) {
+      forget();
+    }
+    return _lease != null && _school != null;
+  }
+  ProgramsAuthorDocument? get before => current ? _before : null;
+  ProgramsAuthorDocument? get proposed => current ? _proposed : null;
+  List<String> get fields => before == null ? const [] : List.unmodifiable(_authorProgramFields(_before!));
+  Future<bool> review(List<String> fields, {required CancelToken cancel}) async {
+    final basis = before;
+    if (basis == null || _used || _active != null || cancel.isCancelled) {
+      return false;
+    }
+    _proposed = null;
+    late final ProgramsAuthorDocument submitted;
+    try {
+      submitted = _prepareAuthorPrograms(basis, fields);
+    } catch (_) {
+      return false;
+    }
+    late final String raw;
+    try {
+      raw = await _directory._runProgramsAuthor(this, cancel, (reader) async {
+        if (!_sameAuthorBasis(basis, await reader.prove())) {
+          throw _forbidden;
+        }
+        final response = await reader.read('${reader.path}/preview',
+            body: {'expectedRevision': basis.revision, ..._authorProgramBody(submitted)},
+            bound: 48 * 1024, preview: true);
+        if (!_sameAuthorBasis(basis, await reader.prove())) {
+          throw _forbidden;
+        }
+        reader.current();
+        return response;
+      });
+    } catch (_) {
+      forget();
+      return false;
+    }
+    try {
+      if (!current || cancel.isCancelled || _before == null || !_sameAuthorBasis(basis, _before!)) {
+        return false;
+      }
+      _proposed = _canonicalProgramsPreview(raw, basis, submitted);
+      return true;
+    } catch (_) {
+      _proposed = null;
+      return false;
+    }
+  }
+  void discard() {
+    if (current && !_used && _active == null) {
+      _proposed = null;
+    }
+  }
+  void forget() {
+    _school = null;
+    _lease = null;
+    _life = null;
+    _before = null;
+    _proposed = null;
+    _active?.cancel();
+    _active = null;
+    _unregister?.call();
+    _unregister = null;
+    _detach?.call();
+    _detach = null;
+  }
+}
+
+extension ReviewedProgramsAuthorDirectory on SchoolDirectory {
+  _MemberInviteAttempts _programAuthorFence() {
+    var fence = _programAuthorAttempts[this];
+    if (fence == null || fence.generation != _session.generation) {
+      fence = _MemberInviteAttempts(_session.generation);
+      _programAuthorAttempts[this] = fence;
+    }
+    return fence;
+  }
+  Future<ReviewedProgramsAuthor> openProgramsAuthor(SchoolMembership school, AccessLease lease,
+      {required CancelToken lifetime}) async {
+    if (!school.canReadPrivateAcademicProgramsDraft || lifetime.isCancelled || !_session.isCurrentBearer(lease)) {
+      throw _forbidden;
+    }
+    final owner = ReviewedProgramsAuthor._(this, school, lease, lifetime);
+    try {
+      owner._unregister = _session.registerAccessCleanup(lease, owner.forget);
+      void Function()? forward = owner.forget;
+      owner._detach = () => forward = null;
+      unawaited(lifetime.whenCancel.then((_) => forward?.call()));
+      final doc = await _runProgramsAuthor(owner, lifetime, (reader) => reader.prove());
+      if (!owner.current) {
+        throw _forbidden;
+      }
+      owner._before = doc;
+      return owner;
+    } catch (_) {
+      owner.forget();
+      throw _unavailable;
+    }
+  }
+
+  Future<ProgramsAuthorOutcome> confirmProgramsAuthor(SchoolMembership school, ReviewedProgramsAuthor owner,
+      {required bool confirmed, required CancelToken cancel}) async {
+    if (!confirmed || cancel.isCancelled || !owner.current || !identical(owner._directory, this) ||
+        !identical(owner._school, school) || owner._used || owner._active != null ||
+        owner._before == null || owner._proposed == null) {
+      return ProgramsAuthorOutcome.notSent;
+    }
+    final before = owner._before!, proposed = owner._proposed!;
+    final fence = _programAuthorFence();
+    final key = Object.hash(fence.salt, school.id, before.revision);
+    owner._used = true;
+    if (fence.claims.contains(key)) {
+      owner._sent = true;
+      owner.forget();
+      return ProgramsAuthorOutcome.uncertain;
+    }
+    try {
+      await _runProgramsAuthor(owner, cancel, (reader) async {
+        final fresh = await reader.prove();
+        if (fresh.revision != before.revision || _authorProgramIdentity(fresh) != _authorProgramIdentity(before)) {
+          throw _forbidden;
+        }
+        final receipt = _StaffCategoryWire(await reader.read(reader.path,
+          body: {'expectedRevision': before.revision, ..._authorProgramBody(proposed)}, bound: 256,
+          beforeSend: () {
+            if (fence.claims.contains(key)) {
+              owner._sent = true;
+              throw _forbidden;
+            }
+            if (fence.claims.length >= 2048 || !fence.claims.add(key)) {
+              throw _forbidden;
+            }
+            owner._sent = true;
+          }));
+        final row = receipt._object(1, (name) => name == 'revision' ? receipt._revision() : throw _invalid);
+        receipt._end();
+        if (row['revision'] != proposed.revision) {
+          throw _invalid;
+        }
+        final observed = await reader.prove();
+        if (observed.revision != proposed.revision || _authorProgramIdentity(observed) != _authorProgramIdentity(proposed)) {
+          throw _invalid;
+        }
+        reader.current();
+      });
+      if (cancel.isCancelled || !owner.current) {
+        throw _forbidden;
+      }
+      owner.forget();
+      return ProgramsAuthorOutcome.recorded;
+    } catch (_) {
+      final sent = owner._sent;
+      owner.forget();
+      return sent ? ProgramsAuthorOutcome.uncertain : ProgramsAuthorOutcome.notSent;
+    }
+  }
+
+  Future<T> _runProgramsAuthor<T>(ReviewedProgramsAuthor owner, CancelToken caller,
+      Future<T> Function(_ProgramsAuthorReader) task) async {
+    final school = owner._school, lease = owner._lease;
+    if (school == null || lease == null || caller.isCancelled || !owner.current || owner._active != null) {
+      throw _forbidden;
+    }
+    final request = CancelToken();
+    owner._active = request;
+    void Function()? forward = request.cancel;
+    unawaited(caller.whenCancel.then((_) => forward?.call()));
+    try {
+      return await Future.any<T>([
+        task(_ProgramsAuthorReader(this, school, lease, owner, caller, request)).timeout(
+          const Duration(seconds: 30), onTimeout: () { request.cancel(); throw _unavailable; }),
+        request.whenCancel.then<T>((_) => throw _unavailable),
+      ]);
+    } finally {
+      forward = null;
+      if (identical(owner._active, request)) {
+        owner._active = null;
+      }
+    }
+  }
+}
+
+final class _ProgramsAuthorReader {
+  _ProgramsAuthorReader(this.directory, this.school, this.lease, this.owner, this.caller, this.request);
+  final SchoolDirectory directory;
+  final SchoolMembership school;
+  final AccessLease lease;
+  final ReviewedProgramsAuthor owner;
+  final CancelToken caller, request;
+  String get path => '/api/v1/schools/${school.id}/website/pages/academic-programs/draft';
+  void current() {
+    if (caller.isCancelled || request.isCancelled || !owner.current ||
+        !directory._session.isCurrentBearer(lease) || !school.canReadPrivateAcademicProgramsDraft) {
+      throw _forbidden;
+    }
+  }
+
+  Future<ProgramsAuthorDocument> prove() async {
+    await member();
+    // This exact endpoint also checks current website module authority natively.
+    final doc = _authorProgramDocument(await read(path, bound: 48 * 1024));
+    await member();
+    current();
+    return doc;
+  }
+
+  Future<void> member() async {
+    final wire = _StaffCategoryWire(await read('/api/v1/me/schools', bound: 1024 * 1024));
+    final rows = <SchoolMembership>[];
+    wire._require(0x5b);
+    if (!wire._take(0x5d)) {
+      do {
+        if (rows.length >= 400) {
+          throw _invalid;
+        }
+        final fields = wire._object(4, (name) => switch (name) {
+          'id' || 'slug' || 'displayName' => wire._string(),
+          'permissions' => (() {
+            final values = <String>{};
+            wire._require(0x5b);
+            if (!wire._take(0x5d)) {
+              do {
+                if (values.length >= 512 || !values.add(wire._string())) {
+                  throw _invalid;
+                }
+              } while (wire._take(0x2c));
+              wire._require(0x5d);
+            }
+            return values.toList();
+          })(),
+          _ => throw _invalid,
+        });
+        rows.add(SchoolMembership.fromJson(fields));
+      } while (wire._take(0x2c));
+      wire._require(0x5d);
+    }
+    wire._end();
+    final exact = rows.where((row) => row.id == school.id);
+    if (rows.map((row) => _comparisonId(row.id)).toSet().length != rows.length ||
+        exact.length != 1 || exact.single.slug.value != school.slug.value ||
+        exact.single.displayName != school.displayName || !exact.single.canReadPrivateAcademicProgramsDraft) {
+      throw _forbidden;
+    }
+    current();
+  }
+
+  Future<String> read(String endpoint, {Map<String, Object>? body, void Function()? beforeSend,
+      required int bound, bool preview = false}) async {
+    ResponseBody? remaining;
+    try {
+      current();
+      if (preview) {
+        if (endpoint != '$path/preview' || body == null || beforeSend != null) {
+          throw _invalid;
+        }
+      } else if (body != null) {
+        if (endpoint != path || beforeSend == null) {
+          throw _invalid;
+        }
+        beforeSend();
+      }
+      final reply = await directory._dio.request<ResponseBody>(endpoint, data: body, cancelToken: request,
+        options: Options(method: preview ? 'POST' : body == null ? 'GET' : 'PUT', responseType: ResponseType.stream,
+          followRedirects: false, receiveDataWhenStatusError: false, validateStatus: (status) => status == 200,
+          contentType: body == null ? null : Headers.jsonContentType,
+          headers: {'Authorization': 'Bearer ${lease.token}', 'Accept': 'application/json', 'Cache-Control': 'no-store'}));
+      remaining = reply.data;
+      current();
+      final received = remaining, envelope = _classCreationEnvelope(reply.headers, bound);
+      if (received == null || reply.statusCode != 200) {
+        throw _invalid;
+      }
+      remaining = null;
+      final raw = await readBoundedUtf8Body(received.stream, maxBytes: bound,
+        ensureCurrent: current, abort: request.cancel, cancellation: request.whenCancel);
+      if (envelope.identity && envelope.length != null && utf8.encode(raw).length != envelope.length) {
+        throw _invalid;
+      }
+      current();
+      return raw;
+    } finally {
+      if (remaining case final body?) {
+        if (!request.isCancelled) {
+          request.cancel();
+        }
+        unawaited(_detachClassNoticeCreationBody(body));
+      }
+    }
+  }
+}
