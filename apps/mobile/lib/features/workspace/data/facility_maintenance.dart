@@ -135,7 +135,7 @@ class OwnMaintenancePage {
 }
 
 class ReviewedMaintenanceReport {
-  const ReviewedMaintenanceReport._(
+  ReviewedMaintenanceReport._(
     this.facility,
     this.kind,
     this.summary,
@@ -145,6 +145,40 @@ class ReviewedMaintenanceReport {
   final FacilityMaintenanceKind kind;
   final String summary;
   final String _operation;
+  bool _dispatched = false, _observed = false;
+  WorkspaceSession? _observationSession;
+  AccessLease? _observationLease;
+  void Function()? _cleanup;
+  CancelToken? _request;
+  FacilityMaintenanceState? _recordedState;
+
+  bool get observationCurrent {
+    final lease = _observationLease;
+    if (lease == null || !(_observationSession?.isCurrentBearer(lease) ?? false)) {
+      forgetObservation();
+      return false;
+    }
+    return true;
+  }
+  bool get canObserve => observationSnapshot.canObserve;
+  FacilityMaintenanceState? get recordedState => observationSnapshot.recorded;
+  ({bool current, bool canObserve, FacilityMaintenanceState? recorded})
+      get observationSnapshot {
+    final current = observationCurrent;
+    return (current: current, canObserve: current && !_observed,
+      recorded: current ? _recordedState : null);
+  }
+  void forgetObservation() {
+    final owned = _request;
+    _request = null;
+    _recordedState = null;
+    _observed = true;
+    _observationLease = null;
+    _observationSession = null;
+    _cleanup?.call();
+    _cleanup = null;
+    if (owned != null && !owned.isCancelled) owned.cancel();
+  }
 
   static ReviewedMaintenanceReport? review(
     PrivateFacility facility,
@@ -280,30 +314,178 @@ extension FacilityMaintenanceDirectory on SchoolDirectory {
     SchoolMembership school,
     ReviewedMaintenanceReport review, {
     required CancelToken cancel,
-  }) => _writeMaintenance(
-    school,
-    review.facility._scope,
-    cancel,
-    preflight: () async {
-      final fresh = await _proveMaintenanceRoom(
-        school,
-        review.facility,
-        cancel,
+  }) async {
+    if (review._dispatched) throw _maintenanceDenied;
+    AccessLease? dispatched;
+    try {
+      await _writeMaintenance(
+        school, review.facility._scope, cancel,
+        preflight: () async {
+          final fresh = await _proveMaintenanceRoom(school, review.facility, cancel);
+          if (fresh.state == FacilityState.retired ||
+              fresh.label != review.facility.label) {
+            throw _maintenanceStale;
+          }
+        },
+        path: _ownMaintenancePath(school, review.facility._exact),
+        method: 'POST',
+        body: {
+          'kind': review.kind._wire,
+          'summary': review.summary,
+          'operationId': review._operation,
+        },
+        receipt: (_, state, revision) => state == 'OPEN' && revision == 0,
+        onDispatch: (lease) {
+          if (review._dispatched) throw _maintenanceDenied;
+          review._dispatched = true;
+          dispatched = lease;
+        },
       );
-      if (fresh.state == FacilityState.retired ||
-          fresh.label != review.facility.label) {
-        throw _maintenanceStale;
+    } on MaintenanceWriteFailure catch (error) {
+      final lease = dispatched;
+      if (error.issue == MaintenanceWriteIssue.unconfirmed && lease != null &&
+          _session.isCurrentBearer(lease) && !cancel.isCancelled) {
+        try {
+          review._observationSession = _session;
+          review._observationLease = lease;
+          review._cleanup = _session.registerAccessCleanup(lease, review.forgetObservation);
+        } catch (_) {
+          review.forgetObservation();
+        }
       }
-    },
-    path: _ownMaintenancePath(school, review.facility._exact),
-    method: 'POST',
-    body: {
-      'kind': review.kind._wire,
-      'summary': review.summary,
-      'operationId': review._operation,
-    },
-    receipt: (_, state, revision) => state == 'OPEN' && revision == 0,
-  );
+      rethrow;
+    }
+  }
+
+  /// Observe one exact earlier ambiguous own operation. This POST is read-only.
+  /// Missing or invalid evidence never grants permission to resend.
+  Future<void> observeReviewedFacilityMaintenance(
+    SchoolMembership school,
+    ReviewedMaintenanceReport review, {
+    required CancelToken cancel,
+  }) async {
+    final lease = review._observationLease;
+    if (lease == null || !review.canObserve ||
+        !identical(review._observationSession, _session) ||
+        review.facility._scope != _facilityScope(school) ||
+        !school.canReportFacilityMaintenance || cancel.isCancelled) {
+      review.forgetObservation();
+      throw _maintenanceDenied;
+    }
+    review._observed = true;
+    final request = CancelToken();
+    review._request = request;
+    CancelToken? forward = request;
+    cancel.whenCancel.then<void>((_) => forward?.cancel());
+    bool current() => review.observationCurrent &&
+        !request.isCancelled && !cancel.isCancelled &&
+        review.facility._scope == _facilityScope(school);
+    void ensureCurrent() { if (!current()) throw _forbidden; }
+    Future<String> read(String path, {Map<String, Object?>? body, int bound = 8192}) async {
+      ResponseBody? remaining;
+      try {
+        ensureCurrent();
+        final options = Options(responseType: ResponseType.stream,
+          followRedirects: false, receiveDataWhenStatusError: false,
+          validateStatus: (status) => status == 200,
+          contentType: body == null ? null : Headers.jsonContentType,
+          headers: {'Authorization': 'Bearer ${lease.token}',
+            'Accept': 'application/json', 'Cache-Control': 'no-store'});
+        final reply = body == null
+            ? await _dio.get<ResponseBody>(path, cancelToken: request, options: options)
+            : await _dio.post<ResponseBody>(path, data: body, cancelToken: request, options: options);
+        remaining = reply.data;
+        ensureCurrent();
+        final response = remaining, envelope = _classCreationEnvelope(reply.headers, bound);
+        if (response == null || reply.statusCode != 200) throw _invalid;
+        if (body != null && !_staffFollowupPrivateReceipt(reply.headers)) throw _invalid;
+        remaining = null;
+        final raw = await readBoundedUtf8Body(response.stream, maxBytes: bound,
+            ensureCurrent: ensureCurrent, abort: request.cancel, cancellation: request.whenCancel);
+        if (envelope.identity && envelope.length != null &&
+            utf8.encode(raw).length != envelope.length) {
+          throw _invalid;
+        }
+        ensureCurrent();
+        return raw;
+      } finally {
+        if (remaining case final body?) {
+          if (!request.isCancelled) request.cancel();
+          unawaited(_detachClassNoticeCreationBody(body));
+        }
+      }
+    }
+    Future<void> proveMember() async {
+      final wire = _StaffCategoryWire(await read('/api/v1/me/schools', bound: 1024 * 1024));
+      final rows = <SchoolMembership>[];
+      wire._require(0x5b);
+      if (!wire._take(0x5d)) {
+        do {
+          if (rows.length >= 400) throw _invalid;
+          rows.add(SchoolMembership.fromJson(wire._object(4, (name) => switch (name) {
+            'id' || 'slug' || 'displayName' => wire._string(),
+            'permissions' => (() {
+              final values = <String>{};
+              wire._require(0x5b);
+              if (!wire._take(0x5d)) {
+                do { if (values.length >= 512 || !values.add(wire._string())) throw _invalid; }
+                while (wire._take(0x2c));
+                wire._require(0x5d);
+              }
+              return values.toList();
+            })(),
+            _ => throw _invalid,
+          })));
+        } while (wire._take(0x2c));
+        wire._require(0x5d);
+      }
+      wire._end();
+      final exact = rows.where((row) => row.id == school.id);
+      if (rows.map((row) => _comparisonId(row.id)).toSet().length != rows.length ||
+          exact.length != 1 || exact.single.slug.value != school.slug.value ||
+          exact.single.displayName != school.displayName ||
+          !exact.single.canReportFacilityMaintenance) {
+        throw _forbidden;
+      }
+      ensureCurrent();
+    }
+    Future<FacilityMaintenanceState> observe() async {
+      await proveMember();
+      final wire = _StaffCategoryWire(await read(
+        '${_ownMaintenancePath(school, review.facility._exact)}/recorded-observation',
+        body: {'kind': review.kind._wire, 'summary': review.summary, 'operationId': review._operation}));
+      final map = wire._object(3, (name) => switch (name) {
+        'id' || 'state' => wire._string(),
+        'revision' => wire._revision(),
+        _ => throw _invalid,
+      });
+      wire._end();
+      final id = _id(map);
+      if (id != id.toLowerCase()) throw _invalid;
+      final state = FacilityMaintenanceState.values.where((value) => value._wire == map['state']).firstOrNull;
+      final revision = map['revision'];
+      if (state == null || revision is! int || !state._accepts(revision)) throw _invalid;
+      await proveMember();
+      ensureCurrent();
+      return state;
+    }
+    try {
+      final result = await Future.any<FacilityMaintenanceState>([
+        observe(), request.whenCancel.then<FacilityMaintenanceState>((_) => throw _unavailable),
+      ]).timeout(const Duration(seconds: 30), onTimeout: () {
+        request.cancel(); throw _unavailable;
+      });
+      ensureCurrent();
+      review._recordedState = result;
+    } catch (_) {
+      review.forgetObservation();
+      throw const MaintenanceWriteFailure(MaintenanceWriteIssue.unconfirmed);
+    } finally {
+      forward = null;
+      review._request = null;
+      if (!request.isCancelled) request.cancel();
+    }
+  }
 
   Future<void> cancelReviewedFacilityMaintenance(
     SchoolMembership school,
@@ -353,6 +535,7 @@ extension FacilityMaintenanceDirectory on SchoolDirectory {
     required String method,
     required Map<String, Object?> body,
     required bool Function(String id, Object? state, int revision) receipt,
+    void Function(AccessLease)? onDispatch,
   }) async {
     const signedOut = MaintenanceWriteFailure(MaintenanceWriteIssue.signedOut);
     const notSent = MaintenanceWriteFailure(MaintenanceWriteIssue.notSent);
@@ -381,6 +564,7 @@ extension FacilityMaintenanceDirectory on SchoolDirectory {
         _session.isCurrent(lease) &&
         scope == _facilityScope(school);
     if (!current()) throw signedOut;
+    onDispatch?.call(lease);
     try {
       final reply = await _dio.request<Object?>(
         path,

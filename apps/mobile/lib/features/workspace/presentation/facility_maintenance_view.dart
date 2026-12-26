@@ -30,10 +30,34 @@ class _FacilityMaintenanceViewState extends State<_FacilityMaintenanceView> {
   CancelToken? _pending;
   bool _invalid = false;
   String? _confirmed;
+  ReviewedMaintenanceReport? _observation;
+  Timer? _observationTimer;
+  bool _checkingObservation = false, _reportUnknown = false;
+
+  void _retireObservation() {
+    _observationTimer?.cancel();
+    _observationTimer = null;
+    _observation?.forgetObservation();
+    _observation = null;
+    if (_checkingObservation) {
+      _pending?.cancel();
+      _pending = null;
+      _checkingObservation = false;
+    }
+  }
+
+  bool _watchObservation() {
+    final review = _observation;
+    if (review == null || review.observationCurrent) return false;
+    _retireObservation();
+    _issue = MaintenanceWriteIssue.unconfirmed;
+    return true;
+  }
 
   @override
   void dispose() {
     _pending?.cancel();
+    _retireObservation();
     _summary.dispose();
     _report = null;
     _record = null;
@@ -49,6 +73,8 @@ class _FacilityMaintenanceViewState extends State<_FacilityMaintenanceView> {
   }
 
   void _reloadHistory() => setState(() {
+    _retireObservation();
+    _reportUnknown = false;
     _clearReport();
     _issue = null;
     _confirmed = null;
@@ -61,13 +87,16 @@ class _FacilityMaintenanceViewState extends State<_FacilityMaintenanceView> {
       _pending?.cancel();
       setState(() {
         _pending = null;
+        _reportUnknown = _reportUnknown || _checkingObservation ||
+            _stage == _FacilityMaintenanceStage.review;
+        _retireObservation();
         _clearReport();
         _record = null;
         _issue = MaintenanceWriteIssue.unconfirmed;
       });
       return true;
     }
-    if (_confirmed != null || _issue != null) {
+    if (_confirmed != null || _issue != null || _observation != null) {
       _reloadHistory();
       return true;
     }
@@ -164,6 +193,16 @@ class _FacilityMaintenanceViewState extends State<_FacilityMaintenanceView> {
         setState(() {
           _pending = null;
           _issue = error.issue;
+          if (reporting && error.issue == MaintenanceWriteIssue.unconfirmed) {
+            _reportUnknown = true;
+            if (report!.canObserve) {
+              _observation = report;
+              _observationTimer?.cancel();
+              _observationTimer = Timer.periodic(const Duration(milliseconds: 250), (_) {
+                if (mounted && _watchObservation()) setState(() {});
+              });
+            }
+          }
         });
       }
     } catch (_) {
@@ -171,13 +210,55 @@ class _FacilityMaintenanceViewState extends State<_FacilityMaintenanceView> {
         setState(() {
           _pending = null;
           _issue = MaintenanceWriteIssue.unconfirmed;
+          _reportUnknown = reporting;
         });
       }
     }
   }
 
+  Future<void> _observe() async {
+    final review = _observation;
+    if (_pending != null || review == null || !review.canObserve) return;
+    final token = CancelToken();
+    setState(() { _pending = token; _checkingObservation = true; });
+    try {
+      await widget.runtime.directory.observeReviewedFacilityMaintenance(widget.school, review, cancel: token);
+      if (!mounted || !identical(_pending, token) || !identical(_observation, review)) return;
+      setState(() { _pending = null; _checkingObservation = false;
+        _watchObservation();
+        _issue = MaintenanceWriteIssue.unconfirmed;
+      });
+    } catch (_) {
+      if (!mounted || !identical(_pending, token)) return;
+      setState(() { _pending = null; _checkingObservation = false;
+        _retireObservation(); _issue = MaintenanceWriteIssue.unconfirmed;
+      });
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    // Unknown creation (including its recorded-observation result) is a
+    // terminal presentation branch. Never fall through to the cleared review
+    // if the exact lease expires during this build.
+    if (_reportUnknown) {
+      final snapshot = _observation?.observationSnapshot;
+      if (snapshot?.current != true) {
+        _retireObservation();
+        _issue = MaintenanceWriteIssue.unconfirmed;
+        return _failure(MaintenanceWriteIssue.unconfirmed);
+      }
+      if (_checkingObservation && _pending != null) return const _Busy();
+      if (snapshot?.recorded case final recorded?) {
+        return Semantics(liveRegion: true, child: _Notice(
+          'Recorded maintenance report observed',
+          'Current recorded status: ${recorded.label}. This is not a confirmation of physical repairs or conditions.',
+          actions: [('View my maintenance requests', _reloadHistory)],
+        ));
+      }
+      return _failure(MaintenanceWriteIssue.unconfirmed,
+        canObserve: snapshot?.canObserve ?? false);
+    }
     if (_pending != null) return const _Busy();
     if (_issue case final issue?) return _failure(issue);
     if (_confirmed case final confirmed?) {
@@ -406,7 +487,7 @@ class _FacilityMaintenanceViewState extends State<_FacilityMaintenanceView> {
     );
   }
 
-  Widget _failure(MaintenanceWriteIssue issue) {
+  Widget _failure(MaintenanceWriteIssue issue, {bool canObserve = false}) {
     final (title, copy) = switch (issue) {
       MaintenanceWriteIssue.denied => (
         'Maintenance access is unavailable',
@@ -426,7 +507,9 @@ class _FacilityMaintenanceViewState extends State<_FacilityMaintenanceView> {
       ),
       MaintenanceWriteIssue.unconfirmed => (
         'The maintenance change could not be confirmed',
-        'The school may have received it. Check your requests before sending anything again.',
+        _reportUnknown
+            ? 'The school may have received the original report. Missing evidence does not mean it was not saved. Do not resend it.'
+            : 'The school may have received it. Check your requests before sending anything again.',
       ),
     };
     return Semantics(
@@ -437,6 +520,10 @@ class _FacilityMaintenanceViewState extends State<_FacilityMaintenanceView> {
         actions: [
           if (issue == MaintenanceWriteIssue.signedOut)
             ('Sign out', widget.runtime.session.signOut)
+          else if (_reportUnknown && canObserve)
+            ('Check original recorded report', _observe)
+          else if (_reportUnknown)
+            ('Return to maintenance history', _reloadHistory)
           else
             ('Check my maintenance requests', _reloadHistory),
         ],

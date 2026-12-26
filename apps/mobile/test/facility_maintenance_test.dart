@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:eduverse_mobile/app/eduverse_app.dart';
@@ -8,11 +10,11 @@ import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart'
-    show AppLifecycleState, Scrollable, Size, TextField;
+    show AppLifecycleState, Scrollable, Size, SizedBox, TextField;
 
 import 'my_children_test.dart' show activeMember, membershipPath, otherMember;
 import 'workspace_directory_test.dart' show DirectoryAdapter, failure, schoolId;
-import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now;
+import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now, issued;
 
 const _root = '/api/v1/schools/$schoolId/facilities';
 const _catalogueCap = '$_root/capabilities';
@@ -37,6 +39,7 @@ final _roomTwo = '$_items/${_roomId(2)}';
 final _own = '$_room/maintenance/my-requests';
 final _detail = '$_own/${_requestId(1)}';
 final _cancel = '$_detail/cancellation';
+final _observation = '$_own/recorded-observation';
 
 Map<String, Object?> _catalogue({bool read = true}) => {
   'canReadCatalogue': read,
@@ -112,12 +115,54 @@ Map<String, Object?> _request(
   _ => (404, null),
 };
 
+class _ObservationAdapter extends DirectoryAdapter {
+  _ObservationAdapter({this.status = 200, this.raw, this.held, this.lateDenied = false})
+      : super(_standard);
+  final int status;
+  final String? raw;
+  final Stream<Uint8List>? held;
+  final bool lateDenied;
+  bool attempted = false;
+  @override
+  Future<ResponseBody> fetch(RequestOptions options, Stream<Uint8List>? data,
+      Future<void>? cancel) async {
+    if (options.path == _own && options.method == 'POST') {
+      requests.add(options);
+      return ResponseBody.fromString('{}', 503, headers: {
+        Headers.contentTypeHeader: ['application/json'],
+      });
+    }
+    if (options.path == membershipPath) {
+      requests.add(options);
+      final rows = lateDenied && attempted
+          ? [{..._member, 'permissions': [_catalogueGrant]}]
+          : [_member];
+      return ResponseBody.fromString(jsonEncode(rows), 200, headers: {
+        Headers.contentTypeHeader: ['application/json'],
+        'cache-control': ['no-cache, no-store, max-age=0, must-revalidate'],
+      });
+    }
+    if (options.path == _observation) {
+      requests.add(options);
+      attempted = true;
+      final headers = {Headers.contentTypeHeader: ['application/json'], 'cache-control': ['no-store']};
+      if (held != null) return ResponseBody(held!, status, headers: headers);
+      return ResponseBody.fromString(raw ?? jsonEncode({
+        'id': _requestId(2), 'state': 'TRIAGED', 'revision': 1,
+      }), status, headers: headers);
+    }
+    return super.fetch(options, data, cancel);
+  }
+}
+
 Matcher _issue(MaintenanceWriteIssue issue) => throwsA(
   isA<MaintenanceWriteFailure>().having((value) => value.issue, 'issue', issue),
 );
 
 void main() {
   late WorkspaceSession session;
+  late FakeAuth auth;
+  late DateTime clock;
   late Dio dio;
   late SchoolDirectory directory;
   final school = SchoolMembership.fromJson(_member);
@@ -125,7 +170,9 @@ void main() {
   final invalid = failure(DirectoryFailureKind.invalidResponse);
 
   setUp(() {
-    session = WorkspaceSession(FakeAuth(), MemoryVault(), now: () => now);
+    auth = FakeAuth();
+    clock = now;
+    session = WorkspaceSession(auth, MemoryVault(), now: () => clock);
     dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'));
     directory = SchoolDirectory(dio, session);
   });
@@ -446,6 +493,225 @@ void main() {
       expect(adapter.requests.last.data, {'expectedRevision': 0});
     },
   );
+
+  test('ambiguous report observes only exact original operation and never resends', () async {
+    final adapter = _ObservationAdapter();
+    final room = (await authorized(adapter)).first;
+    final review = ReviewedMaintenanceReport.review(room, FacilityMaintenanceKind.lighting, _summary)!;
+    await expectLater(directory.submitReviewedFacilityMaintenance(school, review, cancel: CancelToken()),
+      _issue(MaintenanceWriteIssue.unconfirmed));
+    expect(review.canObserve, isTrue);
+    final before = adapter.requests.length;
+    await directory.observeReviewedFacilityMaintenance(school, review, cancel: CancelToken());
+    expect(review.recordedState, FacilityMaintenanceState.triaged);
+    expect(adapter.requests.skip(before).map((r) => r.path),
+      [membershipPath, _observation, membershipPath]);
+    final post = adapter.requests.where((r) => r.method == 'POST').toList();
+    expect(post.map((r) => r.path), [_own, _observation]);
+    expect(post.last.data, post.first.data);
+    expect(post.last.queryParameters, isEmpty);
+    await expectLater(directory.submitReviewedFacilityMaintenance(school, review, cancel: CancelToken()),
+      _issue(MaintenanceWriteIssue.denied));
+    expect(adapter.requests.where((r) => r.method == 'POST'), hasLength(2));
+    expect(review.canObserve, isFalse);
+    clock = now.add(const Duration(minutes: 6));
+    expect(review.recordedState, isNull);
+    clock = now;
+    expect(review.recordedState, isNull);
+  });
+
+  for (final variant in ['missing', 'contradiction', 'duplicate', 'late deny']) {
+    test('recorded observation $variant consumes uncertainty without another send', () async {
+      final adapter = _ObservationAdapter(status: variant == 'missing' ? 404 : 200,
+        raw: variant == 'contradiction' ? '{"id":"${_requestId(2)}","state":"OPEN","revision":1}' :
+          variant == 'duplicate' ? '{"id":"${_requestId(2)}","state":"OPEN","state":"OPEN","revision":0}' : null,
+        lateDenied: variant == 'late deny');
+      final room = (await authorized(adapter)).first;
+      final review = ReviewedMaintenanceReport.review(room, FacilityMaintenanceKind.lighting, _summary)!;
+      await expectLater(directory.submitReviewedFacilityMaintenance(school, review, cancel: CancelToken()),
+        _issue(MaintenanceWriteIssue.unconfirmed));
+      await expectLater(directory.observeReviewedFacilityMaintenance(school, review, cancel: CancelToken()),
+        _issue(MaintenanceWriteIssue.unconfirmed));
+      expect(review.recordedState, isNull);
+      expect(review.canObserve, isFalse);
+      await expectLater(directory.observeReviewedFacilityMaintenance(school, review, cancel: CancelToken()),
+        _issue(MaintenanceWriteIssue.denied));
+      expect(adapter.requests.where((r) => r.method == 'POST'), hasLength(2));
+    });
+  }
+
+  for (final loss in ['raw suspension', 'bearer rotation', 'observed expiry']) {
+    test('held partial observation detaches on $loss without replay', () async {
+      final listening = Completer<void>(), cancelled = Completer<void>();
+      final stream = StreamController<Uint8List>(onListen: () {
+        listening.complete();
+      }, onCancel: () { if (!cancelled.isCompleted) cancelled.complete(); });
+      final adapter = _ObservationAdapter(held: stream.stream);
+      final room = (await authorized(adapter)).first;
+      final review = ReviewedMaintenanceReport.review(room, FacilityMaintenanceKind.lighting, _summary)!;
+      await expectLater(directory.submitReviewedFacilityMaintenance(school, review, cancel: CancelToken()),
+        _issue(MaintenanceWriteIssue.unconfirmed));
+      final caller = CancelToken();
+      final pending = directory.observeReviewedFacilityMaintenance(school, review, cancel: caller);
+      final refused = expectLater(pending, _issue(MaintenanceWriteIssue.unconfirmed));
+      await listening.future;
+      stream.add(Uint8List.fromList(utf8.encode('{"id":"${_requestId(2)}",')));
+      await Future<void>.delayed(Duration.zero);
+      if (loss == 'raw suspension') {
+        final epoch = session.suspendProtectedReads();
+        await session.resumeProtectedReads(epoch, revalidate: false);
+      } else if (loss == 'bearer rotation') {
+        auth.onRefresh = (_) => issued('intermediate');
+        final intermediate = await session.access(rejected: await session.access());
+        auth.onRefresh = (_) => issued('access-initial');
+        await session.access(rejected: intermediate);
+      } else {
+        clock = now.add(const Duration(minutes: 6));
+        expect(review.observationCurrent, isFalse);
+        clock = now;
+      }
+      await refused;
+      await cancelled.future;
+      expect(caller.isCancelled, isFalse);
+      expect(review.recordedState, isNull);
+      expect(review.observationCurrent, isFalse);
+      stream.add(Uint8List.fromList(utf8.encode('"state":"OPEN","revision":0}')));
+      await stream.close();
+      expect(adapter.requests.where((r) => r.method == 'POST'), hasLength(2));
+    });
+  }
+
+  testWidgets('uncertain original report has explicit exact observation and recorded status only', (tester) async {
+    final adapter = _ObservationAdapter();
+    await open(tester, adapter);
+    await compose(tester, _summary);
+    await tap(tester, 'Submit maintenance report');
+    expect(find.text('Check original recorded report'), findsOneWidget);
+    await tap(tester, 'Check original recorded report');
+    expect(find.text('Recorded maintenance report observed'), findsOneWidget);
+    expect(find.textContaining('Current recorded status: Triaged'), findsOneWidget);
+    expect(find.text('Submit maintenance report'), findsNothing);
+    expect(adapter.requests.where((r) => r.method == 'POST').map((r) => r.path), [_own, _observation]);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+  });
+
+  void rebuildMaintenance(WidgetTester tester) {
+    final view = find.byWidgetPredicate(
+      (widget) => widget.runtimeType.toString() == '_FacilityMaintenanceView');
+    expect(view, findsOneWidget);
+    tester.element(view).markNeedsBuild();
+  }
+
+  testWidgets('held partial observation expiry on rebuild detaches before late body and rollback',
+      (tester) async {
+    final listening = Completer<void>(), cancelled = Completer<void>();
+    // A controlled broadcast controller closes after the last listener has
+    // cancelled; the late body is deliberately sent with no listener.
+    final stream = StreamController<Uint8List>.broadcast(onListen: () {
+      listening.complete();
+    }, onCancel: () { if (!cancelled.isCompleted) cancelled.complete(); });
+    var delivered = 0;
+    final adapter = _ObservationAdapter(held: stream.stream.map((bytes) {
+      delivered++;
+      return bytes;
+    }));
+    await open(tester, adapter);
+    await compose(tester, _summary);
+    await tap(tester, 'Submit maintenance report');
+    await tap(tester, 'Check original recorded report', settle: false);
+    for (var i = 0; i < 40 && !listening.isCompleted; i++) {
+      await tester.pump(const Duration(milliseconds: 10));
+    }
+    expect(listening.isCompleted, isTrue);
+    stream.add(Uint8List.fromList(utf8.encode('{"id":"${_requestId(2)}",')));
+    await tester.pump();
+    expect(delivered, 1);
+    expect(stream.hasListener, isTrue);
+    // Force the observation build without advancing its periodic timer.
+    clock = now.add(const Duration(minutes: 6));
+    rebuildMaintenance(tester);
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(find.text('Recorded maintenance report observed'), findsNothing);
+    for (var i = 0; i < 30 && !cancelled.isCompleted; i++) {
+      await tester.pump();
+    }
+    expect(cancelled.isCompleted, isTrue);
+    expect(stream.hasListener, isFalse);
+    // Only after expiry detached the actual transport, roll the clock back
+    // and try to deliver the late suffix. It must reach no subscriber.
+    clock = now;
+    stream.add(Uint8List.fromList(utf8.encode('"state":"OPEN","revision":0}')));
+    await tester.pump();
+    expect(delivered, 1);
+    expect(stream.hasListener, isFalse);
+    final closed = Completer<void>();
+    unawaited(stream.close().then<void>((_) => closed.complete()));
+    for (var i = 0; i < 30 && !closed.isCompleted; i++) {
+      await tester.pump();
+    }
+    expect(stream.isClosed, isTrue);
+    expect(closed.isCompleted, isTrue);
+    await tester.pump();
+    expect(find.text('Recorded maintenance report observed'), findsNothing);
+    expect(find.text('Check original recorded report'), findsNothing);
+    expect(find.text('Submit maintenance report'), findsNothing);
+    expect(find.textContaining('Do not resend it.'), findsOneWidget);
+    expect(adapter.requests.where((r) => r.method == 'POST'), hasLength(2));
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+  });
+
+  testWidgets('recorded evidence expiry rebuild never returns to cleared review or revives',
+      (tester) async {
+    final adapter = _ObservationAdapter();
+    await open(tester, adapter);
+    await compose(tester, _summary);
+    await tap(tester, 'Submit maintenance report');
+    await tap(tester, 'Check original recorded report');
+    expect(find.text('Recorded maintenance report observed'), findsOneWidget);
+    clock = now.add(const Duration(minutes: 6));
+    rebuildMaintenance(tester);
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(find.text('Recorded maintenance report observed'), findsNothing);
+    expect(find.textContaining('Do not resend it.'), findsOneWidget);
+    clock = now;
+    rebuildMaintenance(tester);
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(find.text('Recorded maintenance report observed'), findsNothing);
+    expect(find.text('Submit maintenance report'), findsNothing);
+    expect(adapter.requests.where((r) => r.method == 'POST'), hasLength(2));
+  });
+
+  testWidgets('back during original report leaves explicit unknown without another send',
+      (tester) async {
+    final pending = Completer<(int, Object?)>(), started = Completer<void>();
+    final adapter = DirectoryAdapter((r) {
+      if (r.path == _own && r.method == 'POST') {
+        started.complete();
+        return pending.future;
+      }
+      return _standard(r);
+    });
+    await open(tester, adapter);
+    await compose(tester, _summary);
+    await tap(tester, 'Submit maintenance report', settle: false);
+    for (var i = 0; i < 30 && !started.isCompleted; i++) {
+      await tester.pump(const Duration(milliseconds: 10));
+    }
+    expect(started.isCompleted, isTrue);
+    await tester.tap(find.byTooltip('Back'));
+    await tester.pump();
+    expect(find.textContaining('Do not resend it.'), findsOneWidget);
+    pending.complete((201, {'id': _requestId(2), 'state': 'OPEN', 'revision': 0}));
+    await tester.pumpAndSettle();
+    expect(find.text('Maintenance report confirmed'), findsNothing);
+    expect(find.text('Submit maintenance report'), findsNothing);
+    expect(adapter.requests.where((r) => r.method == 'POST'), hasLength(1));
+  });
 
   testWidgets(
     'narrow large text: only review then submit; unsupported contact rejects',
