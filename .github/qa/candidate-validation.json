@@ -1,15 +1,12 @@
 {
   "version": 1,
-  "lane": "web",
-  "base": "7a661657f7c2a80a461e2ad2d76a056b0c0bcd37",
-  "candidate": "2b0eb70a2ce157529e2edd0c26b2c72a7fcec2c0",
-  "tree": "4362187940024571225e80d589ced23f18481c3c",
+  "lane": "flutter",
+  "base": "e3af13b0d2995928778418a7a6c35f3f3229426c",
+  "candidate": "7ba060ca7698b8d82c48bb5e47bcc799aba2b9df",
+  "tree": "9521952a8e303699e1d1911706a42cc82b798613",
   "paths": [
-    "apps/web/app/workspace/[schoolId]/campuses/access.ts",
-    "apps/web/app/workspace/[schoolId]/campuses/actions.ts",
-    "apps/web/app/workspace/[schoolId]/campuses/campus-controls.tsx",
-    "apps/web/lib/campus-directory-api.ts",
-    "apps/web/lib/campus-directory-review.ts",
-    "apps/web/test/campus-creation-observation.test.ts"
+    "apps/mobile/lib/features/workspace/data/reviewed_class_notice_creation.dart",
+    "apps/mobile/lib/features/workspace/presentation/staff_class_announcements_view.dart",
+    "apps/mobile/test/staff_class_announcements_test.dart"
   ]
 }
