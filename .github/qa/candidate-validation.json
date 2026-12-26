@@ -1,9 +1,9 @@
 {
   "version": 1,
   "lane": "flutter",
-  "base": "e3c058a5f960eb8cc8632a62924b46ac13f9f07e",
-  "candidate": "e923f295f3231a31717886e35c5688275b2cba8f",
-  "tree": "b816a4f714f1ec2bb9bc470e855174fe991dcc0a",
+  "base": "6796582f4260a8eb6fb0691643977f94e9113a91",
+  "candidate": "d793935de4a3e3834a2f8e4da333891feff6a99e",
+  "tree": "23b3b67ae0abd7acbaf7222b4d441b640874f921",
   "paths": [
     "apps/mobile/lib/features/workspace/data/school_directory.dart",
     "apps/mobile/lib/features/workspace/data/staff_class_activity.dart",
