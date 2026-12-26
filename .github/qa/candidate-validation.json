@@ -1,12 +1,12 @@
 {
   "version": 1,
-  "lane": "flutter",
-  "base": "851e720c064079f0f6a877739cffdb7577274220",
-  "candidate": "9bab7a7ce34818939d3c97c4577d2c1fb37183bb",
-  "tree": "8b115f51734a209776bea689648d98e9e768bbdf",
+  "lane": "api",
+  "base": "35773504a881d90d11596fb0dd750a22b0386590",
+  "candidate": "eb27ec3ba4684a84822d1a67ddd4ff02bee19017",
+  "tree": "fbde78718c3f4c91a72a2c0926fb1f49fb707bfa",
   "paths": [
-    "apps/mobile/lib/features/workspace/data/reviewed_canteen_draft_creation.dart",
-    "apps/mobile/lib/features/workspace/presentation/staff_canteen_view.dart",
-    "apps/mobile/test/reviewed_canteen_draft_edit_test.dart"
+    "apps/api/src/main/java/com/eduverse/SchoolCampuses.java",
+    "apps/api/src/test/java/com/eduverse/CampusCatalogueCreationObservationTest.java",
+    "contracts/openapi/campus-directory.yaml"
   ]
 }
