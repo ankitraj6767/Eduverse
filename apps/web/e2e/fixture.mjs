@@ -55,6 +55,7 @@ import { createSubjectGroupFixture } from './subject-group-fixture.mjs';
 import { createOwnCoursePublishedExamsFixture } from './own-course-published-exams-fixture.mjs';
 import { createTransportSupervisorRevokeFixture } from './transport-supervisor-revoke-fixture.mjs';
 import { createCampusDirectoryFixture } from './campus-directory-fixture.mjs';
+import { createCampusCreationObservationFixture } from './campus-creation-observation-fixture.mjs';
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 import { createAdmissionPlacementFixture } from './admission-placement-fixture.mjs';
 import { createTransportRouteServiceDayFixture } from './transport-route-service-day-fixture.mjs';
@@ -298,6 +299,7 @@ const invoiceIntegrityFixture=createInvoiceIntegrityFixture();
 const staffTerminologyFixture=createStaffTerminologyFixture();
 const subjectGroupFixture=createSubjectGroupFixture();
 const campusDirectoryFixture=createCampusDirectoryFixture();
+const campusCreationObservationFixture=createCampusCreationObservationFixture();
 const originalOrchard = { slug: 'orchard', displayName: 'Orchard Learning School', brandColor: '#2B4C6B', timezone: 'Asia/Kolkata', locale: 'en-IN', publicEnabled: true, brandRevision: 0 };
 let orchard = originalOrchard;
 let brandingReceiptFixture;
@@ -1177,6 +1179,7 @@ const requestHandler = async (request, response) => {
   if (path.pathname === '/health/staff-terminology') return staffTerminologyFixture.health(json);
   if (path.pathname === '/health/subject-group') return subjectGroupFixture.health(json);
   if (campusDirectoryFixture.health(path.pathname, request.method, json)) return;
+  if (path.pathname === '/health/campus-creation-observation') return campusCreationObservationFixture.health(request,read,json);
   if (path.pathname === '/health/admission-document-slot-status-recovery') {
     if (request.method === 'PUT') {
       fixtureSlotStatusRecovery = { unavailable: true, availability: [], lists: [], contentReads: 0, writes: 0 };
@@ -3288,6 +3291,7 @@ const requestHandler = async (request, response) => {
   if (await staffTerminologyFixture.api(path,request,response,read,json)) return;
   if (await subjectGroupFixture.api(path,request,response,read,json)) return;
   if (await campusDirectoryFixture.api(path,request,response,read,json)) return;
+  if (await campusCreationObservationFixture.api(path,request,response,read,json)) return;
   if (path.pathname === '/api/v1/me/schools') return json(200, [
     // Keep the default staff persona’s primary school ahead of feature test tenants.
     { id: school, slug: 'orchard', displayName: orchard.displayName, permissions: facilitiesFixture.catalogueGrants() ?? [...myTimetableCoverFixture.grants(), ...myStaffSurveyFixture.grants(),
@@ -3296,6 +3300,7 @@ const requestHandler = async (request, response) => {
     ...reportCardSourceReviewFixture.memberSchools,
     ...subjectGroupFixture.memberSchools,
     ...campusDirectoryFixture.memberSchools,
+    ...campusCreationObservationFixture.memberSchools,
     ...operationalFollowUpsFixture.memberSchools,
     ...orphanHelpdeskRecoveryFixture.memberSchools,
     ...workspaceQuickLinksFixture.memberSchools,
