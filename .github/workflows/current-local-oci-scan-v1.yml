@@ -1,0 +1,114 @@
+name: Exact current local OCI image scan V1
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/qa/current-local-oci-scan-v1.json
+permissions:
+  contents: read
+jobs:
+  scan:
+    if: github.repository == 'ankitraj6767/Eduverse' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.created == false && github.event.deleted == false && github.event.forced == false && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          path: control
+          fetch-depth: 8
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 3f663572bbffe021de731527b0a6f7fc65164a46
+          path: candidate
+          fetch-depth: 2
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Exact frozen input and isolated local scan
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          private=$(mktemp -d "$RUNNER_TEMP/eduverse-oci-gate.XXXXXX")
+          key="${GITHUB_RUN_ID}-1"
+          [[ "$key" =~ ^[1-9][0-9]{0,19}-1$ ]]
+          label="org.eduverse.synthetic-current-scan=$key"
+          owned_gate=0
+          cleanup() {
+            rc=$?
+            trap - EXIT
+            set +e
+            good=1
+            if [[ "$owned_gate" == 1 ]]; then
+            for component in api web; do
+              tag="eduverse-$component:synthetic-current-$key"
+              all=$(/usr/bin/docker --host unix:///var/run/docker.sock image ls -a --no-trunc --filter "reference=$tag" --format '{{.ID}}') || good=0
+              owned=$(/usr/bin/docker --host unix:///var/run/docker.sock image ls -a --no-trunc --filter "reference=$tag" --filter "label=$label" --format '{{.ID}}') || good=0
+              if [[ -n "$all" ]]; then
+                if [[ "$all" == "$owned" && "$all" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+                  /usr/bin/docker --host unix:///var/run/docker.sock image rm "$tag" >/dev/null 2>&1 || good=0
+                else
+                  good=0
+                fi
+              fi
+              remaining=$(/usr/bin/docker --host unix:///var/run/docker.sock image ls -a --filter "reference=$tag" --format '{{.ID}}') || good=0
+              [[ -z "$remaining" ]] || good=0
+            done
+            remaining=$(/usr/bin/docker --host unix:///var/run/docker.sock image ls -a --filter "label=$label" --format '{{.ID}}') || good=0
+            [[ -z "$remaining" ]] || good=0
+            else
+              good=0
+            fi
+            /usr/bin/rm -rf -- "$private"
+            [[ ! -e "$private" && ! -L "$private" ]] || good=0
+            if [[ "$good" != 1 ]]; then
+              printf '%s\n' 'OCI_SCAN_OWNED_CLEANUP_FAILED no qualification.'
+              exit 1
+            fi
+            printf '%s\n' 'OCI_SCAN_OWNED_CLEANUP_SUCCESS'
+            exit "$rc"
+          }
+          trap cleanup EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          for component in api web; do
+            observed=$(/usr/bin/docker --host unix:///var/run/docker.sock image ls -a --filter "reference=eduverse-$component:synthetic-current-$key" --format '{{.ID}}')
+            [[ -z "$observed" ]]
+          done
+          observed=$(/usr/bin/docker --host unix:///var/run/docker.sock image ls -a --filter "label=$label" --format '{{.ID}}')
+          [[ -z "$observed" ]]
+          owned_gate=1
+          ids=$(/usr/bin/python3 -B -I control/scripts/qa/current_local_oci_scan_gate_v1.py verify --control "$GITHUB_WORKSPACE/control" --candidate "$GITHUB_WORKSPACE/candidate")
+          [[ "$ids" =~ ^[a-f0-9]{40}\ [a-f0-9]{40}$ ]]
+          read -r api_tree web_tree <<< "$ids"
+          printf '%s\n' 'OCI_SCAN_EXACT_SOURCE_AND_PRODUCT_TREES_VERIFIED'
+          (cd control && /usr/bin/python3 -B scripts/qa/test_candidate_validation.py) >"$private/guard-tests.log" 2>&1
+          (cd candidate && /usr/bin/python3 -B -I scripts/qa/test_current_local_oci_scan.py) >"$private/scan-tests.log" 2>&1
+          printf '%s\n' 'OCI_SCAN_SYNTHETIC_TESTS_SUCCESS'
+          set +e
+          RUNNER_TEMP="$private" EDUVERSE_RUN_SYNTHETIC_CURRENT_OCI_SCAN=1 /usr/bin/timeout --signal=TERM --kill-after=45s 45m /usr/bin/python3 -B -I candidate/scripts/qa/current_local_oci_scan.py --source '3f663572bbffe021de731527b0a6f7fc65164a46' --api-tree "$api_tree" --web-tree "$web_tree" >"$private/report.json" 2>"$private/scan.log"
+          rc=$?
+          set -e
+          [[ "$rc" == 0 || "$rc" == 2 ]]
+          [[ -z "$(find "$private" -mindepth 1 -maxdepth 1 -type d -name 'eduverse-current-scan.*' -print -quit)" ]]
+          for component in api web; do
+            observed=$(/usr/bin/docker --host unix:///var/run/docker.sock image ls -a --filter "reference=eduverse-$component:synthetic-current-$key" --format '{{.ID}}')
+            [[ -z "$observed" ]]
+          done
+          observed=$(/usr/bin/docker --host unix:///var/run/docker.sock image ls -a --filter "label=$label" --format '{{.ID}}')
+          [[ -z "$observed" ]]
+          result=0
+          /usr/bin/python3 -B -I control/scripts/qa/current_local_oci_scan_gate_v1.py report --result "$private/report.json" --code "$rc" >"$private/aggregate.txt" || result=$?
+          result=${result:-0}
+          [[ "$result" == "$rc" ]]
+          aggregate=$(cat "$private/aggregate.txt")
+          rm -rf -- "$private"
+          [[ ! -e "$private" && ! -L "$private" ]]
+          trap - EXIT INT TERM
+          printf '%s\n' 'OCI_SCAN_OWNED_CLEANUP_SUCCESS'
+          printf '%s\n' "$aggregate"
+          exit "$rc"
