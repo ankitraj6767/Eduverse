@@ -189,29 +189,65 @@ class SchoolEventRegistrationService {
         if(config==null)return new EventCapacityView(false,null,0,null,null,0,today);
         return new EventCapacityView(config.enabled(),config.capacity(),count(school,eventId),config.opensOn(),config.closesOn(),config.revision(),today);
     }
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     EventCapacityReceipt configure(String actor,UUID school,UUID eventId,int capacity,LocalDate opens,LocalDate closes,boolean enabled,long expected) {
-        scope(school);schools.require(actor,school,MANAGE);
-        var event=event(school,eventId,true);
-        schools.require(actor,school,MANAGE);
-        var today=time(school).schoolToday();
+        scope(school);requireCapacityManager(actor,school);
+        EventEdition event;
+        try{event=event(school,eventId,true);}
+        catch(ResponseStatusException denied){requireCapacityManager(actor,school);throw denied;}
+        requireCapacityManager(actor,school);
         if(opens.getYear()<1900||opens.isAfter(closes)||ChronoUnit.DAYS.between(opens,closes)>=90||!closes.isBefore(event.startsOn()))
             throw invalid();
-        if(!today.isBefore(event.startsOn())||(enabled&&closes.isBefore(today)))throw conflict();
         var original=config(school,eventId);
-        if((original==null?0:original.revision())!=expected||count(school,eventId)>capacity)throw conflict();
+        int reserved=count(school,eventId);
+        checkCapacityWindow(actor,school,event,closes,enabled);
+        if((original==null?0:original.revision())!=expected||reserved>capacity)throw conflict();
         if(original!=null&&original.capacity()==capacity&&original.opensOn().equals(opens)&&original.closesOn().equals(closes)
             &&original.enabled()==enabled)return new EventCapacityReceipt(eventId,expected);
         var command=original==null?db.sql("""
             insert into school_event_seat_config(school_id,event_id,capacity,opens_on,closes_on,enabled,revision)
             values(:school,:event,:capacity,:opens,:closes,:enabled,1) returning event_id,revision
             """):db.sql("update school_event_seat_config set capacity=:capacity,opens_on=:opens,closes_on=:closes,enabled=:enabled,revision=revision+1"+
-                SCOPE+" returning event_id,revision");
+                SCOPE+" and revision=:expected returning event_id,revision").param("expected",expected);
         var saved=exact(command,school,eventId).param("capacity",capacity).param("opens",opens).param("closes",closes).param("enabled",enabled)
-            .query(EventCapacityReceipt.class).single();
+            .query(EventCapacityReceipt.class).optional();
+        checkCapacityWindow(actor,school,event,closes,enabled);
+        var receipt=new EventCapacityReceipt(eventId,expected+1);
+        if(saved.isEmpty()||!saved.get().equals(receipt))throw conflict();
         audit(actor,school,eventId,null,"calendar.registration.capacity_configured");
-        return saved;
+        checkCapacityWindow(actor,school,event,closes,enabled);
+        var confirmed=config(school,eventId);
+        int observedReserved=count(school,eventId);
+        checkCapacityWindow(actor,school,event,closes,enabled);
+        if(!new EventSeatConfig(capacity,opens,closes,enabled,receipt.revision()).equals(confirmed)||observedReserved!=reserved)
+            throw conflict();
+        return receipt;
     }
+
+    // The existing module and exact event locks serialize normal capacity/seat
+    // writers. Reprove current literal authority after each potentially waiting
+    // observation, including the audit and receipt read, in the same transaction.
+    private LocalDate requireCapacityManager(String actor,UUID school){
+        // Read the effective authority and school-local date from one current
+        // statement, not a separate clock captured before permission reproof.
+        return db.sql("""
+            select (clock_timestamp() at time zone s.timezone)::date
+            from school s where s.id=:school and s.active
+              and exists(select 1 from school_membership m
+                join membership_role mr on mr.school_id=m.school_id and mr.subject=m.subject
+                join role_permission rp on rp.school_id=mr.school_id and rp.role_id=mr.role_id
+                where m.school_id=s.id and m.subject=:actor and m.active and rp.permission=:permission)
+              and (select count(*) from school_module_catalog c
+                left join school_module_setting p on p.school_id=s.id and p.module_key=c.module_key
+                where c.module_key in ('calendar','event_registration') and coalesce(p.enabled,c.default_enabled))=2
+            """).param("school",school).param("actor",actor).param("permission",MANAGE)
+            .query(LocalDate.class).optional().orElseThrow(SchoolEventRegistrationService::forbidden);
+    }
+    private void checkCapacityWindow(String actor,UUID school,EventEdition event,LocalDate closes,boolean enabled){
+        var today=requireCapacityManager(actor,school);
+        if(!today.isBefore(event.startsOn())||(enabled&&closes.isBefore(today)))throw conflict();
+    }
+
     @Transactional(isolation=Isolation.READ_COMMITTED)
     MemberEventRegistration member(String actor,UUID school,UUID eventId,UUID child) {
         var initial=child==null?prospectiveGate(actor,school):null;

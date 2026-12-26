@@ -68,19 +68,19 @@ record AcademicRolloverSnapshot(AcademicRolloverClass source,AcademicRolloverCla
 
 @Service
 class SchoolAcademicRolloverPreviewService {
-    private static final String MODULE="academic_rollover", PREVIEW=MODULE+".preview";
+    private static final String MODULE="academic_rollover";
     static final int MAX_COHORT=1_000;
     private static final String POLICY="manual-next-year-v1";
     private final JdbcClient db;
     private final SchoolService schools;
     SchoolAcademicRolloverPreviewService(JdbcClient db,SchoolService schools){this.db=db;this.schools=schools;}
 
-    @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
+    @Transactional(readOnly=true,isolation=Isolation.READ_COMMITTED)
     AcademicRolloverCapability capabilities(String actor,UUID school){
         authorize(actor,school);
         return new AcademicRolloverCapability(true);
     }
-    @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
+    @Transactional(readOnly=true,isolation=Isolation.READ_COMMITTED)
     AcademicRolloverPreview summary(String actor,AcademicRolloverPath path){
         var reviewed=snapshot(actor,path);
         var totals=new EnumMap<AcademicRolloverReason,Integer>(AcademicRolloverReason.class);
@@ -91,7 +91,7 @@ class SchoolAcademicRolloverPreviewService {
             count(totals,AcademicRolloverReason.TARGET_CLASS_CONFLICT),count(totals,AcademicRolloverReason.TARGET_NOT_NEXT_YEAR));
         return new AcademicRolloverPreview(reviewed.source(),reviewed.target(),reviewed.day(),POLICY,reviewed.next(),reviewed.fingerprint(),counts);
     }
-    @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
+    @Transactional(readOnly=true,isolation=Isolation.READ_COMMITTED)
     AcademicRolloverExactReason exact(String actor,AcademicRolloverPath path,UUID student,String expected,String[] schoolDays,String[] snapshots){
         var reviewed=snapshot(actor,path);
         var status=reviewed.learners().stream().filter(row->row.studentId().equals(student)).findFirst()
@@ -106,54 +106,109 @@ class SchoolAcademicRolloverPreviewService {
         }
         return new AcademicRolloverExactReason(status,status.canUseManualPromotion(),reviewed.fingerprint());
     }
+    private record CohortObservation(boolean allowed,
+            UUID sourceYearId,String sourceYearLabel,LocalDate sourceStartsOn,LocalDate sourceEndsOn,
+            UUID sourceClassId,String sourceClassLabel,String sourceSection,
+            UUID targetYearId,String targetYearLabel,LocalDate targetStartsOn,LocalDate targetEndsOn,
+            UUID targetClassId,String targetClassLabel,String targetSection,
+            LocalDate schoolDay,Boolean targetIsNextYear,UUID studentId,AcademicRolloverReason reason){}
+
+    private static final String CURRENT_AUTHORITY="""
+        select exists(select 1 from school_membership m join school s on s.id=m.school_id and s.active
+            where m.school_id=:school and m.subject=:actor and m.active
+            and exists(select 1 from school_module_catalog mod
+                left join school_module_setting pref on pref.school_id=m.school_id and pref.module_key=mod.module_key
+                where mod.module_key='academic_rollover' and coalesce(pref.enabled,mod.default_enabled,false))
+            and (select count(distinct rp.permission) from membership_role mr
+                join role_permission rp on rp.school_id=mr.school_id and rp.role_id=mr.role_id
+                where mr.school_id=m.school_id and mr.subject=m.subject
+                  and rp.permission in ('academic_rollover.preview','academics.manage','students.read')
+                  and not exists(select 1 from school_module_catalog mod
+                    left join school_module_setting pref on pref.school_id=m.school_id and pref.module_key=mod.module_key
+                    where mod.module_key=split_part(rp.permission,'.',1) and not coalesce(pref.enabled,mod.default_enabled))
+            )=3) as allowed
+        """;
+
     private AcademicRolloverSnapshot snapshot(String actor,AcademicRolloverPath path) {
         authorize(actor,path.school());
-        var source=offering(path.school(),path.source(),path.sourceClass());
-        var target=offering(path.school(),path.targetYear(),path.targetClass());
-        // The calendar policy is shared with manual promotion. Per-learner replay still takes priority.
-        boolean isNext=AcademicNextYearPolicy.permits(db,path.school(),source.endsOn(),path.targetYear());
-        var rows=db.sql("""
-            with cohort as materialized (
-                select p.student_id from student_placement p
+        AcademicCatalogueLock.sharedReadCommitted(db,path.school());
+        requireCurrent(actor,path.school());
+        // Retain relation locks from the initial bounded observation, which
+        // can wait. Use only the second fresh coherent authorized statement.
+        // An ordinary summary still reports one current snapshot; the exact
+        // caller's expected fingerprint/day detects drift as before.
+        observe(actor,path);
+        var observed=observe(actor,path);
+        var basis=observed.getFirst(); // LEFT JOIN sentinel even without cohort or offerings
+        if(!basis.allowed())throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        if(basis.sourceYearId()==null||basis.targetYearId()==null)throw notFound();
+        var rows=observed.stream().filter(row->row.studentId()!=null)
+            .map(row->new AcademicRolloverLearner(row.studentId(),row.reason())).toList();
+        if(rows.size()>MAX_COHORT)throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,"Cohort exceeds supported preview size");
+        var source=new AcademicRolloverClass(basis.sourceYearId(),basis.sourceYearLabel(),basis.sourceStartsOn(),
+            basis.sourceEndsOn(),basis.sourceClassId(),basis.sourceClassLabel(),basis.sourceSection());
+        var target=new AcademicRolloverClass(basis.targetYearId(),basis.targetYearLabel(),basis.targetStartsOn(),
+            basis.targetEndsOn(),basis.targetClassId(),basis.targetClassLabel(),basis.targetSection());
+        boolean isNext=basis.targetIsNextYear();
+        String digest=fingerprint(path,source,target,isNext,rows);
+        return new AcademicRolloverSnapshot(source,target,basis.schoolDay(),isNext,digest,rows);
+    }
+
+    private List<CohortObservation> observe(String actor,AcademicRolloverPath path){
+        // Preserve the exact selected preview / AcademicNextYearPolicy tied
+        // earliest start rule and original reason precedence. No learner
+        // identifiers leave this private observation or change the hash format.
+        return db.sql("with authority as materialized ("+CURRENT_AUTHORITY+"),"+"""
+            basis as materialized (
+                select sy.id source_year_id,sy.label source_year_label,sy.starts_on source_starts_on,sy.ends_on source_ends_on,
+                    sc.id source_class_id,sc.label source_class_label,sc.section source_section,
+                    ty.id target_year_id,ty.label target_year_label,ty.starts_on target_starts_on,ty.ends_on target_ends_on,
+                    tc.id target_class_id,tc.label target_class_label,tc.section target_section,
+                    coalesce(ty.starts_on=(select min(y.starts_on) from academic_year y
+                        where y.school_id=s.id and y.starts_on>sy.ends_on),false) target_is_next_year,
+                    (clock_timestamp() at time zone s.timezone)::date school_day
+                from school s join academic_year sy on sy.school_id=s.id and sy.id=:source
+                join academic_class sc on sc.school_id=s.id and sc.year_id=sy.id and sc.id=:sourceClass
+                join academic_year ty on ty.school_id=s.id and ty.id=:target
+                join academic_class tc on tc.school_id=s.id and tc.year_id=ty.id and tc.id=:targetClass
+                cross join authority a where s.id=:school and s.active and a.allowed
+            ), cohort as materialized (
+                select p.student_id from student_placement p cross join basis
                 where p.school_id=:school and p.year_id=:source and p.class_id=:sourceClass
                 order by p.student_id limit :size
             )
-            select c.student_id,case
+            select a.allowed,basis.*,c.student_id,case
+                when c.student_id is null then null
                 when prior.student_id is not null then
                     case when prior.target_year_id=:target and prior.target_class_id=:targetClass
-                         then 'ALREADY_PROMOTED' else 'OTHER_PROMOTION' end
-                when not :isNext then 'TARGET_NOT_NEXT_YEAR'
+                        then 'ALREADY_PROMOTED' else 'OTHER_PROMOTION' end
+                when not basis.target_is_next_year then 'TARGET_NOT_NEXT_YEAR'
                 when placed.class_id=:targetClass then 'READY_EXISTING_TARGET_PLACEMENT'
                 when placed.class_id is not null then 'TARGET_CLASS_CONFLICT'
                 else 'READY_NEW_PLACEMENT' end reason
-            from cohort c left join student_promotion prior
-                on prior.school_id=:school and prior.source_year_id=:source and prior.student_id=c.student_id
-            left join student_placement placed on placed.school_id=:school and placed.year_id=:target and placed.student_id=c.student_id
+            from authority a left join basis on a.allowed
+            left join cohort c on true
+            left join student_promotion prior on prior.school_id=:school
+                and prior.source_year_id=:source and prior.student_id=c.student_id
+            left join student_placement placed on placed.school_id=:school
+                and placed.year_id=:target and placed.student_id=c.student_id
             order by c.student_id
-            """).param("school",path.school()).param("source",path.source()).param("sourceClass",path.sourceClass())
-            .param("target",path.targetYear()).param("targetClass",path.targetClass()).param("isNext",isNext).param("size",MAX_COHORT+1)
-            .query(AcademicRolloverLearner.class).list();
-        if(rows.size()>MAX_COHORT)throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,"Cohort exceeds supported preview size");
-        var date=db.sql("""
-            select (clock_timestamp() at time zone timezone)::date from school where id=:school and active
-            """).param("school",path.school()).query(LocalDate.class).optional().orElseThrow(SchoolAcademicRolloverPreviewService::notFound);
-        String digest=fingerprint(path,source,target,isNext,rows);
-        return new AcademicRolloverSnapshot(source,target,date,isNext,digest,rows);
+            """).param("actor",actor).param("school",path.school()).param("source",path.source()).param("sourceClass",path.sourceClass())
+            .param("target",path.targetYear()).param("targetClass",path.targetClass()).param("size",MAX_COHORT+1)
+            .query(CohortObservation.class).list();
     }
     private void authorize(String actor,UUID school){
         schools.scope(school);
+        requireCurrent(actor,school);
+        // Same relative lock order as the selected and reviewed learner previews.
+        db.sql("select 1 from (select pg_advisory_xact_lock_shared(hashtextextended(:key,0))) as cohort_rollover_roles")
+            .param("key","roles:"+school).query(Integer.class).single();
         SchoolModuleService.lock(db,school,MODULE,true);
-        schools.require(actor,school,PREVIEW);
-        schools.require(actor,school,"academics.manage");
-        schools.require(actor,school,"students.read");
+        requireCurrent(actor,school);
     }
-    private AcademicRolloverClass offering(UUID school,UUID year,UUID clazz){
-        return db.sql("""
-            select y.id year_id,y.label year_label,y.starts_on,y.ends_on,c.id class_id,c.label class_label,c.section
-            from academic_class c join academic_year y on y.school_id=c.school_id and y.id=c.year_id
-            where c.school_id=:school and c.year_id=:year and c.id=:class
-            """).param("school",school).param("year",year).param("class",clazz).query(AcademicRolloverClass.class).optional()
-            .orElseThrow(SchoolAcademicRolloverPreviewService::notFound);
+    private void requireCurrent(String actor,UUID school){
+        if(!db.sql(CURRENT_AUTHORITY).param("school",school).param("actor",actor).query(Boolean.class).single())
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN);
     }
     private static int count(EnumMap<AcademicRolloverReason,Integer> counts,AcademicRolloverReason kind){return counts.getOrDefault(kind,0);}
     private static String fingerprint(AcademicRolloverPath path,AcademicRolloverClass source,AcademicRolloverClass target,

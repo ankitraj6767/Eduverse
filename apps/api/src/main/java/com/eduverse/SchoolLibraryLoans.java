@@ -315,34 +315,66 @@ class SchoolLibraryLoanService {
         return staffLoan(school,loan);
     }
 
-    @Transactional
+    private record MemberLoanAuthority(boolean moduleEnabled,UUID studentId){}
+    private record MemberLoanPageRow(boolean moduleEnabled,UUID studentId,UUID cursor,String title,String author,
+            LocalDate issuedOn,LocalDate dueOn,LocalDate returnedOn){}
+
+    @Transactional(readOnly=true,isolation=Isolation.READ_COMMITTED)
     List<MemberLibraryLoan> member(String actor,UUID school,UUID child,int limit,UUID after) {
         schools.scope(school);
         SchoolModuleService.lock(db,school,"library",true);
-        boolean module=db.sql("""
-            select coalesce(setting.enabled,c.default_enabled) from school_module_catalog c
-            left join school_module_setting setting on setting.school_id=:school and setting.module_key=c.module_key
-            where c.module_key='library'
-            """).param("school",school).query(Boolean.class).single();
-        if(!module) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        // The first authority observation can wait on a relation lock. Keep
+        // its locks and bind only the fresh exact learner/child identity.
+        memberLoanAuthority(actor,school,child);
+        var granted=memberLoanAuthority(actor,school,child);
+        if(!granted.moduleEnabled())throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        if(granted.studentId()==null)throw notFound();
+        UUID student=granted.studentId();
+        // The exact page may separately wait on loan/catalogue relations.
+        // Discard that observation; reobserve both authority and the bounded
+        // point-in-time page together after those relation locks are retained.
+        memberLoanPage(actor,school,child,student,limit,after);
+        var rows=memberLoanPage(actor,school,child,student,limit,after);
+        var current=rows.getFirst(); // LEFT JOIN always includes an authority sentinel
+        if(!current.moduleEnabled())throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        if(!student.equals(current.studentId()))throw notFound();
+        return rows.stream().filter(row->row.cursor()!=null)
+            .map(row->new MemberLibraryLoan(row.cursor(),row.title(),row.author(),row.issuedOn(),row.dueOn(),row.returnedOn()))
+            .toList();
+    }
+
+    private String memberLoanAuthoritySql(UUID child){
         String relation=child==null?"student_account":"guardian_relationship";
-        String linked="""
-            from
-            """+relation+"""
-             link join school_membership m on m.school_id=link.school_id and m.subject=link.subject and m.active
-             join school s on s.id=link.school_id and s.active
-             where link.school_id=:school and link.subject=:actor and link.revoked_at is null
-            """+(child==null?"":" and link.student_id=:child");
-        var grant=db.sql("select link.student_id "+linked).param("school",school).param("actor",actor);
-        if(child!=null) grant.param("child",child);
-        UUID student=grant.query(UUID.class).optional().orElseThrow(SchoolLibraryLoanService::notFound);
-        var query=page("""
-            select l.id as cursor,b.title,b.author,l.issued_on,l.due_on,l.returned_on
-            from library_loan l join library_book b on b.school_id=l.school_id and b.id=l.book_id
-            where l.school_id=:school and l.student_id=:student and exists(select 1
-            """+linked+" and link.student_id=l.student_id)", "l.id",school,limit,after).param("student",student).param("actor",actor);
-        if(child!=null) query.param("child",child);
-        return query.query(MemberLibraryLoan.class).list();
+        return """
+            select available.module_enabled,linked.student_id from (
+                select coalesce((select coalesce(setting.enabled,c.default_enabled) from school_module_catalog c
+                    left join school_module_setting setting on setting.school_id=:school and setting.module_key=c.module_key
+                    where c.module_key='library'),false) as module_enabled
+            ) available left join lateral (
+                select link.student_id from
+                """+relation+"""
+                 link join school_membership m on m.school_id=link.school_id and m.subject=link.subject and m.active
+                 join school s on s.id=link.school_id and s.active
+                 where available.module_enabled and link.school_id=:school and link.subject=:actor and link.revoked_at is null
+                """+(child==null?"":" and link.student_id=:child")+") linked on true";
+    }
+    private MemberLoanAuthority memberLoanAuthority(String actor,UUID school,UUID child){
+        var query=db.sql(memberLoanAuthoritySql(child)).param("school",school).param("actor",actor);
+        if(child!=null)query.param("child",child);
+        return query.query(MemberLoanAuthority.class).single();
+    }
+    private List<MemberLoanPageRow> memberLoanPage(String actor,UUID school,UUID child,UUID student,int limit,UUID after){
+        var query=db.sql("with authority as materialized ("+memberLoanAuthoritySql(child)+")"+"""
+            select a.module_enabled,a.student_id,p.cursor,p.title,p.author,p.issued_on,p.due_on,p.returned_on
+            from authority a left join lateral (
+                select l.id as cursor,b.title,b.author,l.issued_on,l.due_on,l.returned_on
+                from library_loan l join library_book b on b.school_id=l.school_id and b.id=l.book_id
+                where a.module_enabled and a.student_id=:student and l.school_id=:school and l.student_id=a.student_id
+            """+(after==null?"":" and l.id>:after")+" order by l.id limit :limit) p on true order by p.cursor")
+            .param("school",school).param("actor",actor).param("student",student).param("limit",limit);
+        if(child!=null)query.param("child",child);
+        if(after!=null)query.param("after",after);
+        return query.query(MemberLoanPageRow.class).list();
     }
 
     @Transactional(readOnly=true)

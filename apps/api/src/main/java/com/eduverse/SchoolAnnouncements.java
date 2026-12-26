@@ -195,14 +195,29 @@ class SchoolAnnouncementService {
             .param("year",year).param("class",cls).query(Boolean.class).single();
         if(!permitted) throw forbidden();
     }
-    @Transactional
+    private static final String CURRENT_MEMBER = """
+        select exists(select 1 from school_membership m join school s on s.id=m.school_id and s.active
+            where m.school_id=:school and m.subject=:actor and m.active) as active_member,
+          coalesce((select coalesce(s.enabled,c.default_enabled) from school_module_catalog c
+              left join school_module_setting s on s.school_id=:school and s.module_key=c.module_key
+              where c.module_key='announcements'),false) as module_enabled
+        """;
+    private record MemberAuthority(boolean activeMember,boolean moduleEnabled) {}
+    private record MemberPageRow(boolean activeMember,boolean moduleEnabled,boolean linkedChild,
+                                 UUID cursor,String title,String body,String audience,OffsetDateTime publishedAt) {}
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     MemberAnnouncementCapabilities memberCapabilities(String actor,UUID school) {
         schools.scope(school);
         SchoolModuleService.lock(db,school,"announcements",true);
         requireMember(actor,school);
-        return new MemberAnnouncementCapabilities(enabled(school));
+        // Observe module availability first so its relation locks are retained.
+        enabled(school);
+        var current=db.sql(CURRENT_MEMBER).param("school",school).param("actor",actor)
+            .query(MemberAuthority.class).single();
+        if(!current.activeMember()) throw forbidden();
+        return new MemberAnnouncementCapabilities(current.moduleEnabled());
     }
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     List<MemberAnnouncement> member(String actor,UUID school,UUID child,int limit,UUID after) {
         scope(school);
         requireMember(actor,school);
@@ -210,26 +225,51 @@ class SchoolAnnouncementService {
             select exists(select 1 from guardian_relationship where school_id=:school and student_id=:child
               and subject=:actor and revoked_at is null)
             """).param("school",school).param("actor",actor).param("child",child).query(Boolean.class).single()) throw notFound();
+        // The initial bounded observation can wait while acquiring relation locks.
+        // They are retained until transaction end. A second READ COMMITTED
+        // snapshot proves the exact authority AND current published page together;
+        // no first-snapshot notice, link, or class placement can escape.
+        memberPage(actor,school,child,limit,after);
+        var current=memberPage(actor,school,child,limit,after);
+        var authority=current.getFirst(); // the left join returns even an empty page
+        if(!authority.activeMember()||!authority.moduleEnabled()) throw forbidden();
+        if(!authority.linkedChild()) throw notFound();
+        return current.stream().filter(row->row.cursor()!=null)
+            .map(row->new MemberAnnouncement(row.cursor(),row.title(),row.body(),row.audience(),row.publishedAt())).toList();
+    }
+    private List<MemberPageRow> memberPage(String actor,UUID school,UUID child,int limit,UUID after) {
         String relation=child==null?"student_account":"guardian_relationship";
         String exactChild=child==null?"":" and p.student_id=:child";
-        String scope=child==null?"":" and exists(select 1 from guardian_relationship g where g.school_id=n.school_id and g.student_id=:child and g.subject=:actor and g.revoked_at is null)";
+        String linked=child==null?"true":"""
+            exists(select 1 from guardian_relationship g where g.school_id=:school
+              and g.student_id=:child and g.subject=:actor and g.revoked_at is null)
+            """;
         var q=db.sql("""
-            select n.id as cursor,n.title,n.body,case when n.class_id is null then 'SCHOOL' else 'CLASS' end as audience,n.published_at
-            from school_announcement n join school sc on sc.id=n.school_id and sc.active
-            join school_membership m on m.school_id=n.school_id and m.subject=:actor and m.active
-            where n.school_id=:school and n.state='PUBLISHED'
-              and (n.class_id is null or exists(select 1 from student_placement p
-                  join academic_year y on y.school_id=p.school_id and y.id=p.year_id
-                  join
-                  """+relation+" "+"""
-                  link on link.school_id=p.school_id and link.student_id=p.student_id and link.subject=:actor and link.revoked_at is null
-                  where p.school_id=n.school_id and p.year_id=n.year_id and p.class_id=n.class_id
-                  and (now() at time zone sc.timezone)::date between y.starts_on and y.ends_on
-                  """+exactChild+"))"+scope+(after==null?"":" and n.id>:after")+" order by n.id limit :limit")
-            .param("school",school).param("actor",actor).param("limit",limit);
-        if(child!=null) q.param("child",child);
-        if(after!=null) q.param("after",after);
-        return q.query(MemberAnnouncement.class).list();
+            with authority as (
+            """+CURRENT_MEMBER+", "+linked+"""
+             as linked_child)
+            select a.active_member,a.module_enabled,a.linked_child,
+              n.cursor,n.title,n.body,n.audience,n.published_at
+            from authority a left join lateral (
+              select n.id as cursor,n.title,n.body,case when n.class_id is null then 'SCHOOL' else 'CLASS' end as audience,n.published_at
+              from school_announcement n join school sc on sc.id=n.school_id and sc.active
+              join school_membership m on m.school_id=n.school_id and m.subject=:actor and m.active
+              where a.active_member and a.module_enabled and a.linked_child
+                and n.school_id=:school and n.state='PUBLISHED'
+                and (n.class_id is null or exists(select 1 from student_placement p
+                    join academic_year y on y.school_id=p.school_id and y.id=p.year_id
+                    join
+                    """+relation+" "+"""
+                    link on link.school_id=p.school_id and link.student_id=p.student_id and link.subject=:actor and link.revoked_at is null
+                    where p.school_id=n.school_id and p.year_id=n.year_id and p.class_id=n.class_id
+                      and (statement_timestamp() at time zone sc.timezone)::date between y.starts_on and y.ends_on
+                    """+exactChild+"))"+(after==null?"":" and n.id>:after")+"""
+               order by n.id limit :limit
+            ) n on true order by n.cursor
+            """).param("school",school).param("actor",actor).param("limit",limit);
+        if(child!=null)q.param("child",child);
+        if(after!=null)q.param("after",after);
+        return q.query(MemberPageRow.class).list();
     }
     private StaffAnnouncement review(String actor,UUID school,UUID year,UUID cls,UUID id,long revision) {
         access(actor,school,year,cls,true);

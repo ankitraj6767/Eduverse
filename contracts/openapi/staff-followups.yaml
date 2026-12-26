@@ -77,6 +77,36 @@ paths:
         '400': {$ref: '#/components/responses/Invalid'}
         '403': {$ref: '#/components/responses/Denied'}
         '409': {description: Reviewed school date/timezone is stale, due date out of window, or operation data differs.}
+  /api/v1/schools/{school}/staff-followups/mine/creation-observation:
+    parameters: [{$ref: '#/components/parameters/School'}]
+    post:
+      operationId: observeRecordedOwnStaffFollowupCreation
+      description: >-
+        Read-only observation of an exact already recorded operation in this account and school, matching
+        every original immutable selection field. The current state of a matching record is returned under
+        current authority; the original reviewed day and timezone need not match today's clock. This route
+        never creates, retries or renews an operation. An unavailable observation is not evidence that an
+        earlier request could not commit. No audit or mutation.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [operationId, kind, priority, dueOn, expectedSchoolDay, expectedTimezone]
+              properties:
+                operationId: {type: string, format: uuid}
+                kind: {$ref: '#/components/schemas/Kind'}
+                priority: {$ref: '#/components/schemas/Priority'}
+                dueOn: {$ref: '#/components/schemas/Day'}
+                expectedSchoolDay: {$ref: '#/components/schemas/Day'}
+                expectedTimezone: {$ref: '#/components/schemas/Timezone'}
+      responses:
+        '200': {$ref: '#/components/responses/Followup'}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '403': {$ref: '#/components/responses/Denied'}
+        '404': {description: Exact matching recorded operation unavailable in the current account and school.}
   /api/v1/schools/{school}/staff-followups/mine/{id}:
     parameters: [{$ref: '#/components/parameters/School'}, {$ref: '#/components/parameters/Id'}]
     get:

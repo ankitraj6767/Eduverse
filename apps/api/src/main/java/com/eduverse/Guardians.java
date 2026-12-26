@@ -117,40 +117,97 @@ class GuardianService {
         return query.query(LinkedChild.class).list();
     }
 
-    @Transactional
+    @Transactional(readOnly=true,isolation=Isolation.READ_COMMITTED)
     List<GuardianLink> forStudent(String actor,UUID school,UUID student,int limit,String after) {
-        authorize(actor,school,student);
-        return db.sql("""
-            select g.subject,g.verified_at from guardian_relationship g
-            join school_membership m on m.school_id=g.school_id and m.subject=g.subject and m.active
-            where g.school_id=:school and g.student_id=:student and g.revoked_at is null and g.subject>:after
-            order by g.subject limit :limit
-            """).param("school",school).param("student",student).param("after",after).param("limit",limit)
-            .query(GuardianLink.class).list();
+        beginRelationshipAccess(actor,school,student);
+        // The first bounded observation may wait on the relationship
+        // relation. Discard it and return only a fresh coherent statement:
+        // grants, exact learner existence and projected page share one snapshot.
+        relationshipPage(actor,school,student,limit,after);
+        var current=relationshipPage(actor,school,student,limit,after);
+        var basis=current.getFirst(); // sentinel even with no permitted target/page
+        if(!basis.permitted()) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        if(!basis.targetExists()) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        return current.stream().filter(row->row.subject()!=null)
+            .map(row->new GuardianLink(row.subject(),row.verifiedAt())).toList();
     }
 
-    @Transactional
+    private record RelationshipPageObservation(boolean permitted,boolean targetExists,String subject,OffsetDateTime verifiedAt){}
+    private List<RelationshipPageObservation> relationshipPage(String actor,UUID school,UUID student,int limit,String after) {
+        return db.sql("with authority as materialized ("+CURRENT_AUTHORITY+"),"+"""
+            page as materialized (
+                select g.subject,g.verified_at from guardian_relationship g
+                join school_membership m on m.school_id=g.school_id and m.subject=g.subject and m.active
+                cross join authority a
+                where g.school_id=:school and g.student_id=:student and g.revoked_at is null and g.subject>:after
+                    and a.permitted and a.target_exists
+                order by g.subject limit :limit
+            )
+            select a.permitted,a.target_exists,p.subject,p.verified_at
+            from authority a left join page p on true order by p.subject
+            """).param("actor",actor).param("school",school).param("student",student).param("after",after).param("limit",limit)
+            .query(RelationshipPageObservation.class).list();
+    }
+
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     void revoke(String actor,UUID school,UUID student,String subject) {
-        authorize(actor,school,student);
+        beginRelationshipAccess(actor,school,student);
         lock(db,school,student,subject);
+        authorize(actor,school,student);
         int changed=db.sql("""
             update guardian_relationship set revoked_at=now()
             where school_id=:school and student_id=:student and subject=:subject and revoked_at is null
             """).param("school",school).param("student",student).param("subject",subject).update();
+        // The exact update may wait. A no-op is also a private observation.
+        authorize(actor,school,student);
         if (changed!=0) db.sql("""
             insert into audit_event(id,school_id,actor_subject,action,resource_id,target_subject)
             values(:id,:school,:actor,'school.guardian.revoked',:student,:subject)
             """).param("id",UUID.randomUUID()).param("school",school).param("actor",actor).param("student",student)
             .param("subject",subject).update();
+        // A later audit wait can lose either grant. Denial rolls back both
+        // the relationship transition and its audit in the same transaction.
+        authorize(actor,school,student);
     }
 
-    private void authorize(String actor,UUID school,UUID student) {
+    private void beginRelationshipAccess(String actor,UUID school,UUID student) {
+        // Preserve early grant denial before touching the tenant-local target.
         schools.require(actor,school,"students.guardians.manage");
         schools.require(actor,school,"students.read");
         schools.scope(school);
-        boolean exists=db.sql("select exists(select 1 from student where school_id=:school and id=:student)")
-            .param("school",school).param("student",student).query(Boolean.class).single();
-        if (!exists) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        // The first target statement may have waited with an older snapshot.
+        currentAuthority(actor,school,student);
+        authorize(actor,school,student);
+    }
+
+    private record RelationshipAuthority(boolean permitted,boolean targetExists){}
+    // Same effective literal permissions and union across assigned roles
+    // as SchoolService, in one current observation with the exact target.
+    private static final String CURRENT_AUTHORITY="""
+            select exists(
+                select 1 from school_membership m join school s on s.id=m.school_id and s.active
+                where m.school_id=:school and m.subject=:actor and m.active and (
+                    select count(distinct rp.permission) from membership_role mr
+                    join role_permission rp on rp.school_id=mr.school_id and rp.role_id=mr.role_id
+                    where mr.school_id=m.school_id and mr.subject=m.subject
+                        and rp.permission in ('students.read','students.guardians.manage')
+                        and not exists (
+                            select 1 from school_module_catalog mod
+                            left join school_module_setting pref on pref.school_id=m.school_id and pref.module_key=mod.module_key
+                            where mod.module_key=split_part(rp.permission,'.',1) and not coalesce(pref.enabled,mod.default_enabled)
+                        )
+                )=2
+            ) permitted,exists(select 1 from student where school_id=:school and id=:student) target_exists
+            """;
+    private RelationshipAuthority currentAuthority(String actor,UUID school,UUID student) {
+        return db.sql(CURRENT_AUTHORITY).param("school",school).param("actor",actor).param("student",student)
+            .query(RelationshipAuthority.class).single();
+    }
+
+    private void authorize(String actor,UUID school,UUID student) {
+        var current=currentAuthority(actor,school,student);
+        if (!current.permitted()) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        if (!current.targetExists()) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
     }
 
     static void lock(JdbcClient db,UUID school,UUID student,String subject) {

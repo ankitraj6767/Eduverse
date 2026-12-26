@@ -138,16 +138,26 @@ class AttendanceCorrectionService {
         return query.query(AttendanceCorrectionView.class).list();
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     AttendanceCorrectionView request(String actor,UUID school,UUID year,UUID cls,LocalDate date,RequestAttendanceCorrection input) {
-        var permission=allow(actor,school,year,cls,date,true);
-        if(!permission.request()) throw forbidden();
+        // Match the decision path's role -> module -> class/actor lock order.
+        schools.scope(school);
+        schools.require(actor,school,REQUEST);
+        db.sql("select 1 from (select pg_advisory_xact_lock_shared(hashtextextended(:key,0))) as correction_role_lock")
+            .param("key","roles:"+school).query(Integer.class).single();
+        if(!allow(actor,school,year,cls,date,true).request()) throw forbidden();
         String reason=plain(input.reason());
-        var mark=scope("""
+        var selected=scope("""
             select student_id,status,revision from class_attendance where school_id=:school and year_id=:year and class_id=:class
                 and session_date=:date and student_id=:student for share
-            """,school,year,cls,date).param("student",input.studentId()).query(AttendanceMark.class).optional()
-            .orElseThrow(AttendanceCorrectionService::notFound);
+            """,school,year,cls,date).param("student",input.studentId()).query(AttendanceMark.class).optional();
+        // The mark lookup may have waited. Confirm current authority even
+        // before returning absence or a conflict. Lock the school's clock
+        // row after the domain row, as in the existing decision path.
+        if(db.sql("select id from school where id=:school and active for share")
+            .param("school",school).query(UUID.class).optional().isEmpty())throw forbidden();
+        if(!allow(actor,school,year,cls,date,true).request())throw forbidden();
+        var mark=selected.orElseThrow(AttendanceCorrectionService::notFound);
         if(input.expectedMarkRevision()!=mark.revision()||mark.status().name().equals(input.requestedStatus())) throw conflict();
         UUID id=UUID.randomUUID();
         int created=scope("""
@@ -156,9 +166,20 @@ class AttendanceCorrectionService {
             on conflict do nothing
             """,school,year,cls,date).param("student",input.studentId()).param("id",id).param("prior",mark.status().name())
             .param("wanted",input.requestedStatus()).param("record",mark.revision()).param("reason",reason).param("actor",actor).update();
-        if(created==0) throw conflict();
+        if(!allow(actor,school,year,cls,date,true).request())throw forbidden();
+        if(created!=1) throw conflict();
         audit(actor,school,id,input.studentId(),"academic.attendance.correction-requested");
-        return view(actor,school,year,cls,date,id,permission.decide());
+        // The audit insertion and exact receipt read can also wait. A late
+        // denial rolls back this request and its audit in the same transaction.
+        if(!allow(actor,school,year,cls,date,true).request())throw forbidden();
+        var receipt=view(actor,school,year,cls,date,id,false);
+        if(!allow(actor,school,year,cls,date,true).request())throw forbidden();
+        if(!id.equals(receipt.id())||!input.studentId().equals(receipt.studentId())||
+                !mark.status().name().equals(receipt.originalStatus())||mark.revision()!=receipt.originalRevision()||
+                !input.requestedStatus().equals(receipt.requestedStatus())||!reason.equals(receipt.reason())||
+                !"PENDING".equals(receipt.state())||receipt.revision()!=0||receipt.decisionReason()!=null||receipt.canDecide())
+            throw conflict();
+        return receipt;
     }
 
     @Transactional(isolation=Isolation.READ_COMMITTED)

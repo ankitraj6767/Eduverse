@@ -178,18 +178,43 @@ class SchoolCertificateService {
         return enabled(school);
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     List<StaffCertificate> list(String actor,UUID school,UUID student,int limit,UUID after) {
-        staff(actor,school);
-        if(!student(db.sql("select exists(select 1 from student where school_id=:school and id=:student)"),
-            school,student).query(Boolean.class).single()) throw notFound();
-        return page(STAFF,school,student,limit,after).query(StaffCertificate.class).list();
+        module(school);requireCurrentStaffReader(actor,school);
+        boolean exists=student(db.sql("select exists(select 1 from student where school_id=:school and id=:student)"),
+            school,student).query(Boolean.class).single();
+        requireCurrentStaffReader(actor,school);
+        if(!exists)throw notFound();
+        var rows=page(STAFF,school,student,limit,after).query(StaffCertificate.class).list();
+        requireCurrentStaffReader(actor,school);
+        return rows;
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     StaffCertificate detail(String actor,UUID school,UUID student,UUID id) {
-        staff(actor,school);
-        return staffItem(school,student,id);
+        module(school);requireCurrentStaffReader(actor,school);
+        var row=exact(db.sql(STAFF+" and id=:id for share"),school,student,id)
+            .query(StaffCertificate.class).optional();
+        requireCurrentStaffReader(actor,school);
+        return row.orElseThrow(SchoolCertificateService::notFound);
+    }
+
+    // Staff historical access retains the same three existing alternative
+    // literal grants and module lock, without requiring a current placement.
+    // Reobserve these together after waits, before disclosure OR absence.
+    private void requireCurrentStaffReader(String actor,UUID school){
+        boolean allowed=db.sql("""
+            select exists(select 1
+                from school_membership m join school s on s.id=m.school_id and s.active
+                join membership_role mr on mr.school_id=m.school_id and mr.subject=m.subject
+                join role_permission rp on rp.school_id=mr.school_id and rp.role_id=mr.role_id
+                join school_module_catalog c on c.module_key='certificates'
+                left join school_module_setting pref on pref.school_id=m.school_id and pref.module_key=c.module_key
+                where m.school_id=:school and m.subject=:actor and m.active
+                  and rp.permission in ('certificates.draft','certificates.review','certificates.publish')
+                  and coalesce(pref.enabled,c.default_enabled))
+            """).param("school",school).param("actor",actor).query(Boolean.class).single();
+        if(!allowed)throw forbidden();
     }
 
     @Transactional(isolation=Isolation.READ_COMMITTED)

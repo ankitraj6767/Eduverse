@@ -19,11 +19,13 @@ import java.util.UUID;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
@@ -53,6 +55,11 @@ class SchoolStaffFollowups {
         var result=service.create(SchoolDirectory.subject(jwt),school,input);
         return ResponseEntity.status(result.created()?HttpStatus.CREATED:HttpStatus.OK)
             .cacheControl(CacheControl.noStore()).body(result.followup());
+    }
+    @PostMapping(value="/mine/creation-observation",consumes=MediaType.APPLICATION_JSON_VALUE)
+    ResponseEntity<StaffFollowup> observeCreation(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+        @RequestBody NewStaffFollowup input){
+        return ok(service.observeCreation(SchoolDirectory.subject(jwt),school,input));
     }
     @GetMapping("/mine/{id}")
     ResponseEntity<StaffFollowup> exact(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID id){
@@ -180,6 +187,26 @@ class StaffFollowupService {
         schools.require(actor,school,OWN);
         return row;
     }
+    @Transactional(isolation=Isolation.READ_COMMITTED)
+    StaffFollowup observeCreation(String actor,UUID school,NewStaffFollowup input){
+        access(actor,school);
+        // Use the creator's module -> school -> actor-operation lock order.
+        // The original reviewed clock belongs to the stored receipt, not today's action window.
+        timezone(school,true);
+        schools.require(actor,school,OWN);
+        db.sql("select 1 from (select pg_advisory_xact_lock(hashtextextended(:key,0))) as followup_operation_lock")
+            .param("key","eduverse:staff-followup:"+school+":"+actor+":"+input.operationId()).query(Integer.class).single();
+        schools.require(actor,school,OWN);
+        var row=query("select "+ROW+TABLE+" and operation_id=:operation and kind=:kind and priority=:priority"
+            +" and due_on=:due and created_school_day=:day and timezone=:zone",actor,school)
+            .param("operation",input.operationId()).param("kind",input.kind().name()).param("priority",input.priority().name())
+            .param("due",input.dueOn()).param("day",input.expectedSchoolDay()).param("zone",input.expectedTimezone())
+            .query(StaffFollowup.class).optional();
+        // Fresh authorization precedes both successful and unavailable classification.
+        schools.require(actor,school,OWN);
+        return row.orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
+    }
+
     @Transactional
     StaffFollowupSave create(String actor,UUID school,NewStaffFollowup input){
         access(actor,school);

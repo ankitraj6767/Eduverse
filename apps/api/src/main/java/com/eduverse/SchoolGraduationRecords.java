@@ -174,15 +174,43 @@ class SchoolGraduationService {
         return new GraduationDraftContext(year,cls,source.academicYearLabel(),source.classLabel(),source.section(),day,zone);
     }
 
-    @Transactional(readOnly=true)
+    private static final String CURRENT_RECORD_AUTHORITY="""
+        select count(distinct rp.permission)=2 as allowed
+        from school_membership m join school s on s.id=m.school_id and s.active
+        join membership_role mr on mr.school_id=m.school_id and mr.subject=m.subject
+        join role_permission rp on rp.school_id=mr.school_id and rp.role_id=mr.role_id
+        left join school_module_catalog c on c.module_key=split_part(rp.permission,'.',1)
+        left join school_module_setting p on p.school_id=m.school_id and p.module_key=c.module_key
+        where m.school_id=:school and m.subject=:actor and m.active
+          and rp.permission in ('students.read','graduation.read')
+          and coalesce(p.enabled,c.default_enabled,true)
+        """;
+    private record GraduationRecordObservation(boolean allowed,UUID id,UUID academicYearId,UUID classId,
+            String academicYearLabel,String classLabel,String section,LocalDate draftedOn,LocalDate releasedOn,
+            String state,Long revision){}
+
+    @Transactional(readOnly=true,isolation=Isolation.READ_COMMITTED)
     PrivateGraduationRecord record(String actor,UUID school,UUID student,UUID id){
         scope(school,actor);
-        require(actor,school,READ);
-        var query=scoped("select "+RECORD_FIELDS+FROM+(id==null?" and state in ('DRAFT','RELEASED')":" and id=:id"),school,student);
+        if(!db.sql(CURRENT_RECORD_AUTHORITY).param("school",school).param("actor",actor).query(Boolean.class).single())
+            throw forbidden();
+        // An initial exact read may wait to obtain relation locks. Retain
+        // those locks, discard that observation and use a fresh joint snapshot
+        // of current authority and the exact projected row (or absence).
+        recordObservation(actor,school,student,id);
+        var row=recordObservation(actor,school,student,id);
+        if(!row.allowed())throw forbidden();
+        if(row.id()==null)throw notFound();
+        return new PrivateGraduationRecord(row.id(),row.academicYearId(),row.classId(),
+            row.academicYearLabel(),row.classLabel(),row.section(),row.draftedOn(),row.releasedOn(),row.state(),row.revision());
+    }
+    private GraduationRecordObservation recordObservation(String actor,UUID school,UUID student,UUID id){
+        var query=scoped("with authority as materialized ("+CURRENT_RECORD_AUTHORITY+")"+
+            " select a.allowed,r.* from authority a left join lateral (select "+RECORD_FIELDS+FROM+
+            (id==null?" and state in ('DRAFT','RELEASED')":" and id=:id")+" and a.allowed) r on true",school,student)
+            .param("actor",actor);
         if(id!=null)query.param("id",id);
-        var row=query.query(PrivateGraduationRecord.class).optional().orElseThrow(SchoolGraduationService::notFound);
-        require(actor,school,READ);
-        return row;
+        return query.query(GraduationRecordObservation.class).single();
     }
 
     @Transactional(isolation=Isolation.READ_COMMITTED)
