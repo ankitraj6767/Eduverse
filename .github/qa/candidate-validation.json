@@ -1,9 +1,9 @@
 {
   "version": 1,
   "lane": "flutter",
-  "base": "4bf3dc45dabc2bf70b7e33114744bee7a3819e3b",
-  "candidate": "ef840b3104867e650ff2bd50944e3b826a13fbbe",
-  "tree": "b67b2ea217dbab4d9b2a5798f5ffc8acba21fc2e",
+  "base": "ddb4e793e6a0352bdb438caf74a3052c7bbe4181",
+  "candidate": "0d009ad357fc7c9d99682be19aa112caad233aed",
+  "tree": "ed76cc9469ba4df9aafdbe2a7cf9bc411bcb79df",
   "paths": [
     "apps/mobile/lib/features/workspace/data/family_homework.dart",
     "apps/mobile/lib/features/workspace/data/reviewed_admission_guardian_invitation.dart",
