@@ -19,9 +19,16 @@ class _StaffRecordedRecognitionView extends StatefulWidget {
 class _StaffRecordedRecognitionViewState
     extends State<_StaffRecordedRecognitionView> {
   StaffRecognitionRecord? _selected;
+  StaffRecognitionRecord? _decision;
+  final _decisionKey=GlobalKey<_RecognitionDecisionPaneState>();
   ({StaffRecognitionCursor after, int page})? _returnPage;
 
   bool _back() {
+    if(_decision!=null){
+      _decisionKey.currentState?._retire();
+      setState((){_decision=null;_selected=null;});
+      return true;
+    }
     if (_selected == null) return false;
     setState(() => _selected = null);
     return true;
@@ -36,7 +43,15 @@ class _StaffRecordedRecognitionViewState
     final runtime = widget.runtime;
     final school = widget.school;
     final student = widget.student;
-    if (!school.canReadStaffRecognition) return const SizedBox.shrink();
+    if (!school.canReadStaffRecognition){
+      _decisionKey.currentState?._retire();
+      return const SizedBox.shrink();
+    }
+    final decision=_decision;
+    if(decision!=null){
+      return _RecognitionDecisionPane(key:_decisionKey,school:school,selected:decision,runtime:runtime,
+        onBack:(){_decisionKey.currentState?._retire();if(mounted)setState((){_decision=null;_selected=null;});});
+    }
     if (selected != null) {
       return _WorkspacePager<StaffRecognitionRecord, Never>(
         key: ObjectKey(selected),
@@ -61,7 +76,11 @@ class _StaffRecordedRecognitionViewState
             ),
             if (firstReleased != null)
               Text('First released on: ${_recognitionDate(firstReleased)}'),
-            const Text('Private staff record. No changes can be made here.'),
+            if(runtime.directory.canOpenRecognitionReview(school,record))
+              FilledButton(onPressed:()=>setState(()=>_decision=record),
+                child:const Text('Review exact recognition decision'))
+            else
+              const Text('Private staff record. No changes can be made here.'),
             Align(
               alignment: AlignmentDirectional.centerStart,
               child: OutlinedButton(
@@ -132,5 +151,144 @@ class _StaffRecordedRecognitionViewState
         },
       ),
     );
+  }
+}
+
+class _RecognitionDecisionPane extends StatefulWidget{
+  const _RecognitionDecisionPane({super.key,required this.school,required this.selected,
+    required this.runtime,required this.onBack});
+  final SchoolMembership school;
+  final StaffRecognitionRecord selected;
+  final WorkspaceRuntime runtime;
+  final VoidCallback onBack;
+  @override
+  State<_RecognitionDecisionPane> createState()=>_RecognitionDecisionPaneState();
+}
+class _RecognitionDecisionPaneState extends State<_RecognitionDecisionPane>{
+  late final _school=widget.school,_selected=widget.selected,_runtime=widget.runtime;
+  late final _session=_runtime.session;
+  late final _generation=_session.generation,_epoch=_session.protectedReadEpoch;
+  AccessLease? _lease;
+  CancelToken? _request;
+  VoidCallback? _cleanup;
+  Timer? _expiry;
+  ReviewedRecognitionDecision? _review;
+  RecognitionReviewOutcome? _outcome;
+  bool _retired=false,_failed=false,_confirmed=false;
+  bool get _scope=>mounted&&!_retired&&identical(widget.school,_school)&&identical(widget.selected,_selected)&&
+    identical(widget.runtime,_runtime)&&_session.generation==_generation&&_session.protectedReadEpoch==_epoch&&
+    _runtime.directory.canOpenRecognitionReview(_school,_selected);
+  bool get _current=>_scope&&_lease!=null&&_session.isCurrentBearer(_lease!);
+  bool _owns(CancelToken request)=>_current&&identical(_request,request)&&!request.isCancelled;
+  void _retire(){
+    if(_retired)return;
+    _retired=true;_request?.cancel();_request=null;_review?.forget();_review=null;
+    _confirmed=false;_outcome=null;_expiry?.cancel();_expiry=null;_cleanup?.call();_cleanup=null;_lease=null;
+  }
+  void _changed(){if(mounted&&!_retired&&(!_scope||(_lease!=null&&!_current)))setState(_retire);}
+  @override
+  void initState(){
+    super.initState();_session.addListener(_changed);
+    WidgetsBinding.instance.addPostFrameCallback((_)=>_open());
+  }
+  @override
+  void didUpdateWidget(covariant _RecognitionDecisionPane oldWidget){
+    super.didUpdateWidget(oldWidget);if(!_scope){_retire();}
+  }
+  @override
+  void dispose(){_session.removeListener(_changed);_retire();super.dispose();}
+  void _close(){_retire();widget.onBack();}
+  Future<void> _open()async{
+    if(!_scope||_request!=null)return;
+    final request=CancelToken();setState(()=>_request=request);
+    ReviewedRecognitionDecision? review;
+    try{
+      final lease=await _session.access();
+      if(!_scope||!identical(_request,request)||!_session.isCurrentBearer(lease))throw const NoWorkspaceSession();
+      _lease=lease;
+      _cleanup=_session.registerAccessCleanup(lease,(){if(mounted&&!_retired)setState(_retire);});
+      _expiry=Timer.periodic(const Duration(milliseconds:250),(_)=>_changed());
+      review=await _runtime.directory.openRecognitionReview(_school,_selected,lease,cancel:request);
+    }catch(_){/* No eligible current reviewer action. */}
+    if(!_owns(request)){
+      review?.forget();
+      if(mounted&&!_retired&&identical(_request,request)){setState(_retire);}
+      return;
+    }
+    setState((){_review=review;_request=null;_failed=review==null;});
+  }
+  Future<void> _prepare(RecognitionReviewChoice choice)async{
+    final review=_review;
+    if(!_current||review==null||review.choice!=null||_request!=null||_outcome!=null)return;
+    final request=CancelToken();setState(()=>_request=request);
+    try{
+      await _runtime.directory.prepareRecognitionReview(_school,review,choice,cancel:request);
+    }catch(_){
+      if(_owns(request)){setState(_retire);}
+      return;
+    }
+    if(!_owns(request))return;
+    setState((){_request=null;_confirmed=false;});
+  }
+  Future<void> _submit({required bool check})async{
+    final review=_review;
+    if(!_current||review==null||_request!=null||
+        (check?(_outcome!=RecognitionReviewOutcome.uncertain||!review.mayCheck):
+          (!_confirmed||_outcome!=null||!_runtime.directory.canConfirmRecognitionReview(_school,review)))){
+      return;
+    }
+    final request=CancelToken();setState((){_request=request;_confirmed=false;});
+    final outcome=check
+      ?await _runtime.directory.checkRecognitionReview(_school,review,cancel:request)
+      :await _runtime.directory.confirmRecognitionReview(_school,review,confirmed:true,cancel:request);
+    if(!_owns(request)||!identical(_review,review))return;
+    setState((){
+      _request=null;_outcome=outcome;
+      if(outcome!=RecognitionReviewOutcome.uncertain||!review.mayCheck){review.forget();_review=null;}
+    });
+  }
+  @override
+  Widget build(BuildContext context){
+    if(_lease!=null&&!_current){_retire();}
+    if(_retired){
+      return ListView(padding:const EdgeInsets.all(16),children:[
+        const _Heading('Recognition decision review closed','Return for a fresh exact record review.'),
+        TextButton(onPressed:_close,child:const Text('Return to recorded recognition')),
+      ]);
+    }
+    final review=_review,record=review?.record,choice=review?.choice,busy=_request!=null;
+    return ListView(padding:const EdgeInsets.all(16),children:[
+      const _Heading('Private recognition review','Review only · no release'),
+      if(busy)const LinearProgressIndicator(semanticsLabel:'Checking exact reviewer authority'),
+      if(_failed)const Text('Current recognition reviewer authority and placement could not be verified. No decision is offered.'),
+      if(review!=null&&record!=null&&_outcome==null&&!busy)...[
+        Text(record.title),
+        Text('${record.kind.label} · ${record.state.label}'),
+        Text('Recorded placement: ${record.year} · ${record.classLabel}${record.section.isEmpty?'':' · Section ${record.section}'}'),
+        Text('Recorded on: ${record.recordedOn.toIso8601String().split('T').first}'),
+        if(choice==null)...[
+          FilledButton(onPressed:()=>_prepare(RecognitionReviewChoice.approve),child:const Text('Review approval')),
+          OutlinedButton(onPressed:()=>_prepare(RecognitionReviewChoice.decline),child:const Text('Review decline')),
+        ]else...[
+          Text('Selected decision: ${choice.label}'),
+          const Text('This is a private reviewer decision only. Nothing is released to learners or families.'),
+          CheckboxListTile(value:_confirmed,onChanged:(value){if(_current)setState(()=>_confirmed=value==true);},
+            title:const Text('Confirm this exact recognition decision once')),
+          FilledButton(onPressed:_confirmed&&_runtime.directory.canConfirmRecognitionReview(_school,review)
+            ?()=>_submit(check:false):null,child:const Text('Save recognition decision once')),
+        ],
+      ],
+      if(_outcome!=null)...[
+        Semantics(liveRegion:true,child:Text(switch(_outcome!){
+          RecognitionReviewOutcome.recorded=>'Exact review receipt and current saved decision matched. Nothing was released.',
+          RecognitionReviewOutcome.observed=>'Exact chosen state observed for the known record. This does not establish who saved it.',
+          RecognitionReviewOutcome.notSent=>'No decision request was sent. Return for fresh review.',
+          RecognitionReviewOutcome.uncertain=>'Recognition decision could not be verified. Do not resend or choose the opposite decision.',
+        })),
+        if(_outcome==RecognitionReviewOutcome.uncertain&&review?.mayCheck==true&&!busy)
+          OutlinedButton(onPressed:()=>_submit(check:true),child:const Text('Check exact recognition without saving')),
+      ],
+      TextButton(onPressed:_close,child:const Text('Return to recorded recognition')),
+    ]);
   }
 }

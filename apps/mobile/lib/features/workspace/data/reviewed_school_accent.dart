@@ -300,3 +300,137 @@ extension ReviewedSchoolAccentDirectory on SchoolDirectory {
   }
   return (identity:encoding==null||encoding=='identity',length:length==null?null:int.parse(length));
 }
+
+
+/// Exact read-only school branding facts. These values never imply delivery.
+typedef SchoolBrandingMetadata = ({
+  String color,String timezone,String locale,bool publicEnabled,int revision,
+});
+
+final class CurrentSchoolBrandingMetadata {
+  CurrentSchoolBrandingMetadata._(this._session,this._lease,this._state);
+  final WorkspaceSession _session;
+  AccessLease? _lease;
+  SchoolBrandingMetadata? _state;
+  void Function()? _cleanup;
+  SchoolBrandingMetadata? get current{
+    final lease=_lease;
+    if(lease==null||!_session.isCurrentBearer(lease)){forget();}
+    return _state;
+  }
+  void forget(){
+    _lease=null;_state=null;_cleanup?.call();_cleanup=null;
+  }
+}
+
+extension CurrentSchoolBrandingMetadataDirectory on SchoolDirectory {
+  /// Independent observation only; no access to the accent mutation fence.
+  Future<CurrentSchoolBrandingMetadata> readCurrentSchoolBrandingMetadata(
+    SchoolMembership school,AccessLease lease,{required CancelToken cancel,
+  })async{
+    final scope=_accentScope(school);
+    _comparisonId(school.id);
+    bool current()=>!cancel.isCancelled&&_session.phase==SessionPhase.signedIn&&
+      !_session.protectedReadsSuspended&&_session.isCurrentBearer(lease)&&
+      school.permissions.contains(_accentGrant)&&scope==_accentScope(school);
+    if(!current())throw _forbidden;
+    final request=CancelToken();
+    CancelToken? forward=request;
+    unawaited(cancel.whenCancel.then<void>((_)=>forward?.cancel()));
+    void Function()? unregister;
+    void requireCurrent(){
+      if(request.isCancelled||!current())throw _forbidden;
+    }
+    Future<String> read(String path,int bound)async{
+      ResponseBody? remaining;
+      try{
+        requireCurrent();
+        final reply=await _dio.get<ResponseBody>(path,cancelToken:request,
+          options:Options(responseType:ResponseType.stream,followRedirects:false,
+            receiveDataWhenStatusError:false,validateStatus:(status)=>status==200,
+            headers:{'Authorization':'Bearer ${lease.token}','Accept':'application/json','Cache-Control':'no-store'}));
+        remaining=reply.data;requireCurrent();
+        final body=remaining,envelope=_classCreationEnvelope(reply.headers,bound);
+        if(body==null||reply.statusCode!=200)throw _invalid;
+        if(path!='/api/v1/me/schools')_schoolAccentEnvelope(reply.headers);
+        remaining=null;
+        final raw=await readBoundedUtf8Body(body.stream,maxBytes:bound,ensureCurrent:requireCurrent,
+          abort:request.cancel,cancellation:request.whenCancel);
+        if(envelope.identity&&envelope.length!=null&&utf8.encode(raw).length!=envelope.length)throw _invalid;
+        requireCurrent();return raw;
+      }on DioException catch(error){
+        if(!current())throw _forbidden;
+        throw switch(error.response?.statusCode){401=>_signedOut,403||404=>_forbidden,_=>_unavailable};
+      }on FormatException{throw _invalid;}
+      finally{
+        if(remaining case final body?){
+          if(!request.isCancelled)request.cancel();
+          unawaited(_detachClassNoticeCreationBody(body));
+        }
+      }
+    }
+    Future<void> member()async{
+      final wire=_StaffCategoryWire(await read('/api/v1/me/schools',1024*1024));
+      final rows=<SchoolMembership>[];
+      wire._require(0x5b);
+      if(!wire._take(0x5d)){
+        do{
+          if(rows.length>=400)throw _invalid;
+          rows.add(SchoolMembership.fromJson(wire._object(4,(name)=>switch(name){
+            'id'||'slug'||'displayName'=>wire._string(),
+            'permissions'=>(() {
+              final values=<String>{};wire._require(0x5b);
+              if(!wire._take(0x5d)){
+                do{if(values.length>=512||!values.add(wire._string()))throw _invalid;}
+                while(wire._take(0x2c));
+                wire._require(0x5d);
+              }
+              return values.toList();
+            })(),_=>throw _invalid,
+          })));
+        }while(wire._take(0x2c));
+        wire._require(0x5d);
+      }
+      wire._end();
+      final exact=rows.where((row)=>row.id==school.id);
+      if(rows.map((row)=>_comparisonId(row.id)).toSet().length!=rows.length||
+        exact.length!=1||exact.single.slug.value!=school.slug.value||
+        exact.single.displayName!=school.displayName||!exact.single.permissions.contains(_accentGrant)){
+        throw _forbidden;
+      }
+      requireCurrent();
+    }
+    Future<SchoolBrandingMetadata> fetch()async{
+      await member();
+      final wire=_StaffCategoryWire(await read('/api/v1/schools/${school.id}/branding/accent',_accentWireBound));
+      final row=wire._object(8,(name)=>switch(name){
+        'schoolId'||'slug'||'displayName'||'brandColor'||'timezone'||'locale'=>wire._string(),
+        'publicEnabled'=>wire._boolean(),'brandRevision'=>wire._revision(),_=>throw _invalid,
+      });
+      wire._end();
+      final color=_field(row,'brandColor',7),revision=row['brandRevision'] as int;
+      if(row['schoolId']!=school.id||_comparisonId(row['schoolId'])!=school.id||
+        _field(row,'slug',63)!=school.slug.value||_field(row,'displayName',160)!=school.displayName||
+        !reviewedSchoolAccentColor(color)||revision>_accentMaxRevision){
+        throw _invalid;
+      }
+      final result=(color:color,timezone:_field(row,'timezone',64),locale:_field(row,'locale',35),
+        publicEnabled:row['publicEnabled'] as bool,revision:revision);
+      await member();requireCurrent();
+      return result;
+    }
+    try{
+      unregister=_session.registerAccessCleanup(lease,request.cancel);
+      final result=await Future.any<SchoolBrandingMetadata>([
+        fetch(),request.whenCancel.then<SchoolBrandingMetadata>((_)=>throw _unavailable),
+      ]).timeout(const Duration(seconds:30),onTimeout:(){request.cancel();throw _unavailable;});
+      requireCurrent();
+      final metadata=CurrentSchoolBrandingMetadata._(_session,lease,result);
+      try{
+        metadata._cleanup=_session.registerAccessCleanup(lease,metadata.forget);
+        requireCurrent();
+        return metadata;
+      }catch(_){metadata.forget();rethrow;}
+    }finally{forward=null;unregister?.call();}
+  }
+}

@@ -66,6 +66,11 @@ class _StudentPlacementsView extends StatelessWidget {
                     child: const Text('View graduation record'),
                   ),
                 ),
+              if (school.canReadPlacementProvenance && data.length >= 2)
+                _KnownPlacementPromotionLinkAction(
+                  key: ValueKey(('known-promotion-link',student,data)),
+                  school:school,student:student,rows:data,runtime:runtime,
+                ),
               if (school.canReviewStaffHostelTransfer)
                 _StaffHostelTransferAction(
                   key: ObjectKey(student),
@@ -619,5 +624,108 @@ class _StaffHostelTransferActionState
           ),
       ],
     );
+  }
+}
+
+
+/// Uses only the rows the existing history already returned; never loads target candidates.
+class _KnownPlacementPromotionLinkAction extends StatefulWidget{
+  const _KnownPlacementPromotionLinkAction({super.key,required this.school,required this.student,
+    required this.rows,required this.runtime});
+  final SchoolMembership school;
+  final StudentPlacementLink student;
+  final List<StudentPlacement> rows;
+  final WorkspaceRuntime runtime;
+  @override
+  State<_KnownPlacementPromotionLinkAction> createState()=>_KnownPlacementPromotionLinkActionState();
+}
+
+class _KnownPlacementPromotionLinkActionState extends State<_KnownPlacementPromotionLinkAction>{
+  late final _session=widget.runtime.session;
+  late final _generation=_session.generation,_epoch=_session.protectedReadEpoch;
+  late final _school=widget.school,_student=widget.student,_runtime=widget.runtime,_rows=widget.rows;
+  bool _opened=false,_closed=false,_failed=false;
+  StudentPlacement? _source,_target;
+  AccessLease? _lease;
+  CancelToken? _request;
+  VoidCallback? _cleanup;
+  Timer? _expiry;
+  KnownPlacementPromotionLink? _record;
+  bool get _scope=>mounted&&!_closed&&identical(widget.school,_school)&&identical(widget.student,_student)&&
+    identical(widget.runtime,_runtime)&&identical(widget.rows,_rows)&&_school.canReadPlacementProvenance&&
+    _session.phase==SessionPhase.signedIn&&!_session.protectedReadsSuspended&&
+    _session.generation==_generation&&_session.protectedReadEpoch==_epoch;
+  bool get _current=>_scope&&_lease!=null&&_session.isCurrentBearer(_lease!);
+  void _retire(){
+    _closed=true;_opened=false;_source=null;_target=null;_lease=null;_record=null;_failed=false;
+    _request?.cancel();_request=null;_cleanup?.call();_cleanup=null;_expiry?.cancel();_expiry=null;
+  }
+  void _changed(){if(mounted&&!_closed&&(!_scope||(_lease!=null&&!_current)))setState(_retire);}
+  @override
+  void initState(){super.initState();_session.addListener(_changed);}
+  @override
+  void didUpdateWidget(covariant _KnownPlacementPromotionLinkAction oldWidget){
+    super.didUpdateWidget(oldWidget);if(!_scope||(_lease!=null&&!_current))_retire();
+  }
+  @override
+  void dispose(){_session.removeListener(_changed);_retire();super.dispose();}
+  Future<void> _open()async{
+    if(!_scope||_request!=null||_opened)return;
+    final request=CancelToken();setState(()=>_request=request);
+    try{
+      final lease=await _session.access();
+      if(!_scope||!identical(_request,request)||request.isCancelled||!_session.isCurrentBearer(lease))throw const NoWorkspaceSession();
+      _lease=lease;
+      _cleanup=_session.registerAccessCleanup(lease,(){if(mounted&&!_closed)setState(_retire);});
+      _expiry=Timer.periodic(const Duration(seconds:1),(_){if(!_current)_changed();});
+      setState((){_opened=true;_request=null;});
+    }catch(_){if(mounted&&identical(_request,request))setState(_retire);}
+  }
+  Future<void> _check()async{
+    final source=_source,target=_target,lease=_lease;
+    if(!_current||source==null||target==null||identical(source,target)||lease==null||_request!=null||_record!=null||_failed)return;
+    final request=CancelToken();setState(()=>_request=request);
+    KnownPlacementPromotionLink? record;
+    try{
+      record=await _runtime.directory.readKnownPlacementPromotionLink(_school,_student,source,target,lease,cancel:request);
+    }catch(_){
+      if(_current&&identical(_request,request)&&!request.isCancelled){
+        setState((){_failed=true;_request=null;_source=null;_target=null;});
+      }
+      return;
+    }
+    if(!_current||!identical(_request,request)||request.isCancelled||!identical(_source,source)||!identical(_target,target))return;
+    setState((){_request=null;_record=record;});
+  }
+  String _label(StudentPlacement row)=>'${row.yearLabel} · ${row.classLabel} · Section ${row.section}';
+  @override
+  Widget build(BuildContext context){
+    if(!_scope||(_lease!=null&&!_current)){if(!_closed)_retire();return const SizedBox.shrink();}
+    if(!_opened)return OutlinedButton(onPressed:_request==null?_open:null,child:const Text('Check recorded promotion link'));
+    final source=_source,target=_target,record=_record;
+    return Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+      const Text('Compare two already recorded placements for this learner. No destination discovery, enrollment or eligibility is implied.'),
+      if(_failed)const Text('The exact pair could not be verified. Refresh placement history for a new selection.')
+      else if(source==null)...[
+        const Text('Select the known source placement:'),
+        for(final row in _rows)
+          TextButton(onPressed:()=>setState(()=>_source=row),child:Text('Source: ${_label(row)}')),
+      ]else if(target==null)...[
+        Text('Selected source: ${_label(source)}'),
+        const Text('Select the known target placement:'),
+        for(final row in _rows)
+          if(!identical(row,source))
+            TextButton(onPressed:()=>setState(()=>_target=row),child:Text('Target: ${_label(row)}')),
+      ]else ...[
+        Text('Selected source: ${_label(source)}'),
+        Text('Selected target: ${_label(target)}'),
+        if(record==null)
+          FilledButton(onPressed:_request==null?_check:null,child:const Text('Check this exact pair'))
+        else Text(record.recordedAt??'No matching stored promotion record was observed.'),
+        if(record!=null)const Text('This is a recorded fact only. It is not an effective enrollment date.'),
+      ],
+      if(_request!=null)const LinearProgressIndicator(semanticsLabel:'Checking exact pair'),
+      TextButton(onPressed:()=>setState(_retire),child:const Text('Close promotion link check')),
+    ]);
   }
 }

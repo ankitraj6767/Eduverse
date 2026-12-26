@@ -5,6 +5,7 @@ enum _LeaveScreen {
   categories,
   form,
   reviewSubmit,
+  recordedObservation,
   requests,
   knownReference,
   detail,
@@ -36,7 +37,9 @@ class _StaffLeaveViewState extends State<_StaffLeaveView> {
   StaffLeaveWriteIssue? _error;
   CancelToken? _pending;
   bool _invalid = false;
-  bool _retrying = false;
+  StaffLeaveRecordedObservation? _observation;
+  Timer? _observationExpiry;
+  bool _observedAttempt=false;
   String? _confirmed;
 
   void _clearDraft() {
@@ -45,11 +48,25 @@ class _StaffLeaveViewState extends State<_StaffLeaveView> {
     _invalid = false;
     _category = null;
     _review = null;
-    _retrying = false;
   }
 
+  void _closeObservation(){
+    final owner=_observation;
+    _observation=null;
+    _observationExpiry?.cancel();_observationExpiry=null;
+    _observedAttempt=false;owner?.forget();
+  }
+  void _retireObservation(){
+    if(!mounted||_observation==null)return;
+    setState((){
+      _pending?.cancel();_pending=null;_closeObservation();_clearDraft();
+      _request=null;_confirmed=null;_error=null;
+      _stage=_LeaveScreen.recordedObservation;
+    });
+  }
   @override
   void dispose() {
+    _closeObservation();
     _pending?.cancel();
     _start.dispose();
     _end.dispose();
@@ -60,12 +77,20 @@ class _StaffLeaveViewState extends State<_StaffLeaveView> {
   }
 
   bool _back() {
+    if(_stage==_LeaveScreen.recordedObservation){
+      setState((){_pending?.cancel();_pending=null;_closeObservation();_clearDraft();_error=null;_access=null;_stage=_LeaveScreen.home;});
+      return true;
+    }
     if (_stage == _LeaveScreen.home && _error == null) return false;
     if (_pending != null) {
       _pending?.cancel();
+      if(_stage==_LeaveScreen.reviewSubmit&&_observation?.current==true){
+        // Keep this exact owner until its cancelled dispatch resolves unknown.
+        return true;
+      }
       setState(() {
         _pending = null;
-        _error = StaffLeaveWriteIssue.unconfirmed;
+        _error = _stage==_LeaveScreen.reviewSubmit?StaffLeaveWriteIssue.notSent:StaffLeaveWriteIssue.unconfirmed;
       });
       return true;
     }
@@ -89,12 +114,10 @@ class _StaffLeaveViewState extends State<_StaffLeaveView> {
           _clearDraft();
           _stage = _LeaveScreen.categories;
         case _LeaveScreen.reviewSubmit:
-          if (_retrying) {
-            _stage = _LeaveScreen.requests;
-          } else {
-            _review = null;
-            _stage = _LeaveScreen.form;
-          }
+          _review = null;
+          _stage = _LeaveScreen.form;
+        case _LeaveScreen.recordedObservation:
+          break;
         case _LeaveScreen.detail:
           _request = null;
           _confirmed = null;
@@ -139,15 +162,13 @@ class _StaffLeaveViewState extends State<_StaffLeaveView> {
         _access = null;
         _stage = _LeaveScreen.home;
       } else if (_stage == _LeaveScreen.reviewSubmit) {
-        if (issue == StaffLeaveWriteIssue.unconfirmed ||
-            issue == StaffLeaveWriteIssue.notSent) {
-          // Only a read-only inspection first. Retry remains an explicit
-          // confirmation with exactly the same sealed request.
-          _retrying = _review != null;
-        } else {
+        if(issue==StaffLeaveWriteIssue.unconfirmed){
           _clearDraft();
+          _stage=_LeaveScreen.recordedObservation;
+        }else{
+          _closeObservation();_clearDraft();
+          _stage = _LeaveScreen.requests;
         }
-        _stage = _LeaveScreen.requests;
       } else {
         _stage = _request == null ? _LeaveScreen.requests : _LeaveScreen.detail;
       }
@@ -178,13 +199,13 @@ class _StaffLeaveViewState extends State<_StaffLeaveView> {
       _start.clear();
       _end.clear();
     });
-    bool current() =>
+    bool owns() =>
         mounted &&
         identical(token, _pending) &&
-        !token.isCancelled &&
         session.generation == account &&
         session.protectedReadEpoch == epoch &&
         !session.protectedReadsSuspended;
+    bool current()=>owns()&&!token.isCancelled;
     try {
       final saved = opening
           ? await runtime.directory.submitReviewedStaffLeave(
@@ -192,6 +213,15 @@ class _StaffLeaveViewState extends State<_StaffLeaveView> {
               access,
               review!,
               cancel: token,
+              onDispatched:(owner){
+                if(!current()){owner.forget();throw StateError('Leave review scope closed');}
+                _closeObservation();
+                _observation=owner;
+                _observationExpiry=Timer.periodic(const Duration(milliseconds:250),(_){
+                  if(!owner.current){owner.forget();_retireObservation();}
+                });
+              },
+              onObservationRetired:_retireObservation,
             )
           : await runtime.directory.withdrawReviewedStaffLeave(
               widget.school,
@@ -202,6 +232,7 @@ class _StaffLeaveViewState extends State<_StaffLeaveView> {
       if (!current()) return;
       setState(() {
         _pending = null;
+        _closeObservation();
         _clearDraft();
         _request = saved;
         _confirmed = opening
@@ -210,10 +241,10 @@ class _StaffLeaveViewState extends State<_StaffLeaveView> {
         _stage = _LeaveScreen.detail;
       });
     } on StaffLeaveWriteFailure catch (failure) {
-      if (!current()) return;
+      if (!owns()) return;
       _failed(failure.issue);
     } catch (_) {
-      if (!current()) return;
+      if (!owns()) return;
       _failed(StaffLeaveWriteIssue.unconfirmed);
     }
   }
@@ -222,6 +253,11 @@ class _StaffLeaveViewState extends State<_StaffLeaveView> {
     setState(() {
       _pending = null;
       _error = issue;
+      if(issue==StaffLeaveWriteIssue.unconfirmed&&_stage==_LeaveScreen.reviewSubmit){
+        _clearDraft();
+      }else if(_stage==_LeaveScreen.reviewSubmit){
+        _closeObservation();
+      }
       if (issue == StaffLeaveWriteIssue.denied ||
           issue == StaffLeaveWriteIssue.signedOut ||
           issue == StaffLeaveWriteIssue.stale) {
@@ -241,6 +277,7 @@ class _StaffLeaveViewState extends State<_StaffLeaveView> {
       _LeaveScreen.categories => _categories(access),
       _LeaveScreen.form => _form(),
       _LeaveScreen.reviewSubmit => _reviewSubmit(),
+      _LeaveScreen.recordedObservation => _recordedObservation(),
       _LeaveScreen.requests => _requests(access),
       _LeaveScreen.knownReference => _knownReference(access),
       _LeaveScreen.detail => _detail(access, _request!),
@@ -431,15 +468,13 @@ class _StaffLeaveViewState extends State<_StaffLeaveView> {
       count: 4,
       item: (context, index) => switch (index) {
         0 => _Heading(
-          _retrying ? 'Review unchanged leave request' : 'Review staff leave',
+          'Review staff leave',
           '${widget.school.displayName} · ${review.category.label} '
           '(${review.category.code})',
         ),
         1 => _LeaveDates(review.startsOn, review.endsOn),
         2 => Text(
-          _retrying
-              ? 'This sends the same category, dates and request reference as before.'
-              : 'Confirm to send only this category and date range to the school for review.',
+          'Confirm to send only this category and date range to the school for review.',
         ),
         _ => Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -447,21 +482,49 @@ class _StaffLeaveViewState extends State<_StaffLeaveView> {
             FilledButton(
               onPressed: _send,
               child: Text(
-                _retrying
-                    ? 'Retry same leave request'
-                    : 'Confirm leave request',
+                'Confirm leave request',
               ),
             ),
             TextButton(
               onPressed: _back,
               child: Text(
-                _retrying ? 'Back to my leave requests' : 'Edit leave dates',
+                'Edit leave dates',
               ),
             ),
           ],
         ),
       },
     );
+  }
+
+  Future<void> _observeRecorded()async{
+    final owner=_observation;
+    if(owner==null||!owner.mayCheck||_pending!=null)return;
+    final token=CancelToken();
+    setState(()=>_pending=token);
+    await widget.runtime.directory.observeRecordedStaffLeave(widget.school,owner,cancel:token);
+    if(!mounted||!identical(_observation,owner)||!identical(_pending,token)||!owner.current)return;
+    setState((){_pending=null;_observedAttempt=true;});
+  }
+  Widget _recordedObservation(){
+    final owner=_observation,row=owner?.observed;
+    return ListView(padding:const EdgeInsets.all(16),children:[
+      const _Heading('Exact recorded leave observation','Read only · no new request'),
+      if(row!=null)...[
+        Text(row.categoryLabel),
+        _LeaveDates(row.startsOn,row.endsOn),
+        Text(row.state.label),
+        const Text('A matching recorded leave was observed. This does not establish which attempt saved it.'),
+      ]else...[
+        Text(owner==null?'The exact observation is no longer available in this session.':
+          _observedAttempt?'No matching recorded leave could be verified. This does not establish that nothing was saved.':
+          'Check only the exact retained request. No new leave request will be sent.'),
+        if(owner?.mayCheck==true)
+          FilledButton(onPressed:_observeRecorded,child:const Text('Observe exact recorded leave')),
+      ],
+      const Text('Do not resend an unconfirmed request.'),
+      TextButton(onPressed:_back,child:const Text('Return to leave home')),
+    ]);
   }
 
   Widget _requests(StaffLeaveAccess access) {
@@ -476,7 +539,7 @@ class _StaffLeaveViewState extends State<_StaffLeaveView> {
       signOut: runtime.session.signOut,
       errorTitle: 'Leave requests could not be loaded',
       content: (data, page, first, next) => _List(
-        count: data.rows.length + 4,
+        count: data.rows.length + 3,
         item: (context, index) {
           if (index == 0) {
             return _Heading('My leave requests', widget.school.displayName);
@@ -495,22 +558,6 @@ class _StaffLeaveViewState extends State<_StaffLeaveView> {
                   ? 'No leave requests are listed on this page.'
                   : null,
               onNext: data.next == null ? null : () => next(data.next!),
-            );
-          }
-          if (index == data.rows.length + 3) {
-            if (!_retrying || _review == null) return const SizedBox.shrink();
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'If you still cannot confirm the leave request, review and retry the unchanged submission.',
-                ),
-                OutlinedButton(
-                  onPressed: () =>
-                      setState(() => _stage = _LeaveScreen.reviewSubmit),
-                  child: const Text('Review unchanged leave request'),
-                ),
-              ],
             );
           }
           final row = data.rows[index - 2];
@@ -561,7 +608,7 @@ class _StaffLeaveViewState extends State<_StaffLeaveView> {
                 ? const SizedBox.shrink()
                 : Semantics(liveRegion: true, child: Text(_confirmed!)),
           _ =>
-            !row.canWithdraw || _retrying
+            !row.canWithdraw
                 ? const SizedBox.shrink()
                 : Align(
                     alignment: AlignmentDirectional.centerStart,
@@ -623,7 +670,8 @@ class _StaffLeaveViewState extends State<_StaffLeaveView> {
       ),
       StaffLeaveWriteIssue.unconfirmed => (
         'The leave change could not be confirmed',
-        'The school may have received it. Check the current school records before trying again.',
+        opening?'The school may have received it. Only the exact recorded observation can check this request; do not resend.':
+          'The school may have received it. Check the current school records before trying again.',
       ),
     };
     return Semantics(
@@ -639,7 +687,7 @@ class _StaffLeaveViewState extends State<_StaffLeaveView> {
           else
             (
               opening
-                  ? 'Check my leave requests'
+                  ? (issue==StaffLeaveWriteIssue.unconfirmed?'Check exact recorded leave without sending':'Check my leave requests')
                   : 'Check current leave request',
               _recheckAfterWrite,
             ),

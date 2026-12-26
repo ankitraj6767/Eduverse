@@ -164,8 +164,13 @@ extension StaffCurriculumDirectory on SchoolDirectory {
   Future<void> _proveCurriculum(
     SchoolMembership school,
     _CurriculumScope scope,
-    CancelToken? cancel,
-  ) async {
+    CancelToken? cancel, {
+    AccessLease? publicationLease,
+  }) async {
+    if(publicationLease!=null){
+      await _proveWithdrawalCatalogue(school,scope,publicationLease,cancel);
+      return;
+    }
     if (!school.canReadCurriculumObjectives ||
         scope != _curriculumScope(school)) {
       throw _forbidden;
@@ -190,11 +195,13 @@ extension StaffCurriculumDirectory on SchoolDirectory {
   Future<List<CurriculumYear>> curriculumYears(
     SchoolMembership school, {
     CancelToken? cancel,
+    bool publicationOnly=false,
   }) async {
+    final publicationLease=publicationOnly?await _session.access():null;
     final scope = _curriculumScope(school);
-    await _proveCurriculum(school, scope, cancel);
+    await _proveCurriculum(school, scope, cancel,publicationLease:publicationLease);
     final rows = await academicYears(school, cancel: cancel);
-    await _proveCurriculum(school, scope, cancel);
+    await _proveCurriculum(school, scope, cancel,publicationLease:publicationLease);
     return List.unmodifiable(
       rows.map((year) {
         _curriculumLabel(year.label, 100);
@@ -207,10 +214,12 @@ extension StaffCurriculumDirectory on SchoolDirectory {
     SchoolMembership school,
     CurriculumYear year, {
     CancelToken? cancel,
+    bool publicationOnly=false,
   }) async {
-    await _proveCurriculum(school, year._scope, cancel);
+    final publicationLease=publicationOnly?await _session.access():null;
+    await _proveCurriculum(school, year._scope, cancel,publicationLease:publicationLease);
     final rows = await academicClasses(school, year._year, cancel: cancel);
-    await _proveCurriculum(school, year._scope, cancel);
+    await _proveCurriculum(school, year._scope, cancel,publicationLease:publicationLease);
     return List.unmodifiable(
       rows.map((course) {
         _curriculumLabel(course.label, 100);
@@ -224,9 +233,11 @@ extension StaffCurriculumDirectory on SchoolDirectory {
     SchoolMembership school,
     CurriculumClass course, {
     CancelToken? cancel,
+    bool publicationOnly=false,
   }) async {
+    final publicationLease=publicationOnly?await _session.access():null;
     final year = course.year;
-    await _proveCurriculum(school, year._scope, cancel);
+    await _proveCurriculum(school, year._scope, cancel,publicationLease:publicationLease);
     final rows = await _get(
       '${_curriculumYear(school, year)}/terms',
       cancel: cancel,
@@ -236,7 +247,7 @@ extension StaffCurriculumDirectory on SchoolDirectory {
         rows.map((row) => row._key).toSet().length != rows.length) {
       throw _invalid;
     }
-    await _proveCurriculum(school, year._scope, cancel);
+    await _proveCurriculum(school, year._scope, cancel,publicationLease:publicationLease);
     return rows;
   }
 
@@ -245,10 +256,12 @@ extension StaffCurriculumDirectory on SchoolDirectory {
     CurriculumClass course,
     CurriculumTerm term, {
     CancelToken? cancel,
+    bool publicationOnly=false,
   }) async {
+    final publicationLease=publicationOnly?await _session.access():null;
     final year = course.year;
     if (!identical(term.year, year)) throw _forbidden;
-    await _proveCurriculum(school, year._scope, cancel);
+    await _proveCurriculum(school, year._scope, cancel,publicationLease:publicationLease);
     final rows = await _get(
       '${_curriculumYear(school, year)}/subjects',
       cancel: cancel,
@@ -259,7 +272,7 @@ extension StaffCurriculumDirectory on SchoolDirectory {
         rows.map((row) => row.code).toSet().length != rows.length) {
       throw _invalid;
     }
-    await _proveCurriculum(school, year._scope, cancel);
+    await _proveCurriculum(school, year._scope, cancel,publicationLease:publicationLease);
     return rows;
   }
 

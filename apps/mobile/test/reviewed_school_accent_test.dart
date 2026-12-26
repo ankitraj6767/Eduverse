@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:eduverse_mobile/app/eduverse_app.dart';
@@ -25,6 +27,7 @@ Map<String,Object?> _state({int revision=3,String color=_old,bool published=true
 
 void main(){
   late WorkspaceSession session;
+  late FakeAuth auth;
   late SchoolDirectory directory;
   late Dio dio;
   late DirectoryAdapter adapter;
@@ -38,7 +41,7 @@ void main(){
   setUp(()async{
     denied=false;duplicate=false;lost=false;lateLoss=false;rotate=false;
     wireFault=null;wireMethod=null;wrongReceipt=null;hold=null;started=null;puts=0;clock=now;state=_state();
-    final auth=FakeAuth()..onRefresh=(_)=>issued('access-rotated',expires:600);
+    auth=FakeAuth()..onRefresh=(_)=>issued('access-rotated',expires:600);
     session=WorkspaceSession(auth,MemoryVault(),now:()=>clock);
     dio=Dio(BaseOptions(baseUrl:'https://api.example.test'));
     dio.interceptors.add(InterceptorsWrapper(onResponse:(r,h){
@@ -271,4 +274,175 @@ void main(){
     expect(await confirm(intent),ReviewedSchoolAccentOutcome.notSent);
     expect(puts,1);
   });
+
+  test('explicit metadata read preserves exact case/timezone and max revision without mutation proof',()async{
+    state={..._state(revision:9007199254740991,published:false),'locale':'en-in','timezone':'Asia/Kolkata'};
+    final lease=await session.access();
+    final meta=await directory.readCurrentSchoolBrandingMetadata(_school,lease,cancel:CancelToken());
+    expect(meta.current?.locale,'en-in');expect(meta.current?.timezone,'Asia/Kolkata');
+    expect(meta.current?.color,_old);expect(meta.current?.revision,9007199254740991);
+    expect(meta.current?.publicEnabled,isFalse);
+    expect(adapter.requests.map((r)=>r.path),[membershipPath,_path,membershipPath]);
+    expect(adapter.requests.every((r)=>r.method=='GET'&&r.headers['Authorization']=='Bearer ${lease.token}'),isTrue);
+    final start=adapter.requests.length;
+    meta.forget();expect(meta.current,isNull);
+    expect(adapter.requests.length,start);expect(puts,0);
+  });
+  test('metadata requires current unique literal membership and exact private closed eight fields',()async{
+    final noGrant=SchoolMembership.fromJson({..._member,'permissions':<String>[]});
+    final other=SchoolMembership.fromJson({..._member,'id':anotherSchoolId});
+    final lease=await session.access();
+    Future<CurrentSchoolBrandingMetadata> read([SchoolMembership? school])=>
+      directory.readCurrentSchoolBrandingMetadata(school??_school,lease,cancel:CancelToken());
+    await expectLater(read(noGrant),failure(DirectoryFailureKind.forbidden));
+    await expectLater(read(other),failure(DirectoryFailureKind.forbidden));
+    denied=true;await expectLater(read(),failure(DirectoryFailureKind.forbidden));
+    denied=false;duplicate=true;await expectLater(read(),throwsA(isA<DirectoryFailure>()));duplicate=false;
+    for(final invalid in [
+      {..._state(),'schoolId':anotherSchoolId},{..._state(),'slug':'other-school'},
+      {..._state(),'brandColor':'#123'},{..._state(),'publicEnabled':1},
+      {..._state(),'brandRevision':9007199254740992},{..._state(),'extra':'unsupported'},
+      {..._state()}..remove('locale'),
+    ]){
+      state=invalid;await expectLater(read(),throwsA(isA<DirectoryFailure>()));
+    }
+    state=_state();
+    for(final bad in ['cache','duplicate','age','encoding','length','oversize','range','media']){
+      wireFault=bad;await expectLater(read(),failure(DirectoryFailureKind.invalidResponse));
+    }
+    expect(puts,0);
+  });
+
+  test('late grant loss discards exact metadata even after a private point reply',()async{
+    var point=false;
+    final api=DirectoryAdapter((r){
+      if(r.path==membershipPath)return (200,[point?{..._member,'permissions':<String>[]}:_member]);
+      if(r.path==_path){point=true;return (200,_state());}
+      return (404,null);
+    });
+    dio.httpClientAdapter=api;
+    final lease=await session.access();
+    await expectLater(directory.readCurrentSchoolBrandingMetadata(_school,lease,cancel:CancelToken()),failure(DirectoryFailureKind.forbidden));
+    expect(api.requests.map((r)=>r.path),[membershipPath,_path,membershipPath]);
+    expect(api.requests.every((r)=>r.method=='GET'),isTrue);
+  });
+  test('recorded metadata owner forgets on bearer rotation and same token reuse, or raw lock',()async{
+    final lease=await session.access();
+    final first=await directory.readCurrentSchoolBrandingMetadata(_school,lease,cancel:CancelToken());
+    expect(first.current?.locale,'en-in');
+    auth.onRefresh=(_)=>issued('synthetic-metadata-replaced');
+    final rotated=await session.access(rejected:lease);
+    expect(first.current,isNull);
+    auth.onRefresh=(_)=>issued(lease.token);
+    final reused=await session.access(rejected:rotated);
+    expect(reused.token,lease.token);expect(first.current,isNull);
+    final next=await directory.readCurrentSchoolBrandingMetadata(_school,reused,cancel:CancelToken());
+    expect(next.current?.timezone,'Asia/Kolkata');
+    final epoch=session.suspendProtectedReads();
+    expect(next.current,isNull);
+    await session.resumeProtectedReads(epoch,revalidate:true);
+    expect(next.current,isNull);expect(puts,0);
+  });
+  test('independent metadata read never releases an unresolved accent send fence',()async{
+    final intent=prepare(await review());lost=true;
+    expect(await confirm(intent),ReviewedSchoolAccentOutcome.uncertain);expect(puts,1);
+    final lease=await session.access();
+    final start=adapter.requests.length;
+    final result=await directory.readCurrentSchoolBrandingMetadata(_school,lease,cancel:CancelToken());
+    expect(result.current?.color,_new);expect(result.current?.revision,4);
+    expect(adapter.requests.skip(start).map((r)=>r.path),[membershipPath,_path,membershipPath]);
+    expect(adapter.requests.skip(start).every((r)=>r.method=='GET'),isTrue);
+    result.forget();
+    await expectLater(review(),failure(DirectoryFailureKind.forbidden));
+    expect(await confirm(intent),ReviewedSchoolAccentOutcome.notSent);expect(puts,1);
+  });
+  for(final rotation in [true,false]){
+    test('held metadata body detaches on raw suspension or bearer rotation and same raw-text reuse: $rotation',()async{
+      final listening=Completer<void>(),detached=Completer<void>();
+      final stream=StreamController<Uint8List>(onListen:()=>listening.complete(),onCancel:()=>detached.complete());
+      final held=_HeldBrandingMetadataAdapter(stream);
+      dio.httpClientAdapter=held;
+      final lease=await session.access(),caller=CancelToken();
+      final pending=directory.readCurrentSchoolBrandingMetadata(_school,lease,cancel:caller);
+      final rejected=expectLater(pending,throwsA(isA<DirectoryFailure>()));
+      await listening.future.timeout(const Duration(seconds:2));
+      stream.add(Uint8List.fromList(utf8.encode('{"schoolId":')));
+      await Future<void>.delayed(Duration.zero);
+      int? epoch;
+      if(rotation){
+        auth.onRefresh=(_)=>issued('synthetic-rotated-metadata-access');
+        final rotated=await session.access(rejected:lease);
+        auth.onRefresh=(_)=>issued(lease.token);
+        final reused=await session.access(rejected:rotated);
+        expect(reused.token,lease.token);expect(session.isCurrentBearer(lease),isFalse);
+      }else{epoch=session.suspendProtectedReads();}
+      expect(held.requests.singleWhere((r)=>r.path==_path).cancelToken?.isCancelled,isTrue);
+      expect(caller.isCancelled,isFalse);
+      await detached.future.timeout(const Duration(seconds:2));
+      await rejected.timeout(const Duration(seconds:2));
+      stream.add(Uint8List.fromList(utf8.encode('"$schoolId"}')));
+      await stream.close().timeout(const Duration(seconds:2));
+      if(epoch!=null)await session.resumeProtectedReads(epoch,revalidate:true);
+      final count=held.requests.length;
+      await expectLater(directory.readCurrentSchoolBrandingMetadata(_school,lease,cancel:CancelToken()),failure(DirectoryFailureKind.forbidden));
+      expect(held.requests.length,count);expect(held.requests.where((r)=>r.path==_path),hasLength(1));
+      expect(held.requests.every((r)=>r.method=='GET'),isTrue);
+    });
+  }
+  test('metadata current lease expiry observed before clock rollback is irreversible',()async{
+    final lease=await session.access();
+    final result=await directory.readCurrentSchoolBrandingMetadata(_school,lease,cancel:CancelToken());
+    expect(result.current?.timezone,'Asia/Kolkata');
+    final count=adapter.requests.length;
+    clock=now.add(const Duration(minutes:6));expect(result.current,isNull);
+    clock=now;expect(result.current,isNull);
+    expect(adapter.requests.length,count);
+  });
+
+  testWidgets('current stored metadata is explicit and forced expiry rebuild removes it before timer and rollback',(tester)async{
+    await tester.pumpWidget(ProviderScope(overrides:[
+      workspaceProvider.overrideWithValue(WorkspaceRuntime(session,directory)),
+    ],child:const EduverseApp(initialLocation:'/workspace')));
+    await tester.pumpAndSettle();await tester.tap(find.text(_school.displayName));await tester.pumpAndSettle();
+    Future<Finder> visible(String label)async{
+      final target=find.text(label);await tester.scrollUntilVisible(target,125,scrollable:find.byType(Scrollable).first);await tester.pump();
+      return target.hitTestable();
+    }
+    await tester.tap(await visible('Review school accent settings'));await tester.pumpAndSettle();
+    expect(adapter.requests.where((r)=>r.path==_path),isEmpty);
+    final button=await visible('Check current stored branding settings');
+    await tester.runAsync(()async{await tester.tap(button);});
+    for(var attempt=0;attempt<100;attempt++){
+      await tester.runAsync(()=>Future<void>.delayed(const Duration(milliseconds:10)));
+      await tester.pump();
+      if(find.text('Configured locale: en-in').evaluate().isNotEmpty)break;
+    }
+    expect(find.text('Configured locale: en-in'),findsOneWidget);
+    expect(find.text('Configured time zone: Asia/Kolkata'),findsOneWidget);
+    expect(find.text('Stored branding revision: 3'),findsOneWidget);
+    expect(find.byType(TextField),findsNothing);expect(puts,0);
+    final count=adapter.requests.length;
+    final pane=find.byWidgetPredicate((widget)=>widget.runtimeType.toString()=='_CurrentBrandingMetadataPanel');
+    expect(pane,findsOneWidget);
+    clock=now.add(const Duration(minutes:6));tester.element(pane).markNeedsBuild();await tester.pump();
+    expect(find.text('Configured locale: en-in'),findsNothing);expect(find.text('Configured time zone: Asia/Kolkata'),findsNothing);
+    clock=now;await tester.pump();
+    expect(find.text('Stored branding revision: 3'),findsNothing);
+    expect(find.text('Check current stored branding settings'),findsNothing);
+    expect(adapter.requests.length,count);expect(puts,0);
+  });
+
+}
+
+class _HeldBrandingMetadataAdapter extends DirectoryAdapter {
+  _HeldBrandingMetadataAdapter(this.stream):super((r)=>r.path==membershipPath?(200,[_member]):(404,null));
+  final StreamController<Uint8List> stream;
+  @override
+  Future<ResponseBody> fetch(RequestOptions options,Stream<Uint8List>? data,Future<void>? cancel)async{
+    if(options.path!=_path)return super.fetch(options,data,cancel);
+    requests.add(options);
+    return ResponseBody(stream.stream,200,headers:{
+      'content-type':['application/json'],'cache-control':['no-store'],
+    });
+  }
 }

@@ -8,6 +8,8 @@ enum _AssetScreen {
   history,
   outOfService,
   retirement,
+  labelCorrection,
+  labelClosed,
 }
 
 class _SchoolAssetsView extends StatefulWidget {
@@ -33,8 +35,33 @@ class _SchoolAssetsViewState extends State<_SchoolAssetsView> {
   final _outOfService = GlobalKey<_AssetOutOfServiceConfirmState>();
   final _attempts = <AssetOutOfServiceFence>[];
 
+  final _labelCorrection=GlobalKey<_ReviewedAssetLabelCorrectionViewState>();
+
+  bool _labelMayHaveSent=false;
+
+  void _retireLabelSelection(bool possible){
+    _labelMayHaveSent=possible;
+    _selected=null;
+    _category=null;
+    _itemState=null;
+    _itemsPosition=null;
+    _visibleItemsPage=null;
+    _screen=_AssetScreen.labelClosed;
+  }
+
   bool _back() {
     if (_screen == _AssetScreen.categories) return false;
+    if(_screen==_AssetScreen.labelCorrection){
+      final child=_labelCorrection.currentState;
+      final possible=child?._possiblySent??false;
+      child?._retire();
+      setState(()=>_retireLabelSelection(possible));
+      return true;
+    }
+    if(_screen==_AssetScreen.labelClosed){
+      setState(()=>_screen=_AssetScreen.categories);
+      return true;
+    }
     if ((_screen == _AssetScreen.outOfService ||
             _screen == _AssetScreen.retirement) &&
         (_outOfService.currentState?._warnBeforeLeaving() ?? false)) {
@@ -59,6 +86,9 @@ class _SchoolAssetsViewState extends State<_SchoolAssetsView> {
         case _AssetScreen.outOfService:
         case _AssetScreen.retirement:
           _screen = _AssetScreen.detail;
+        case _AssetScreen.labelCorrection:
+        case _AssetScreen.labelClosed:
+          break;
       }
     });
     return true;
@@ -78,8 +108,27 @@ class _SchoolAssetsViewState extends State<_SchoolAssetsView> {
       _AssetScreen.history => _history(_selected!),
       _AssetScreen.outOfService => _reviewOutOfService(_selected!),
       _AssetScreen.retirement => _reviewOutOfService(_selected!, retire: true),
+      _AssetScreen.labelCorrection => _labelEditor(_selected!),
+      _AssetScreen.labelClosed => _Notice(
+        'Fresh asset selection required',_labelMayHaveSent
+          ?'A sent label change may have been recorded. Do not send it again; select a fresh record to check.'
+          :'Load current asset categories and select a record again.',
+        actions:[('Return to fresh assets',()=>setState(()=>_screen=_AssetScreen.categories))]),
     },
   );
+
+  Widget _labelEditor(SchoolAssetRecord selected){
+    final school=widget.school,runtime=widget.runtime;
+    return _ReviewedAssetLabelCorrectionView(
+      key:_labelCorrection,school:school,runtime:runtime,selected:selected,
+      onScopeLost:(possible){
+        if(mounted&&_screen==_AssetScreen.labelCorrection&&identical(_selected,selected)&&
+            identical(widget.school,school)&&identical(widget.runtime,runtime)){
+          setState(()=>_retireLabelSelection(possible));
+        }
+      },
+    );
+  }
 
   Widget _categories() =>
       _WorkspacePager<AssetBrowsePage<SchoolAssetCategory>, AssetBrowseCursor>(
@@ -306,13 +355,26 @@ class _SchoolAssetsViewState extends State<_SchoolAssetsView> {
           !_attempts.any((fence) => fence.matches(asset));
       final canRetire =
           canReview && asset.state == SchoolAssetState.outOfService;
+      final school=widget.school,runtime=widget.runtime;
+      final canLabel=runtime.directory.canReviewAssetLabelCorrection(school,asset)&&
+          !_attempts.any((fence)=>fence.matches(asset));
+      final baseCount=canRetire?6:canReview?5:4;
       return _List(
-        count: canRetire
-            ? 6
-            : canReview
-            ? 5
-            : 4,
+        count: baseCount+(canLabel?1:0),
         item: (context, index) => switch (index) {
+          _ when canLabel&&index==baseCount => Align(
+            alignment:AlignmentDirectional.centerStart,
+            child:OutlinedButton(
+              onPressed:(){
+                if(!mounted||_screen!=_AssetScreen.detail||!identical(_selected,selected)||
+                    !identical(widget.school,school)||!identical(widget.runtime,runtime)||
+                    !runtime.directory.canReviewAssetLabelCorrection(school,asset)||
+                    _attempts.any((fence)=>fence.matches(asset))){return;}
+                setState((){_selected=asset;_screen=_AssetScreen.labelCorrection;});
+              },
+              child:const Text('Review asset label correction'),
+            ),
+          ),
           0 => _Heading(asset.label, widget.school.displayName),
           1 => Text(
             'Asset tag: ${asset.tag}\n'

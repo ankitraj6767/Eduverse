@@ -711,12 +711,13 @@ class _SchoolTools extends StatelessWidget {
           allowed: true,
           open: staffTime,
         ),
-      if (school.canReadCurriculumObjectives)
+      if (school.canReadCurriculumObjectives||school.canReviewCurriculumWithdrawal)
         _tool(
           icon: Icons.menu_book_outlined,
-          label: 'Published curriculum objectives',
-          description:
-              'Read private planning objectives for an exact configured selection.',
+          label: school.canReadCurriculumObjectives?'Published curriculum objectives':'Curriculum publication withdrawal',
+          description: school.canReadCurriculumObjectives
+              ?'Read private planning objectives for an exact configured selection.'
+              :'Review only an exact published pointer without objective text.',
           allowed: true,
           open: curriculumObjectives,
         ),

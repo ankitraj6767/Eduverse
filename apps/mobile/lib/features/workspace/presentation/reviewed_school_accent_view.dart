@@ -102,6 +102,7 @@ class _ReviewedSchoolAccentViewState extends State<_ReviewedSchoolAccentView> {
       OutlinedButton(onPressed:widget.onBack,child:const Text('Return to school settings')),
       _Heading('Review school accent color',_school.displayName),
       const Text('Only the accent color and its revision may change. This does not change the school name, locale, time zone, page publication, roles or modules.'),
+      _CurrentBrandingMetadataPanel(key:ValueKey(('branding-metadata',_school,_runtime)),school:_school,runtime:_runtime),
       if(basis==null&&outcome==null)
         FilledButton(onPressed:busy?null:_load,child:const Text('Check exact current accent authority')),
       if(_failed)
@@ -142,6 +143,91 @@ class _ReviewedSchoolAccentViewState extends State<_ReviewedSchoolAccentView> {
         if(outcome!=ReviewedSchoolAccentOutcome.uncertain)
           OutlinedButton(onPressed:busy?null:_load,child:const Text('Check current accent again')),
       ],
+    ]);
+  }
+}
+
+
+/// Explicit independent read-only observation; never prepares or resolves a write.
+class _CurrentBrandingMetadataPanel extends StatefulWidget{
+  const _CurrentBrandingMetadataPanel({super.key,required this.school,required this.runtime});
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+  @override
+  State<_CurrentBrandingMetadataPanel> createState()=>_CurrentBrandingMetadataPanelState();
+}
+
+class _CurrentBrandingMetadataPanelState extends State<_CurrentBrandingMetadataPanel>{
+  late final _school=widget.school,_runtime=widget.runtime,_session=_runtime.session;
+  late final _generation=_session.generation,_epoch=_session.protectedReadEpoch;
+  AccessLease? _lease;
+  CancelToken? _request;
+  CurrentSchoolBrandingMetadata? _metadata;
+  VoidCallback? _cleanup;
+  Timer? _expiry;
+  bool _closed=false,_failed=false;
+  bool get _scope=>mounted&&!_closed&&identical(_school,widget.school)&&identical(_runtime,widget.runtime)&&
+    _school.permissions.contains('schools.brand.configure')&&_session.phase==SessionPhase.signedIn&&
+    !_session.protectedReadsSuspended&&_session.generation==_generation&&_session.protectedReadEpoch==_epoch;
+  bool get _current=>_scope&&_lease!=null&&_session.isCurrentBearer(_lease!);
+  void _forget(){
+    _metadata?.forget();_metadata=null;_lease=null;
+    _request?.cancel();_request=null;_cleanup?.call();_cleanup=null;_expiry?.cancel();_expiry=null;
+    _failed=false;
+  }
+  void _retire(){_closed=true;_forget();}
+  void _changed(){
+    if(mounted&&!_closed&&(!_scope||(_lease!=null&&!_current)))setState(_retire);
+  }
+  @override
+  void initState(){super.initState();_session.addListener(_changed);}
+  @override
+  void didUpdateWidget(covariant _CurrentBrandingMetadataPanel oldWidget){
+    super.didUpdateWidget(oldWidget);if(!_scope||(_lease!=null&&!_current))_retire();
+  }
+  @override
+  void dispose(){_session.removeListener(_changed);_retire();super.dispose();}
+  Future<void> _load()async{
+    if(!_scope||_request!=null)return;
+    final request=CancelToken();
+    setState((){_forget();_request=request;});
+    try{
+      final lease=await _session.access();
+      if(!_scope||!identical(_request,request)||request.isCancelled||!_session.isCurrentBearer(lease))throw const NoWorkspaceSession();
+      _lease=lease;
+      _cleanup=_session.registerAccessCleanup(lease,(){if(mounted&&!_closed)setState(_retire);});
+      _expiry=Timer.periodic(const Duration(seconds:1),(_){if(!_current)_changed();});
+      final metadata=await _runtime.directory.readCurrentSchoolBrandingMetadata(_school,lease,cancel:request);
+      if(!_current||!identical(_request,request)||request.isCancelled||metadata.current==null){
+        metadata.forget();return;
+      }
+      setState((){_metadata=metadata;_request=null;});
+    }catch(_){
+      if(_scope&&identical(_request,request)){
+        setState((){_forget();_failed=true;});
+      }
+    }
+  }
+  @override
+  Widget build(BuildContext context){
+    if(!_scope||(_lease!=null&&!_current)){if(!_closed)_retire();return const SizedBox.shrink();}
+    final metadata=_metadata?.current;
+    return Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+      const Text('Current stored branding settings (read-only)'),
+      const Text('This is a separate exact read. It does not resolve a save or prove public or installed-client delivery.'),
+      if(metadata!=null)...[
+        Text('Configured time zone: ${metadata.timezone}'),
+        Text('Configured locale: ${metadata.locale}'),
+        Text('Stored accent: ${metadata.color}'),
+        Text('Stored branding revision: ${metadata.revision}'),
+        Text(metadata.publicEnabled?'Stored public-enabled setting: enabled':'Stored public-enabled setting: disabled'),
+        TextButton(onPressed:()=>setState(_forget),child:const Text('Clear stored branding settings')),
+      ],
+      if(_failed)const Text('Current stored settings could not be verified.'),
+      if(_request!=null)
+        const LinearProgressIndicator(semanticsLabel:'Checking stored branding settings')
+      else
+        OutlinedButton(onPressed:_load,child:const Text('Check current stored branding settings')),
     ]);
   }
 }

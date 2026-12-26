@@ -98,7 +98,7 @@ class _ReferenceAdapter extends DirectoryAdapter {
     requests.add(options);
     final (status, body) = await reply(options);
     return ResponseBody.fromString(
-      jsonEncode(body),
+      options.path=='$_requests/recorded-observation'&&status==404&&body==null?'':jsonEncode(body),
       status,
       headers: {
         Headers.contentTypeHeader: [
@@ -114,12 +114,14 @@ class _ReferenceAdapter extends DirectoryAdapter {
 
 void main() {
   late WorkspaceSession session;
+  late DateTime clock;
   late Dio dio;
   late SchoolDirectory directory;
   final school = SchoolMembership.fromJson(_member);
 
   setUp(() {
-    session = WorkspaceSession(FakeAuth(), MemoryVault(), now: () => now);
+    clock=now;
+    session = WorkspaceSession(FakeAuth(), MemoryVault(), now: () => clock);
     dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'));
     directory = SchoolDirectory(dio, session);
   });
@@ -338,9 +340,13 @@ void main() {
       );
       shiftDay = true;
       await expectLater(send(), _issue(StaffLeaveWriteIssue.stale));
+      final beforeReplay=adapter.requests.length;
+      await expectLater(send(),_issue(StaffLeaveWriteIssue.notSent));
+      expect(adapter.requests.length,beforeReplay);
       shiftDay = false;
       renamed = true;
-      await expectLater(send(), _issue(StaffLeaveWriteIssue.stale));
+      final fresh=ReviewedStaffLeave.review(access,category,_firstDay,_lastDay)!;
+      await expectLater(directory.submitReviewedStaffLeave(school,access,fresh,cancel:CancelToken()),_issue(StaffLeaveWriteIssue.stale));
       expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
     },
   );
@@ -768,58 +774,268 @@ void main() {
   }
 
   testWidgets(
-    'review is mandatory; uncertain submit checks history then reuses exact wire body',
+    'review is mandatory; uncertain submit observes the exact retained wire without resend',
     (tester) async {
-      var posts = 0;
-      final adapter = _ReferenceAdapter(
-        (r) => r.method == 'POST'
-            ? (++posts == 1 ? (503, null) : (200, _request(1)))
-            : _standard(r),
-      );
-      await open(tester, adapter);
-      await compose(tester);
-      expect(posts, 0);
-      expect(find.textContaining('30 days (school calendar)'), findsOneWidget);
-      await tapList(tester, 'Confirm leave request');
-      expect(posts, 1);
-      expect(
-        find.text('The leave change could not be confirmed'),
-        findsOneWidget,
-      );
-      await tester.tap(find.text('Check my leave requests'));
-      await tester.pumpAndSettle();
-      expect(adapter.requests.last.path, _requests);
-      expect(adapter.requests.last.method, 'GET');
-      expect(posts, 1);
-      await tapList(tester, 'Review unchanged leave request');
-      expect(posts, 1);
-      await tapList(tester, 'Retry same leave request');
-      expect(posts, 2);
-      final writes = adapter.requests.where((p) => p.method == 'POST').toList();
-      expect(jsonEncode(writes.first.data), jsonEncode(writes.last.data));
-      final data = writes.last.data as Map;
-      expect(data.keys.toSet(), {
-        'categoryId',
-        'startsOn',
-        'endsOn',
-        'operationId',
+      final adapter = _ReferenceAdapter((r) {
+        if(r.path==_requests&&r.method=='POST')return (503,null);
+        if(r.path=='$_requests/recorded-observation'){
+          return (200,{..._request(1,state:'APPROVED',revision:1),'categoryLabel':'Historical saved category label'});
+        }
+        return _standard(r);
       });
-      expect(data['categoryId'], _categoryId(1));
-      expect(data['startsOn'], _firstDay);
-      expect(data['endsOn'], _lastDay);
-      expect(
-        data['operationId'],
-        matches(
-          r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
-        ),
-      );
-      expect(
-        find.text('The school confirmed your leave request.'),
-        findsOneWidget,
-      );
-      expect(find.textContaining(_requestId(1)), findsNothing);
+      await open(tester,adapter);await compose(tester);
+      expect(adapter.requests.where((r)=>r.method=='POST'),isEmpty);
+      expect(find.textContaining('30 days (school calendar)'),findsOneWidget);
+      await tapList(tester,'Confirm leave request');
+      expect(find.text('The leave change could not be confirmed'),findsOneWidget);
+      final before=adapter.requests.length;
+      await tester.tap(find.text('Check exact recorded leave without sending'));
+      await tester.pumpAndSettle();
+      expect(adapter.requests.length,before);
+      expect(find.text('Retry same leave request'),findsNothing);
+      await tapList(tester,'Observe exact recorded leave');
+      final posts=adapter.requests.where((r)=>r.method=='POST').toList();
+      expect(posts.map((r)=>r.path),[_requests,'$_requests/recorded-observation']);
+      expect(posts.last.data,posts.first.data);
+      expect(posts.last.queryParameters,isEmpty);
+      final data=posts.last.data as Map;
+      expect(data.keys.toSet(),{'categoryId','startsOn','endsOn','operationId'});
+      expect(data['categoryId'],_categoryId(1));expect(data['startsOn'],_firstDay);expect(data['endsOn'],_lastDay);
+      expect(data['operationId'],matches(r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'));
+      expect(find.text('Approved'),findsOneWidget);
+      expect(find.text('Historical saved category label'),findsOneWidget);
+      expect(find.textContaining('This does not establish which attempt saved it'),findsOneWidget);
+      expect(find.text('The school confirmed your leave request.'),findsNothing);
+      expect(adapter.requests.skip(before).where((r)=>r.path==_requests),isEmpty);
+      expect(find.textContaining(_requestId(1)),findsNothing);
     },
   );
+  test('sealed owner cannot observe during initial dispatch; same claimed plan has zero requests',()async{
+    final gate=Completer<(int,Object?)>(),started=Completer<void>();
+    final adapter=_ReferenceAdapter((r){
+      if(r.path==_requests&&r.method=='POST'){started.complete();return gate.future;}
+      if(r.path=='$_requests/recorded-observation')return (200,_request(1));
+      return _standard(r);
+    });
+    final access=await authorized(adapter);
+    final category=(await directory.staffLeaveCategories(school,access)).rows.single;
+    final review=ReviewedStaffLeave.review(access,category,_firstDay,_lastDay)!;
+    StaffLeaveRecordedObservation? owner;
+    final result=directory.submitReviewedStaffLeave(school,access,review,cancel:CancelToken(),
+      onDispatched:(value)=>owner=value);
+    final failed=expectLater(result,_issue(StaffLeaveWriteIssue.unconfirmed));
+    await started.future.timeout(const Duration(seconds:2));
+    final before=adapter.requests.length;
+    expect(owner!.mayCheck,isFalse);
+    expect(await directory.observeRecordedStaffLeave(school,owner!,cancel:CancelToken()),isNull);
+    await expectLater(directory.submitReviewedStaffLeave(school,access,review,cancel:CancelToken()),_issue(StaffLeaveWriteIssue.notSent));
+    expect(adapter.requests.length,before);
+    gate.complete((503,null));await failed;
+    expect(owner!.mayCheck,isTrue);
+    final fresh=ReviewedStaffLeave.review(access,category,_firstDay,_lastDay)!;
+    final beforeFresh=adapter.requests.length;
+    await expectLater(directory.submitReviewedStaffLeave(school,access,fresh,cancel:CancelToken()),_issue(StaffLeaveWriteIssue.notSent));
+    expect(adapter.requests.length,beforeFresh);
+    expect(await directory.observeRecordedStaffLeave(school,owner!,cancel:CancelToken()),isNotNull);
+    expect(adapter.requests.where((r)=>r.path==_requests&&r.method=='POST'),hasLength(1));
+  });
+  for(final status in [201,403,409]){
+    test('known creation receipt or definitive denial retires sealed observation $status',()async{
+      final adapter=_ReferenceAdapter((r)=>r.path==_requests&&r.method=='POST'?
+        (status,status==201?_request(1):null):_standard(r));
+      final access=await authorized(adapter);
+      final category=(await directory.staffLeaveCategories(school,access)).rows.single;
+      final review=ReviewedStaffLeave.review(access,category,_firstDay,_lastDay)!;
+      StaffLeaveRecordedObservation? owner;
+      final result=directory.submitReviewedStaffLeave(school,access,review,cancel:CancelToken(),onDispatched:(value)=>owner=value);
+      if(status==201){expect(await result,isNotNull);}else{
+        await expectLater(result,_issue(status==403?StaffLeaveWriteIssue.denied:StaffLeaveWriteIssue.stale));
+      }
+      expect(owner!.current,isFalse);expect(owner!.mayCheck,isFalse);
+      final before=adapter.requests.length;
+      expect(await directory.observeRecordedStaffLeave(school,owner!,cancel:CancelToken()),isNull);
+      expect(adapter.requests.length,before);
+    });
+  }
+  test('cancel after actual dispatch opens unknown observation without waiting for the old receipt',()async{
+    final gate=Completer<(int,Object?)>(),started=Completer<void>();
+    final adapter=_ReferenceAdapter((r){
+      if(r.path==_requests&&r.method=='POST'){started.complete();return gate.future;}
+      if(r.path=='$_requests/recorded-observation')return (200,_request(1));
+      return _standard(r);
+    });
+    final access=await authorized(adapter);
+    final category=(await directory.staffLeaveCategories(school,access)).rows.single;
+    final review=ReviewedStaffLeave.review(access,category,_firstDay,_lastDay)!;
+    final cancel=CancelToken();
+    StaffLeaveRecordedObservation? owner;
+    final result=directory.submitReviewedStaffLeave(school,access,review,cancel:cancel,onDispatched:(value)=>owner=value);
+    final checked=expectLater(result.timeout(const Duration(seconds:2)),_issue(StaffLeaveWriteIssue.unconfirmed));
+    await started.future.timeout(const Duration(seconds:2));
+    cancel.cancel();await checked;
+    expect(owner!.mayCheck,isTrue);
+    expect(await directory.observeRecordedStaffLeave(school,owner!,cancel:CancelToken()),isNotNull);
+    gate.complete((201,_request(1)));
+    expect(adapter.requests.where((r)=>r.path==_requests&&r.method=='POST'),hasLength(1));
+  });
+  for(final cancelInCallback in [false,true]){
+    test('reentrant owner retirement or caller cancellation before transport sends nothing $cancelInCallback',()async{
+      final adapter=_ReferenceAdapter(_standard);
+      final access=await authorized(adapter);
+      final category=(await directory.staffLeaveCategories(school,access)).rows.single;
+      final review=ReviewedStaffLeave.review(access,category,_firstDay,_lastDay)!;
+      final cancel=CancelToken();
+      StaffLeaveRecordedObservation? owner;
+      await expectLater(directory.submitReviewedStaffLeave(school,access,review,cancel:cancel,onDispatched:(value){
+        owner=value;
+        if(cancelInCallback){cancel.cancel();}else{value.forget();}
+      }),_issue(StaffLeaveWriteIssue.notSent));
+      expect(owner!.current,isFalse);expect(owner!.mayCheck,isFalse);
+      expect(adapter.requests.where((r)=>r.method=='POST'),isEmpty);
+    });
+  }
+  for(final loss in ['member','capability','point401','point403','late member']){
+    test('definite observation authority loss retires old proof even after restoration $loss',()async{
+      var lost=false,pointSeen=false;
+      final adapter=_ReferenceAdapter((r){
+        if(r.path==_requests&&r.method=='POST')return (503,null);
+        if(r.path=='$_requests/recorded-observation'){
+          pointSeen=true;
+          if(lost&&loss=='point401')return (401,null);
+          if(lost&&loss=='point403')return (403,null);
+          return (200,_request(1));
+        }
+        if(lost&&r.path==membershipPath&&(loss=='member'||loss=='late member'&&pointSeen)){
+          return (200,[{..._member,'permissions':<String>[]}]);
+        }
+        if(lost&&r.path==_cap&&loss=='capability')return (200,_capability(allowed:false));
+        return _standard(r);
+      });
+      final access=await authorized(adapter);
+      final category=(await directory.staffLeaveCategories(school,access)).rows.single;
+      final review=ReviewedStaffLeave.review(access,category,_firstDay,_lastDay)!;
+      StaffLeaveRecordedObservation? owner;
+      await expectLater(directory.submitReviewedStaffLeave(school,access,review,cancel:CancelToken(),
+        onDispatched:(value)=>owner=value),_issue(StaffLeaveWriteIssue.unconfirmed));
+      lost=true;
+      expect(await directory.observeRecordedStaffLeave(school,owner!,cancel:CancelToken()),isNull);
+      expect(owner!.current,isFalse);expect(owner!.mayCheck,isFalse);expect(owner!.observed,isNull);
+      lost=false;final after=adapter.requests.length;
+      expect(await directory.observeRecordedStaffLeave(school,owner!,cancel:CancelToken()),isNull);
+      expect(adapter.requests.length,after);
+    });
+  }
+  test('exact recorded category or date contradiction latches, while a saved label may differ',()async{
+    var wrong=true;
+    final adapter=_ReferenceAdapter((r){
+      if(r.path==_requests&&r.method=='POST')return (503,null);
+      if(r.path=='$_requests/recorded-observation'){
+        return (200,{..._request(1),'categoryId':wrong?_categoryId(2):_categoryId(1),'categoryLabel':'Historical label'});
+      }
+      return _standard(r);
+    });
+    final access=await authorized(adapter);
+    final category=(await directory.staffLeaveCategories(school,access)).rows.single;
+    final review=ReviewedStaffLeave.review(access,category,_firstDay,_lastDay)!;
+    StaffLeaveRecordedObservation? owner;
+    await expectLater(directory.submitReviewedStaffLeave(school,access,review,cancel:CancelToken(),
+      onDispatched:(value)=>owner=value),_issue(StaffLeaveWriteIssue.unconfirmed));
+    expect(await directory.observeRecordedStaffLeave(school,owner!,cancel:CancelToken()),isNull);
+    expect(owner!.mayCheck,isFalse);wrong=false;final after=adapter.requests.length;
+    expect(await directory.observeRecordedStaffLeave(school,owner!,cancel:CancelToken()),isNull);
+    expect(adapter.requests.length,after);
+  });
+  test('observed expiry permanently retires exact owner even if device clock rolls back',()async{
+    final adapter=_ReferenceAdapter((r){
+      if(r.path==_requests&&r.method=='POST')return (503,null);
+      if(r.path=='$_requests/recorded-observation')return (200,_request(1));
+      return _standard(r);
+    });
+    final access=await authorized(adapter);
+    final category=(await directory.staffLeaveCategories(school,access)).rows.single;
+    final review=ReviewedStaffLeave.review(access,category,_firstDay,_lastDay)!;
+    StaffLeaveRecordedObservation? owner;
+    var retired=0;
+    await expectLater(directory.submitReviewedStaffLeave(school,access,review,cancel:CancelToken(),
+      onDispatched:(value)=>owner=value,onObservationRetired:()=>retired++),_issue(StaffLeaveWriteIssue.unconfirmed));
+    expect(owner!.mayCheck,isTrue);
+    final before=adapter.requests.length;
+    clock=now.add(const Duration(minutes:6));
+    expect(await directory.observeRecordedStaffLeave(school,owner!,cancel:CancelToken()),isNull);
+    expect(retired,1);expect(owner!.current,isFalse);expect(owner!.observed,isNull);
+    clock=now;
+    expect(owner!.mayCheck,isFalse);
+    expect(await directory.observeRecordedStaffLeave(school,owner!,cancel:CancelToken()),isNull);
+    expect(adapter.requests.length,before);expect(retired,1);
+  });
+  test('held exact observation is scrubbed on raw suspension without a second creation',()async{
+    final gate=Completer<(int,Object?)>(),started=Completer<void>();
+    final adapter=_ReferenceAdapter((r){
+      if(r.path==_requests&&r.method=='POST')return (503,null);
+      if(r.path=='$_requests/recorded-observation'){started.complete();return gate.future;}
+      return _standard(r);
+    });
+    final access=await authorized(adapter);
+    final category=(await directory.staffLeaveCategories(school,access,cancel:CancelToken())).rows.single;
+    final review=ReviewedStaffLeave.review(access,category,_firstDay,_lastDay)!;
+    StaffLeaveRecordedObservation? owner;
+    await expectLater(directory.submitReviewedStaffLeave(school,access,review,cancel:CancelToken(),
+      onDispatched:(value)=>owner=value),_issue(StaffLeaveWriteIssue.unconfirmed));
+    final observation=owner!;
+    final result=directory.observeRecordedStaffLeave(school,observation,cancel:CancelToken());
+    await started.future.timeout(const Duration(seconds:2));
+    session.suspendProtectedReads();
+    expect(await result.timeout(const Duration(seconds:2)),isNull);
+    expect(observation.observed,isNull);expect(observation.mayCheck,isFalse);
+    gate.complete((200,_request(1)));
+    expect(await directory.observeRecordedStaffLeave(school,observation,cancel:CancelToken()),isNull);
+    expect(adapter.requests.where((r)=>r.path==_requests&&r.method=='POST'),hasLength(1));
+    expect(adapter.requests.where((r)=>r.path=='$_requests/recorded-observation'),hasLength(1));
+  });
+  testWidgets('neutral missing observation never infers absence or sends another creation',(tester)async{
+    final adapter=_ReferenceAdapter((r){
+      if(r.path==_requests&&r.method=='POST')return (503,null);
+      if(r.path=='$_requests/recorded-observation')return (404,null);
+      return _standard(r);
+    });
+    await open(tester,adapter);await compose(tester);await tapList(tester,'Confirm leave request');
+    await tester.tap(find.text('Check exact recorded leave without sending'));await tester.pumpAndSettle();
+    await tapList(tester,'Observe exact recorded leave');
+    expect(find.textContaining('does not establish that nothing was saved'),findsOneWidget);
+    expect(find.text('Retry same leave request'),findsNothing);
+    expect(adapter.requests.where((r)=>r.path==_requests&&r.method=='POST'),hasLength(1));
+    await tapList(tester,'Observe exact recorded leave');
+    expect(adapter.requests.where((r)=>r.path==_requests&&r.method=='POST'),hasLength(1));
+    expect(adapter.requests.where((r)=>r.path=='$_requests/recorded-observation'),hasLength(2));
+  });
+  testWidgets('malformed nonempty 404 is generic uncertainty, never absence or resend',(tester)async{
+    final adapter=_ReferenceAdapter((r){
+      if(r.path==_requests&&r.method=='POST')return (503,null);
+      if(r.path=='$_requests/recorded-observation')return (404,{'unexpected':'private data'});
+      return _standard(r);
+    });
+    await open(tester,adapter);await compose(tester);await tapList(tester,'Confirm leave request');
+    await tester.tap(find.text('Check exact recorded leave without sending'));await tester.pumpAndSettle();
+    await tapList(tester,'Observe exact recorded leave');
+    expect(find.textContaining('does not establish that nothing was saved'),findsOneWidget);
+    expect(find.textContaining('private data'),findsNothing);
+    expect(adapter.requests.where((r)=>r.path==_requests&&r.method=='POST'),hasLength(1));
+  });
+  testWidgets('recorded observation late grant loss hides exact saved state',(tester)async{
+    var lost=false;
+    final adapter=_ReferenceAdapter((r){
+      if(r.path==_requests&&r.method=='POST')return (503,null);
+      if(r.path=='$_requests/recorded-observation'){lost=true;return (200,_request(1));}
+      if(r.path==membershipPath&&lost)return (200,[{..._member,'permissions':<String>[]}]);
+      return _standard(r);
+    });
+    await open(tester,adapter);await compose(tester);await tapList(tester,'Confirm leave request');
+    await tester.tap(find.text('Check exact recorded leave without sending'));await tester.pumpAndSettle();
+    await tapList(tester,'Observe exact recorded leave');
+    expect(find.textContaining('A matching recorded leave was observed'),findsNothing);
+    expect(find.text('Pending'),findsNothing);
+    expect(adapter.requests.where((r)=>r.path==_requests&&r.method=='POST'),hasLength(1));
+  });
 
   for (final atCapability in [true, false]) {
     for (final ranged in [false, true]) {

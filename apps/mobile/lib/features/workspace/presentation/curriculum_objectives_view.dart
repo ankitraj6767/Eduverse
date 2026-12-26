@@ -23,11 +23,20 @@ class _CurriculumObjectivesViewState extends State<_CurriculumObjectivesView> {
   CurriculumSelection? _selection;
   bool _draft = false;
   bool _author = false;
+  bool _withdraw=false,_withdrawClosed=false;
+  final _withdrawKey=GlobalKey<_CurriculumWithdrawalViewState>();
+  void _retireWithdrawal(){
+    _withdrawKey.currentState?._retire();
+    _selection=null;_year=null;_course=null;_term=null;_subject=null;
+    _draft=false;_author=false;_withdraw=false;_withdrawClosed=true;
+  }
   List<CurriculumSubject>? _summarySubjects;
 
   @override
   void didUpdateWidget(covariant _CurriculumObjectivesView oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if(_withdraw&&(!identical(oldWidget.school,widget.school)||!identical(oldWidget.runtime,widget.runtime)||
+      !widget.school.canReviewCurriculumWithdrawal)){_retireWithdrawal();}
     if (_summarySubjects != null && (!identical(oldWidget.school,widget.school) ||
         !identical(oldWidget.runtime,widget.runtime) || !widget.school.canReadCurriculumObjectives)) {
       _summarySubjects = null;
@@ -42,6 +51,8 @@ class _CurriculumObjectivesViewState extends State<_CurriculumObjectivesView> {
   }
 
   bool _back() {
+    if(_withdraw){setState(_retireWithdrawal);return true;}
+    if(_withdrawClosed){setState(()=>_withdrawClosed=false);return true;}
     if (_summarySubjects != null) {
       setState(() => _summarySubjects = null);
     } else if (_selection != null) {
@@ -76,7 +87,23 @@ class _CurriculumObjectivesViewState extends State<_CurriculumObjectivesView> {
     final school = widget.school;
     final runtime = widget.runtime;
     final directory = runtime.directory;
+    final publicationOnly=!school.canReadCurriculumObjectives;
+    if(_withdrawClosed){
+      return _Notice('Fresh curriculum selection required','Load an exact scope again. A genuinely unconfirmed request remains locked in this account session.',
+        actions:[('Return to fresh curriculum selection',_back)]);
+    }
+    if (!school.canReadCurriculumObjectives&&!school.canReviewCurriculumWithdrawal){
+      return const _Notice('Curriculum unavailable','Current curriculum authority could not be verified.');
+    }
     if (_selection case final selection?) {
+      if(_withdraw){
+        return _CurriculumWithdrawalView(key:_withdrawKey,school:school,runtime:runtime,selection:selection,
+          onClose:(){
+            if(mounted&&_withdraw&&identical(_selection,selection)&&identical(widget.school,school)&&
+              identical(widget.runtime,runtime)){setState(_retireWithdrawal);}
+          });
+      }
+      if(publicationOnly)return const _Notice('Curriculum unavailable','Select a fresh exact publication pointer.');
       if (_author) {
         return _CurriculumAuthorView(school: school, runtime: runtime,
             selection: selection, close: _back);
@@ -98,44 +125,30 @@ class _CurriculumObjectivesViewState extends State<_CurriculumObjectivesView> {
     }
     if (course != null && term != null && subject != null) {
       final selected = CurriculumSelection.review(course, term, subject);
-      return _List(
-        count: school.canAuthorCurriculumDraft ? 7 : school.canReviewCurriculumDraft ? 6 : 5,
-        item: (_, index) => switch (index) {
-          0 => _Heading('Review curriculum selection', school.displayName),
-          1 => _contextCard(course, term, subject),
-          2 => const Text(_notice),
-          3 => FilledButton(
-            onPressed: selected == null
-                ? null
-                : () => setState(() => _selection = selected),
-            child: const Text('View published objectives'),
-          ),
-          4 when school.canReviewCurriculumDraft => OutlinedButton(
-            onPressed: selected == null
-                ? null
-                : () => setState(() {
-                    _draft = true;
-                    _selection = selected;
-                  }),
-            child: const Text('Review exact staff draft'),
-          ),
-          5 when school.canAuthorCurriculumDraft => OutlinedButton(
-            onPressed: selected == null ? null : () => setState(() {
-              _author = true;
-              _selection = selected;
-            }),
-            child: const Text('Author exact curriculum draft'),
-          ),
-          _ => OutlinedButton(
-            onPressed: _back,
-            child: const Text('Change subject'),
-          ),
-        },
-      );
+      final items=<Widget>[
+        _Heading('Review curriculum selection',school.displayName),
+        _contextCard(course,term,subject),
+        const Text(_notice),
+        if(!publicationOnly)
+          FilledButton(onPressed:selected==null?null:()=>setState(()=>_selection=selected),
+            child:const Text('View published objectives')),
+        if(!publicationOnly&&school.canReviewCurriculumDraft)
+          OutlinedButton(onPressed:selected==null?null:()=>setState((){_draft=true;_selection=selected;}),
+            child:const Text('Review exact staff draft')),
+        if(!publicationOnly&&school.canAuthorCurriculumDraft)
+          OutlinedButton(onPressed:selected==null?null:()=>setState((){_author=true;_selection=selected;}),
+            child:const Text('Author exact curriculum draft')),
+        if(school.canReviewCurriculumWithdrawal)
+          OutlinedButton(onPressed:selected==null?null:()=>setState((){_withdraw=true;_selection=selected;}),
+            child:const Text('Review publication withdrawal (metadata only)')),
+        OutlinedButton(onPressed:_back,child:const Text('Change subject')),
+      ];
+      return _List(count:items.length,item:(_,index)=>items[index]);
     }
     if (course != null && term != null) {
       return _CurriculumKnownSubjectPicker(
-        key:ValueKey((school,runtime,course,term)),
+        key:ValueKey((school,runtime,course,term,publicationOnly)),
+        publicationOnly:publicationOnly,
         school:school,runtime:runtime,course:course,term:term,
         openSubject:(item)=>setState(()=>_subject=item),
         openSummary:(rows) {
@@ -152,7 +165,7 @@ class _CurriculumObjectivesViewState extends State<_CurriculumObjectivesView> {
         subtitle: '${course.year.label} · ${_classLabel(course)}',
         empty: 'No terms are configured for this academic year.',
         load: (cancel) =>
-            directory.curriculumTerms(school, course, cancel: cancel),
+            directory.curriculumTerms(school, course, cancel: cancel,publicationOnly:publicationOnly),
         signOut: runtime.session.signOut,
         row: (context, item) => _pick(
           item.label,
@@ -167,7 +180,7 @@ class _CurriculumObjectivesViewState extends State<_CurriculumObjectivesView> {
         subtitle: '${school.displayName} · ${year.label}',
         empty: 'No classes are configured for this academic year.',
         load: (cancel) =>
-            directory.curriculumClasses(school, year, cancel: cancel),
+            directory.curriculumClasses(school, year, cancel: cancel,publicationOnly:publicationOnly),
         signOut: runtime.session.signOut,
         row: (_, item) => _pick(
           _classLabel(item),
@@ -180,7 +193,7 @@ class _CurriculumObjectivesViewState extends State<_CurriculumObjectivesView> {
       title: 'Choose academic year',
       subtitle: '${school.displayName} · Published curriculum objectives',
       empty: 'No academic years are configured for this school.',
-      load: (cancel) => directory.curriculumYears(school, cancel: cancel),
+      load: (cancel) => directory.curriculumYears(school, cancel: cancel,publicationOnly:publicationOnly),
       signOut: runtime.session.signOut,
       row: (context, item) => _pick(
         item.label,
@@ -579,6 +592,7 @@ class _CurriculumKnownSubjectPicker extends StatefulWidget {
   const _CurriculumKnownSubjectPicker({
     required super.key,required this.school,required this.runtime,
     required this.course,required this.term,required this.openSubject,required this.openSummary,
+    this.publicationOnly=false,
   });
   final SchoolMembership school;
   final WorkspaceRuntime runtime;
@@ -586,6 +600,7 @@ class _CurriculumKnownSubjectPicker extends StatefulWidget {
   final CurriculumTerm term;
   final ValueChanged<CurriculumSubject> openSubject;
   final ValueChanged<List<CurriculumSubject>> openSummary;
+  final bool publicationOnly;
   @override
   State<_CurriculumKnownSubjectPicker> createState()=>_CurriculumKnownSubjectPickerState();
 }
@@ -599,7 +614,7 @@ class _CurriculumKnownSubjectPickerState extends State<_CurriculumKnownSubjectPi
     _request?.cancel();
     final token=_request=CancelToken();
     _records=Future<List<CurriculumSubject>>.sync(()=>widget.runtime.directory.curriculumSubjects(
-      widget.school,widget.course,widget.term,cancel:token)).then<(List<CurriculumSubject>?,Object?)>(
+      widget.school,widget.course,widget.term,cancel:token,publicationOnly:widget.publicationOnly)).then<(List<CurriculumSubject>?,Object?)>(
         (rows)=>(List<CurriculumSubject>.unmodifiable(rows),null),
         onError:(Object error,StackTrace _)=>(null,error));
   }

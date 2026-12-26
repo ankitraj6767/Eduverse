@@ -25,6 +25,8 @@ class _SchoolRoleCapabilitiesViewState
   CancelToken? _pending;
   List<SchoolRoleCapability>? _rows;
   bool _failed = false;
+  bool _invitationOpen = false;
+  final _invitation = GlobalKey<_ReviewedMemberInvitationViewState>();
 
   bool get _current =>
       mounted &&
@@ -60,6 +62,8 @@ class _SchoolRoleCapabilitiesViewState
   }
 
   void _forget() {
+    _invitation.currentState?._retire();
+    _invitationOpen = false;
     _pending?.cancel();
     _pending = null;
     _rows = null;
@@ -102,6 +106,16 @@ class _SchoolRoleCapabilitiesViewState
         'Return to school tools and reopen this view to check current access.',
       );
     }
+    if (_invitationOpen) {
+      return _ReviewedMemberInvitationView(
+        key: _invitation, school: _school, runtime: _runtime,
+        onClose: () {
+          if (mounted && _current) {
+            setState(() => _invitationOpen = false);
+          }
+        },
+      );
+    }
     final rows = _rows;
     final groups = <String, List<SchoolRoleCapability>>{};
     if (rows != null) {
@@ -117,6 +131,10 @@ class _SchoolRoleCapabilitiesViewState
           'Inspect the permissions the server currently lists as available '
           'for this account to delegate in this school. This does not show '
           'any role assignment, change a role, or grant anyone access.',
+        ),
+        OutlinedButton(
+          onPressed: _pending != null ? null : () => setState(() => _invitationOpen = true),
+          child: const Text('Review new member invitation'),
         ),
         if (_pending != null)
           const LinearProgressIndicator(
