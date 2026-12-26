@@ -10,6 +10,8 @@ import {canReadRecordedPlacementHistory,readRecordedPlacementHistory,recordedPla
   recordedPlacementHistoryPath,recordedPlacementRosterPath} from '../../../../../../lib/recorded-placement-history';
 import {canReadPlacementTransitionContext,placementTransitionPath,placementTransitionScope} from '../../../../../../lib/placement-transition-context';
 import {sealHistoryPlacementTransition} from '../../../../../../lib/placement-transition-context-ticket';
+import {canReadPlacementProvenance,placementProvenancePath,placementProvenanceScope} from '../../../../../../lib/placement-provenance-contracts';
+import {sealPlacementProvenance} from '../../../../../../lib/placement-provenance-ticket';
 import {canPreviewPlacementReport,placementReportScope,placementReportUrl,sealPlacementReport}
   from '../../../../../../lib/placement-report-preview';
 import {studentRecord} from '../../../../../../lib/student-record-api';
@@ -59,6 +61,18 @@ export default async function RecordedStudentPlacements({params,searchParams}:{
     }) : [];
   const transitions=new Map(await Promise.all(transitionScopes.map(async scope=>[
     scope.year,placementTransitionPath(school.id,await sealHistoryPlacementTransition(key(),token,scope,from.data)),
+  ] as const)));
+  // Only already verified history rows may issue an exact read-only ticket.
+  // The destination independently reauthorizes the same school/learner/placement.
+  const provenanceScopes=view&&canReadPlacementProvenance(school.permissions)
+    ? view.items.flatMap(row=>{
+      const scope=placementProvenanceScope.safeParse({
+        school:school.id,year:row.yearId,cls:row.classId,student:record.id,
+      });
+      return scope.success?[scope.data]:[];
+    }) : [];
+  const provenanceLinks=new Map(await Promise.all(provenanceScopes.map(async scope=>[
+    scope.year,placementProvenancePath(school.id,await sealPlacementProvenance(key(),token,scope)),
   ] as const)));
   const reportScopes=view&&canPreviewPlacementReport(school.permissions)
     ? view.items.flatMap(row=>{
@@ -111,6 +125,9 @@ export default async function RecordedStudentPlacements({params,searchParams}:{
             {transitions.has(row.yearId)&&<p><a className="text-link" href={transitions.get(row.yearId)}
               referrerPolicy="no-referrer" aria-label={'Review transition context for '+row.yearLabel}>
               Review transition context</a></p>}
+            {provenanceLinks.has(row.yearId)&&<p><a className="text-link" href={provenanceLinks.get(row.yearId)}
+              referrerPolicy="no-referrer" aria-label={'View recorded placement details for '+row.yearLabel}>
+              View recorded placement details</a></p>}
             {reportChecks.has(row.yearId)&&<p><a className="text-link" href={reportChecks.get(row.yearId)}
               referrerPolicy="no-referrer" aria-label={'Check report-card terms for '+row.yearLabel}>
               Check report-card terms for this placement</a></p>}

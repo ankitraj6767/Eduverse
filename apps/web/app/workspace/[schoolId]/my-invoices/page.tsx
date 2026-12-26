@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { academicView, signedSchool } from '../../../../lib/academic-view';
+import { ApiError } from '../../../../lib/api';
 import { schoolIdSchema } from '../../../../lib/contracts';
 import { INVOICE_PAGE_SIZE } from '../../../../lib/fee-invoice-contracts';
 import { familyInvoices, IncompleteFamilyInvoiceRead, NonAdvancingFamilyInvoicePage } from '../../../../lib/fee-invoices';
@@ -18,7 +19,9 @@ export default async function FamilyInvoicesPage({ params, searchParams }: {
   const after = cursor.data;
   const { school, token } = await signedSchool((await params).schoolId);
   const rows = await academicView(familyInvoices(token, school.id, after)).catch((error: unknown) => {
-    if (error instanceof NonAdvancingFamilyInvoicePage || error instanceof IncompleteFamilyInvoiceRead) return null;
+    if (error instanceof NonAdvancingFamilyInvoicePage || error instanceof IncompleteFamilyInvoiceRead ||
+        (error instanceof ApiError && [502, 503, 504].includes(error.status)) ||
+        (error instanceof DOMException && error.name === 'TimeoutError')) return null;
     throw error;
   });
   const base = '/workspace/' + school.id + '/my-invoices';

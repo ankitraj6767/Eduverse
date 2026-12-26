@@ -416,13 +416,28 @@ test('on family invoice listing, authorization and genuinely empty pages remain 
   const invalidQuery=fixture({recordedMinor:0,payments:[]});
   await assert.rejects(invalidQuery.renderTarget(invoicesPath,{after:[after,after]}),denied);
   assert.deepEqual(invalidQuery.calls,[]);
-  for(const status of [401,403,404,503]){
+  for(const status of [401,403,404,500]){
     const f=fixture({recordedMinor:0,payments:[],invoiceListReplies:[new Response(null,{status})]});
-    await assert.rejects(f.renderTarget(invoicesPath,{after}),status===503?{status}:denied);
+    await assert.rejects(f.renderTarget(invoicesPath,{after}),status===500?{status}:denied);
     assert.deepEqual(f.calls,[{path:memberApi,query:{}},{path:invoicesApi,query:{limit:'25',after}}]);
   }
-  const malformed=fixture({recordedMinor:0,payments:[],invoiceListReplies:[Response.json({diagnostic:'invalid family list'})]});
-  await assert.rejects(malformed.renderTarget(invoicesPath,{after}),{name:'ZodError'});
+  const verifiedRow={...invoice,id:id(21),reference:'INV-LIST-RECOVERED'};
+  for(const failed of [new Response(null,{status:503}),Response.json({diagnostic:'invalid family list'})]){
+    const f=fixture({recordedMinor:0,payments:[],invoiceListReplies:[failed,Response.json([verifiedRow])]});
+    const recovery=await f.renderTarget(invoicesPath,{after});
+    assert.match(recovery,/Issued invoice list could not be verified/);
+    assert.match(recovery,/No invoices were shown/);
+    assert.doesNotMatch(recovery,/invalid family list|INV-LIST|INV-SYNTHETIC|Synthetic student|KWD 1\.234|Next page|View invoice|No issued invoices/);
+    const retry=navigation(recovery,'Reload this invoice page');
+    expectNavigation(retry,invoicesPath,{after});
+    const expected=[{path:memberApi,query:{}},{path:invoicesApi,query:{limit:'25',after}}];
+    assert.deepEqual(f.calls,expected);
+    const verified=await f.renderTarget(retry.pathname,Object.fromEntries(retry.searchParams));
+    assert.match(verified,/INV-LIST-RECOVERED/);
+    assert.doesNotMatch(verified,/Issued invoice list could not be verified|No issued invoices/);
+    expectNavigation(navigation(verified,'View invoice'),invoicesPath+'/'+verifiedRow.id,{invoiceAfter:after});
+    assert.deepEqual(f.calls,[...expected,...expected]);
+  }
 });
 
 test('a guardian comparing installments can return from the issued invoice to the same receipt page',async()=>{

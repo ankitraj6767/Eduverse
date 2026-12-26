@@ -181,8 +181,8 @@ test('family homework renders only an ordered exclusive page and never treats it
   const after=assignmentId(10),rows=Array.from({length:31},(_,index)=>sampleRow(index+11));
   const f=familyPageFixture(()=>Response.json(rows));
   const html=await f.render(after);
-  assert.match(html,/<h3>Synthetic assignment 11<[/]h3>/);
-  assert.match(html,/<h3>Synthetic assignment 40<[/]h3>/);
+  assert.match(html,/<h3 id="published-assignment-1" tabindex="-1">Synthetic assignment 11<[/]h3>/);
+  assert.match(html,/<h3 id="published-assignment-30" tabindex="-1">Synthetic assignment 40<[/]h3>/);
   assert.doesNotMatch(html,/Synthetic assignment 41|Incidental learner projection|Reload this homework page/);
   assert.ok(html.includes('href="'+familyRoute+'?after='+rows[29]!.id+'">Next page'));
   assert.ok(html.includes('href="'+familyRoute+'">First page'));
@@ -190,6 +190,39 @@ test('family homework renders only an ordered exclusive page and never treats it
   const empty=await familyPageFixture(()=>Response.json([])).render(after);
   assert.match(empty,/No published homework is available/);
   assert.doesNotMatch(empty,/Reload this homework page|Next page/);
+});
+
+test('family homework index links only to the verified visible page with ordinal focus targets',async()=>{
+  const after=assignmentId(10),rows=Array.from({length:31},(_,index)=>sampleRow(index+11));
+  const f=familyPageFixture(()=>Response.json(rows));
+  const html=await f.render(after);
+  const index=html.match(/<nav aria-label="Assignments on this page">([\s\S]*?)<[/]nav>/)?.[1];
+  assert.ok(index);
+  assert.match(index,/<summary>Find an assignment on this page<[/]summary>/);
+  assert.deepEqual([...index.matchAll(/href="#published-assignment-(\d+)"/g)].map(match=>match[1]),
+    Array.from({length:30},(_,i)=>String(i+1)));
+  assert.deepEqual([...html.matchAll(/<h3 id="published-assignment-(\d+)" tabindex="-1">/g)].map(match=>match[1]),
+    Array.from({length:30},(_,i)=>String(i+1)));
+  assert.doesNotMatch(index,/Synthetic assignment 41|Private authorized instruction|Incidental learner projection/);
+  for(const row of rows)assert.ok(!index.includes(row.id),'The index must not expose record identifiers');
+  assert.deepEqual(f.calls,[{path:memberApi,query:{}},{path:familyApi,query:{limit:'31',after}}]);
+});
+
+test('family homework index disambiguates identical titles and disappears on single, empty or unverified pages',async()=>{
+  const duplicate=familyPageFixture(()=>Response.json([
+    {...sampleRow(11),title:'Repeated homework',section:'A'},
+    {...sampleRow(12),title:'Repeated homework',section:'B',dueOn:'2028-03-01'},
+  ]));
+  const html=await duplicate.render();
+  const index=html.match(/<nav aria-label="Assignments on this page">([\s\S]*?)<[/]nav>/)?.[1];
+  assert.ok(index);
+  assert.match(index,/href="#published-assignment-1"[^>]*>Assignment 1: Repeated homework · Fictional classroom · Section A · Math · Due 2028-02-29/);
+  assert.match(index,/href="#published-assignment-2"[^>]*>Assignment 2: Repeated homework · Fictional classroom · Section B · Math · Due 2028-03-01/);
+  assert.deepEqual(duplicate.calls,[{path:memberApi,query:{}},{path:familyApi,query:{limit:'31'}}]);
+  for(const response of [()=>Response.json([sampleRow(11)]),()=>Response.json([]),()=>Response.json({private:'Raw error'},{status:503})]){
+    const result=await familyPageFixture(response).render();
+    assert.doesNotMatch(result,/Assignments on this page|Find an assignment on this page|published-assignment-/);
+  }
 });
 
 test('a malformed, replayed or incomplete guardian homework page shows a same-scope retry, no assignments/next, while refusals stay denied',async()=>{

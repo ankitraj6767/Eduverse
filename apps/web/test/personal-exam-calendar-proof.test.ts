@@ -175,3 +175,73 @@ test('an incomplete or replayed calendar cannot expose either historical or new 
   assert.match(await f.result(exam,{view:'self',after}),/Historic released grade/);
   assert.deepEqual(f.calls,[roleReads[0],roleReads[1],exactRead,api+'/my-exams/'+exam+'/result']);
 });
+
+test('duplicate exam titles have distinct accessible result actions using only visible schedule context and rendered ordinals', async()=>{
+  const f=fixture({own:{displayName:'Synthetic actual learner'},guardian:verifiedChild});
+  const duplicate={...session,id:id(5)};
+  const different={...session,id:id(6),classLabel:'Other synthetic class',examOn:'2027-02-02'};
+  const unique={...session,id:id(7),title:'Unique exam title'};
+  const other=Array.from({length:26},(_,i)=>({...session,id:id(40+i),title:'Other exam '+i}));
+  const lookahead={...unique,id:id(99),subjectLabel:'Lookahead-only sensitive subject'};
+  f.setExam(()=>Response.json([session,duplicate,different,unique,...other,lookahead]));
+  const html=await f.render({after});
+  const links=[...html.matchAll(/<a\b[^>]*aria-label="([^"]+)"[^>]*href="([^"]+)"[^>]*>/g)]
+    .map(([,label,href])=>({label,href}));
+  assert.equal(links.length,60);
+  assert.equal(new Set(links.map(({label})=>label)).size,60);
+  assert.doesNotMatch(html,/Lookahead-only sensitive subject/);
+  const sameContext='Synthetic exam, Science, Synthetic Class, Section B, 2027-02-01, 09:00 to 09:30';
+  const otherContext='Synthetic exam, Science, Other synthetic class, Section B, 2027-02-02, 09:00 to 09:30';
+  // Verify the exact action links, preserving role separation and cursor.
+  for(const view of ['self','family']){
+    const prefix=view==='self'?'View my result for ':'Choose a child’s result for ';
+    const matching=links.filter(({label})=>label.startsWith(prefix+sameContext));
+    assert.equal(matching.length,2);
+    assert.match(matching[0]!.label,/, exam \d+ on this page$/);
+    assert.match(matching[1]!.label,/, exam \d+ on this page$/);
+    for(const examId of [exam,duplicate.id])
+      assert.equal(matching.filter(({href})=>href===base+'/'+examId+'/result?view='+view+'&amp;after='+after).length,1);
+    assert.ok(links.some(({label,href})=>label===prefix+otherContext && href===base+'/'+different.id+'/result?view='+view+'&amp;after='+after));
+    assert.ok(links.some(({label,href})=>label===prefix+unique.title && href===base+'/'+unique.id+'/result?view='+view+'&amp;after='+after));
+  }
+  for(const {label} of links) assert.doesNotMatch(label,/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
+  assert.deepEqual(f.calls,[...roleReads,exactRead]);
+});
+
+test('crafted titles cannot impersonate normalized contextual or ordinal result names', async()=>{
+  const normalize=(value:string)=>value.normalize('NFC').trim().replace(/\s+/gu,' ').toLowerCase();
+  const first={...session,title:'Café exam'};
+  const duplicate={...session,id:id(5),title:'CAFE\u0301   EXAM'};
+  const different={...session,id:id(6),title:'Café exam',classLabel:'Other synthetic class',examOn:'2027-02-02'};
+  const firstContext='Café exam, Science, Synthetic Class, Section B, 2027-02-01, 09:00 to 09:30';
+  const otherContext='Café exam, Science, Other synthetic class, Section B, 2027-02-02, 09:00 to 09:30';
+  const ordinalCollision={...session,id:id(7),examOn:'2027-02-03',title:firstContext+', exam 1 on this page'};
+  const contextCollision={...session,id:id(8),examOn:'2027-02-04',title:otherContext};
+  const unique={...session,id:id(9),examOn:'2027-02-05',title:'Unique exam title'};
+  for(const impersonators of [[ordinalCollision],[contextCollision],[ordinalCollision,contextCollision]]){
+    const f=fixture({own:{displayName:'Synthetic actual learner'},guardian:verifiedChild});
+    const rows=[first,duplicate,different,...impersonators,unique];
+    f.setExam(()=>Response.json(rows));
+    const renderedRows=[...[first,duplicate].sort((a,b)=>a.title.localeCompare(b.title)),different,...impersonators,unique];
+    const html=await f.render({after});
+    const links=[...html.matchAll(/<a\b[^>]*aria-label="([^"]+)"[^>]*href="([^"]+)"[^>]*>/g)]
+      .map(([,label,href])=>({label,href}));
+    assert.equal(links.length,rows.length*2);
+    assert.equal(new Set(links.map(({label})=>normalize(label))).size,links.length);
+    for(const view of ['self','family']){
+      const prefix=view==='self'?'View my result for ':'Choose a child’s result for ';
+      const selected=links.filter(({label})=>label.startsWith(prefix));
+      assert.equal(selected.length,rows.length);
+      for(const [index,{label,href}] of selected.entries()){
+        assert.ok(label.startsWith(prefix+'Exam '+(index+1)+' on this page: '));
+        assert.doesNotMatch(label,/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
+        const expected=renderedRows[index]!;
+        assert.equal(href,base+'/'+expected.id+'/result?view='+view+'&amp;after='+after);
+        assert.ok(normalize(label).includes(normalize(expected.title)));
+      }
+      assert.equal(new Set(selected.map(({href})=>href)).size,rows.length);
+      assert.ok(selected.some(({label,href})=>normalize(label).includes(normalize(otherContext)) && href===base+'/'+different.id+'/result?view='+view+'&amp;after='+after));
+    }
+    assert.deepEqual(f.calls,[...roleReads,exactRead]);
+  }
+});

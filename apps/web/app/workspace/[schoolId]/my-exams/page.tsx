@@ -53,6 +53,37 @@ export default async function ExamCalendar({ params, searchParams }: {
   const records = await academicView(personalExams(token, school.id, after));
   const visible = records.slice(0, PERSONAL_EXAM_PAGE);
   const groups = groupExamsOnPage(visible);
+  // Build action names from the rendered page only. Keep a unique title's
+  // existing name; repeated titles need visible schedule context, and only
+  // identical visible context needs an ordinal to distinguish the actions.
+  const spoken = (value: string) => value.normalize('NFC').trim().replace(/\s+/gu, ' ').toLowerCase();
+  const ordered = groups.flatMap(([, sessions]) => sessions);
+  const titleCounts = new Map<string, number>();
+  const contextCounts = new Map<string, number>();
+  const context = (item: typeof visible[number]) =>
+    `${item.title}, ${item.subjectLabel}, ${item.classLabel}, Section ${item.section}, ${item.examOn}, ${item.startsAt} to ${item.endsAt}`;
+  for (const item of ordered) {
+    const titleKey = spoken(item.title);
+    const contextKey = spoken(context(item));
+    titleCounts.set(titleKey, (titleCounts.get(titleKey) ?? 0) + 1);
+    contextCounts.set(contextKey, (contextCounts.get(contextKey) ?? 0) + 1);
+  }
+  const repeatedDescription = (item: typeof visible[number]) =>
+    (titleCounts.get(spoken(item.title)) ?? 0) > 1 ? context(item) : item.title;
+  let actionNames = new Map(ordered.map((item, index) => {
+    const description = repeatedDescription(item);
+    const repeated = (titleCounts.get(spoken(item.title)) ?? 0) > 1;
+    const ordinal = repeated && (contextCounts.get(spoken(description)) ?? 0) > 1
+      ? `, exam ${index + 1} on this page` : '';
+    return [item.id, description + ordinal] as const;
+  }));
+  // Titles are school-authored text and may themselves equal a generated
+  // context or ordinal suffix. Check all final names after normalization.
+  // If any collide, give every visible entry a unique ordinal prefix.
+  if (new Set([...actionNames.values()].map(spoken)).size !== ordered.length) {
+    actionNames = new Map(ordered.map((item, index) =>
+      [item.id, `Exam ${index + 1} on this page: ${repeatedDescription(item)}`] as const));
+  }
   const last = visible.at(-1);
 
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Published schedule" title="Exam calendar">
@@ -69,10 +100,10 @@ export default async function ExamCalendar({ params, searchParams }: {
           {/* Native navigation avoids speculative Next.js fetches and stale client-router results. */}
           <div className={styles.inlineActions}>
             {isStudent && <a className="button secondary"
-              aria-label={'View my result for ' + item.title}
+              aria-label={'View my result for ' + actionNames.get(item.id)}
               href={personalExamResultUrl(school.id, item.id, { view: 'self', after })}>View my result</a>}
             {hasChildren && <a className="button secondary"
-              aria-label={'Choose a child’s result for ' + item.title}
+              aria-label={'Choose a child’s result for ' + actionNames.get(item.id)}
               href={personalExamResultUrl(school.id, item.id, { view: 'family', after })}>Choose a child’s result</a>}
           </div>
         </li>)}</ul>

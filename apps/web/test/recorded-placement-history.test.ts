@@ -11,6 +11,7 @@ import ts from 'typescript';
 import test from 'node:test';
 import {canReadRecordedPlacementHistory,readRecordedPlacementHistory,recordedPlacementHistoryApiPath,
   recordedPlacementHistoryPath,recordedPlacementRosterPath} from '../lib/recorded-placement-history.ts';
+import {openPlacementProvenance} from '../lib/placement-provenance-ticket.ts';
 
 const uuid=(n:number)=>'f1111000-0011-4111-8111-'+String(n).padStart(12,'0');
 const school=uuid(1),student=uuid(2),from='exact.directory_5';
@@ -81,6 +82,9 @@ const cohort=(termId:string,rowInfo:typeof row,termLabel:string)=>({
 });
 const currentContext='/api/v1/schools/'+school+'/academic-years/'+row.yearId+'/terms/'+term+'/students/'+student+'/report-card/context';
 const combined=['academics.read','academics.manage','students.read','admissions.read','reports.cards.draft'];
+const withProvenance=[...combined,'placement_provenance.read'];
+const provenanceNative=(item:typeof row)=>'/api/v1/schools/'+school+'/academic-years/'+item.yearId+'/classes/'+item.classId+'/students/'+student+'/placement-provenance';
+const provenanceBase='/workspace/'+school+'/academics/placement-provenance';
 const reportBase='/workspace/'+school+'/report-cards';
 const fakeOrigin='http://127.0.0.1:8080',denied=new Error('Synthetic not found');
 const actor='synthetic-report-placement-actor',key=new Uint8Array(32).fill(17);
@@ -103,6 +107,11 @@ function reportPlacementFixture({permissions=combined,actorToken=actor,rawRows=[
     if(path===placementsNative)return Response.json(mutable.changedPlacement?
       [{...row,classId:uuid(27)},earlier]:rawRows,{status,headers:{'Cache-Control':'no-store'}});
     if(path===reportsNative)return Response.json([cohort(term,row,'Matching report term'),cohort(otherTerm,earlier,'Other private term')]);
+    const placement=[row,earlier].find(item=>provenanceNative(item)===path);
+    if(placement)return Response.json({schoolToday:'2026-05-01',timezone:'Asia/Kolkata',
+      academicYearStartsOn:placement.startsOn,academicYearEndsOn:placement.endsOn,
+      placementRecordedAt:placement.startsOn+'T12:00:00+05:30',outgoingPromotionRecordedAt:null},
+      {headers:{'Cache-Control':'no-store'}});
     assert.equal(path,currentContext);
     return Response.json({classId:row.classId,classLabel:row.classLabel,section:row.section,
       studentName:'Synthetic learner',termLabel:'Matching report term',startsOn:'2026-04-01',endsOn:'2026-07-31'});
@@ -130,10 +139,12 @@ function reportPlacementFixture({permissions=combined,actorToken=actor,rawRows=[
   }
   const history=load(resolve(home,'app/workspace/[schoolId]/students/[studentId]/placements/page.tsx')).default as Render;
   const report=load(resolve(home,'app/workspace/[schoolId]/report-cards/page.tsx')).default as Render;
+  const provenance=load(resolve(home,'app/workspace/[schoolId]/academics/placement-provenance/page.tsx')).default as Render;
   const render=async(page:Render,args:Params,search:Record<string,string>)=>
     renderToStaticMarkup(await page({params:Promise.resolve(args),searchParams:Promise.resolve(search)}));
   return {calls,mutable,openHistory:()=>render(history,{schoolId:school,studentId:student},{from}),
-    openReport:(href:URL)=>render(report,{schoolId:school},Object.fromEntries(href.searchParams))};
+    openReport:(href:URL)=>render(report,{schoolId:school},Object.fromEntries(href.searchParams)),
+    openProvenance:(href:URL)=>render(provenance,{schoolId:school},Object.fromEntries(href.searchParams))};
 }
 function namedHref(html:string,label:string){
   const link=[...html.matchAll(/<a ([^>]+)>/g)].find(([,attrs])=>attrs.includes('aria-label="'+label+'"'));
@@ -189,5 +200,66 @@ test('unverified placement history or missing combined grants cannot issue a rep
   assert.match(html,/Academic year 2026/);
   assert.doesNotMatch(html,/Check report-card terms for Academic year 2026/);
   assert.match(html,/Check report-card terms for Academic year 2025/);
+  assert.deepEqual(mixed.calls,[memberNative,studentNative,placementsNative]);
+});
+
+test('verified historical rows link directly to exact actor-bound placement evidence without another read',async()=>{
+  const f=reportPlacementFixture({permissions:withProvenance}),html=await f.openHistory();
+  assert.deepEqual(f.calls,[memberNative,studentNative,placementsNative]);
+  assert.match(html,/Check report-card terms for Academic year 2026/);
+  assert.match(html,/Back to this student record/);
+  assert.doesNotMatch(html,/Placement recorded at|Outgoing promotion recorded at/);
+  for(const item of [row,earlier]){
+    const label='View recorded placement details for '+item.yearLabel;
+    const link=namedHref(html,label);
+    assert.equal(link.pathname,provenanceBase);
+    assert.deepEqual([...link.searchParams.keys()],['selection']);
+    assert(!link.href.includes(student)&&!link.href.includes(item.yearId)&&!link.href.includes(item.classId));
+    const attrs=[...html.matchAll(/<a ([^>]+)>/g)].find(([,value])=>value.includes('aria-label="'+label+'"'))?.[1];
+    assert.ok(attrs?.includes('referrerPolicy="no-referrer"'));
+    assert(!attrs?.includes('data-prefetch')); // Ordinary anchor, no framework prefetch.
+    const ticket=link.searchParams.get('selection')!;
+    assert.deepEqual(await openPlacementProvenance(key,actor,school,ticket),{
+      school,year:item.yearId,cls:item.classId,student,
+    });
+    assert.equal(await openPlacementProvenance(key,'another synthetic session',school,ticket),null);
+    f.calls.length=0;
+    const evidence=await f.openProvenance(link);
+    assert.match(evidence,/Placement recorded at/);
+    assert.match(evidence,/No outgoing promotion recorded for this placement/);
+    assert.deepEqual(f.calls,[memberNative,provenanceNative(item)]);
+    const deniedActor=reportPlacementFixture({permissions:withProvenance,actorToken:'another synthetic session'});
+    await assert.rejects(deniedActor.openProvenance(link),error=>error===denied);
+    assert.deepEqual(deniedActor.calls,[memberNative]);
+    for(const grant of ['placement_provenance.read','academics.manage','students.read']){
+      const revoked=reportPlacementFixture({permissions:withProvenance.filter(p=>p!==grant)});
+      await assert.rejects(revoked.openProvenance(link),error=>error===denied);
+      assert.deepEqual(revoked.calls,[memberNative]);
+    }
+  }
+});
+
+test('missing provenance grant or malformed row suppresses only the optional evidence links',async()=>{
+  for(const grant of ['placement_provenance.read','academics.manage']){
+    const f=reportPlacementFixture({permissions:withProvenance.filter(p=>p!==grant)});
+    const html=await f.openHistory();
+    assert.match(html,/Academic year 2026/);
+    assert.doesNotMatch(html,/View recorded placement details/);
+    assert.deepEqual(f.calls,[memberNative,studentNative,placementsNative]);
+  }
+  for(const grant of ['academics.read','students.read']){
+    const f=reportPlacementFixture({permissions:withProvenance.filter(p=>p!==grant)});
+    await assert.rejects(f.openHistory(),error=>error===denied);
+    assert.deepEqual(f.calls,[memberNative]);
+  }
+  const unavailable=reportPlacementFixture({permissions:withProvenance,status:206});
+  assert.doesNotMatch(await unavailable.openHistory(),/View recorded placement details/);
+  assert.deepEqual(unavailable.calls,[memberNative,studentNative,placementsNative]);
+  const invalid={...row,classId:row.classId.replace('-8111-', '-6111-')};
+  const mixed=reportPlacementFixture({permissions:withProvenance,rawRows:[invalid,earlier]});
+  const html=await mixed.openHistory();
+  assert.match(html,/Academic year 2026/);
+  assert.doesNotMatch(html,/View recorded placement details for Academic year 2026/);
+  assert.match(html,/View recorded placement details for Academic year 2025/);
   assert.deepEqual(mixed.calls,[memberNative,studentNative,placementsNative]);
 });

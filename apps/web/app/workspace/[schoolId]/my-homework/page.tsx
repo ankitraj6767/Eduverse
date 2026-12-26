@@ -41,6 +41,7 @@ export default async function FamilyHomeworkPage({ params, searchParams }: {
   }
   const visible = records?.slice(0, HOMEWORK_PAGE) ?? [];
   const last = visible.at(-1);
+  const indexed = visible.length > 1;
   const base = '/workspace/' + school.id + '/my-homework';
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Family portal" title="My homework">
     <RevalidatePrivatePage />
@@ -50,11 +51,24 @@ export default async function FamilyHomeworkPage({ params, searchParams }: {
       {records === null ? <>
         <p role="alert">Could not verify this page of published assignments. No assignments were shown.</p>
         <p><a className="button secondary" href={after ? base + '?' + new URLSearchParams({ after }) : base}>Reload this homework page</a></p>
-      </> : visible.length ? <ul className={styles.items}>{visible.map((row) => <li key={row.id} className={styles.item}>
-        <h3>{row.title}</h3><p className="hint">{row.classLabel} · Section {row.section} · {row.subjectLabel}</p>
-        <p>Due <time dateTime={row.dueOn}>{row.dueOn}</time></p>
-        <p className={styles.instructions}>{row.instructions}</p>
-      </li>)}</ul> : <p className="hint">No published homework is available for your linked classes on this page.</p>}
+      </> : visible.length ? <>
+        {indexed && <nav aria-label="Assignments on this page">
+          <details>
+            <summary>Find an assignment on this page</summary>
+            <ol>{visible.map((row, index) => <li key={row.id}>
+              <a href={'#published-assignment-' + (index + 1)}>
+                Assignment {index + 1}: {row.title} · {row.classLabel} · Section {row.section} · {row.subjectLabel} · Due {row.dueOn}
+              </a>
+            </li>)}</ol>
+          </details>
+        </nav>}
+        <ul className={styles.items}>{visible.map((row, index) => <li key={row.id} className={styles.item}>
+          <h3 id={indexed ? 'published-assignment-' + (index + 1) : undefined} tabIndex={indexed ? -1 : undefined}>{row.title}</h3>
+          <p className="hint">{row.classLabel} · Section {row.section} · {row.subjectLabel}</p>
+          <p>Due <time dateTime={row.dueOn}>{row.dueOn}</time></p>
+          <p className={styles.instructions}>{row.instructions}</p>
+        </li>)}</ul>
+      </> : <p className="hint">No published homework is available for your linked classes on this page.</p>}
       {records && <HomeworkPager first={after && base} next={records.length > HOMEWORK_PAGE && last ?
         base + '?' + new URLSearchParams({ after: last.id }) : undefined} />}
     </section>

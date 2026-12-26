@@ -169,7 +169,7 @@ function fixture(options: Options={}) {
   const childrenPage=async(after?:string)=>{
     const p='../../../../lib/';
     const deps:Record<string,unknown>={
-      'next/navigation':navigation,'react/jsx-runtime':external('react/jsx-runtime'),
+      'next/navigation':navigation,'react/jsx-runtime':external('react/jsx-runtime'), zod:external('zod'),
       'next/link':({href,children}:{href:string;children:ReactNode})=>createElement('a',{href},children),
       '../../../mark':{EduverseMark:()=>null},
       './history-guard':{LinkedChildrenHistoryGuard:()=>null},

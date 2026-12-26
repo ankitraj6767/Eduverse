@@ -65,7 +65,15 @@ export async function familyInvoices(token: string, schoolId: string, after?: st
     void result.body?.cancel().catch(() => {});
     throw new IncompleteFamilyInvoiceRead();
   }
-  const rows = z.array(familyInvoiceSummarySchema).max(INVOICE_PAGE_SIZE + 1).parse(await result.json());
+  let input: unknown;
+  try { input = await result.json(); }
+  catch (cause) {
+    if (cause instanceof SyntaxError) throw new IncompleteFamilyInvoiceRead();
+    throw cause;
+  }
+  const parsed = z.array(familyInvoiceSummarySchema).max(INVOICE_PAGE_SIZE + 1).safeParse(input);
+  if (!parsed.success) throw new IncompleteFamilyInvoiceRead();
+  const rows = parsed.data;
   // PostgreSQL orders UUID bytes. Check the whole bounded page, including
   // the lookahead that controls whether the next-page link is offered.
   let previous = after?.toLowerCase();

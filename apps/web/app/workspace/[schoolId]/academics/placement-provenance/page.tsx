@@ -10,6 +10,8 @@ import {openPlacementProvenance} from '../../../../../lib/placement-provenance-t
 import {HomeworkFrame} from '../../homework/frame';
 import {RevalidatePrivatePage} from '../../my-report-cards/print-controls';
 import styles from './provenance.module.css';
+import {KnownPromotionLinkForm} from './known-link-form';
+import {readSelectedPromotionLink} from './known-link-action';
 
 export const metadata:Metadata={title:'Placement provenance',robots:{index:false,follow:false},referrer:'no-referrer'};
 export const dynamic='force-dynamic';
@@ -65,5 +67,6 @@ export default async function ExactPlacementProvenancePage({params,searchParams}
       {!evidence.outgoingPromotionRecordedAt&&canReviewPromotion(school.permissions)&&
         <p><a className="button secondary" href={promotionPath(school.id,query.data.selection)}>Review student promotion</a></p>}
     </section>
+    <KnownPromotionLinkForm key={query.data.selection} read={readSelectedPromotionLink.bind(null,school.id,query.data.selection)}/>
   </HomeworkFrame>;
 }

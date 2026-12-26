@@ -77,6 +77,8 @@ import { hasAcademicRolloverGrants } from '../../../lib/academic-rollover-contra
 import { ACADEMIC_PROGRAMS_PUBLISH } from '../../../lib/academic-programs-publication-contracts';
 import { ACADEMIC_PROGRAMS_DRAFT } from '../../../lib/academic-programs-draft-contracts';
 import { getHomepageCmsDiscovery } from '../../../lib/homepage-cms-api';
+import { customPageChooserModes, currentCustomPageChooser } from '../../../lib/custom-page-known-key-chooser';
+import { privatePagesEnabled } from '../../../lib/custom-page-private-api';
 import { canHomepageManage, homepageCmsPath } from '../../../lib/homepage-cms-contracts';
 import { getOperationalChecklistCapabilities } from '../../../lib/operational-checklist-capability-api';
 import { CHECKLIST_GRANTS, operationalChecklistGrants } from '../../../lib/operational-checklist-capability-contracts';
@@ -220,6 +222,10 @@ export default async function Directory({ params, searchParams }: {
   const currentRows = rows?.slice(0, DIRECTORY_LIMIT);
   const nextCursor = rows && rows.length > DIRECTORY_LIMIT ? rows[DIRECTORY_LIMIT - 1].studentNumber : null;
   const base = '/workspace/' + school.id;
+  const originallyAllowedCustomModes=customPageChooserModes(school.permissions);
+  const currentCustomChooser=privatePagesEnabled()&&originallyAllowedCustomModes.length?
+    await currentCustomPageChooser(token,school.id):null;
+  const canChooseCustomPage=!!currentCustomChooser?.modes.some(mode=>originallyAllowedCustomModes.includes(mode));
   return <div className="page-shell">
     <header className="masthead"><Link className="wordmark" href="/"><EduverseMark />Eduverse</Link>
       <form action="/auth/logout" method="post"><button className="button secondary" type="submit">Sign out</button></form></header>
@@ -309,6 +315,7 @@ export default async function Directory({ params, searchParams }: {
         {(hasAssignedClasses || school.permissions.includes(ACADEMICS_READ)) && <Link className="button secondary" href={base + '/timetable'}>Timetable <span aria-hidden="true">→</span></Link>}
         {[ACADEMICS_READ, ACADEMICS_MANAGE].some((permission) => school.permissions.includes(permission)) && <Link className="button secondary" href={base + '/academics'}>Academic setup <span aria-hidden="true">→</span></Link>}
         {hasHomepageCms && <a className="button secondary" href={homepageCmsPath(school.id)}>School homepage content <span aria-hidden="true">→</span></a>}
+        {canChooseCustomPage && <a className="button secondary" href={base + '/custom-pages'}>Open a known custom page <span aria-hidden="true">→</span></a>}
         {school.permissions.includes(ACADEMIC_PROGRAMS_DRAFT) && <a className="button secondary"
           href={base + '/academic-programs-draft'}>View private Academic Programs draft <span aria-hidden="true">→</span></a>}
         {school.permissions.includes(ACADEMIC_PROGRAMS_PUBLISH) && <a className="button secondary"

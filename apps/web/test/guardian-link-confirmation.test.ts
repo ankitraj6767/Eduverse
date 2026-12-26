@@ -12,7 +12,7 @@ import ts from 'typescript';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const external = createRequire(import.meta.url);
 const id = (n: number) => '55536b25-8951-494e-b085-' + String(n).padStart(12,'0');
-const cedar = id(1), willow = id(2), outsider = id(3), learner = id(4), after = id(5);
+const cedar = id(1), willow = id(2), outsider = id(3), learner = id(6), after = id(5);
 const origin = 'http://127.0.0.1:8080', memberships = '/api/v1/me/schools';
 const childrenPath = (school: string) => '/api/v1/schools/' + school + '/my-children';
 const transportCapability = (school: string) => '/api/v1/schools/' + school + '/my-transport/capabilities';

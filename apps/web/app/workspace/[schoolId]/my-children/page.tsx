@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import { notFound, redirect } from 'next/navigation';
+import { ZodError } from 'zod';
 import { ApiError, memberships } from '../../../../lib/api';
 import { sessionToken } from '../../../../lib/auth';
 import { schoolIdSchema } from '../../../../lib/contracts';
@@ -40,11 +41,15 @@ export default async function ChildrenPage({ params, searchParams }: {
   if (!token) redirect('/workspace');
   const readRoster = async () => {
     try {
-      return await linkedChildren(token, id.data, after, CHILD_PAGE_SIZE + 1, { requireCompleteResponse: true });
+      const current = await linkedChildren(token, id.data, after, CHILD_PAGE_SIZE + 1, { requireCompleteResponse: true });
+      // Validate the entire page, including the hidden lookahead, before any
+      // capability reads, selection tickets, names or pagination can rely on it.
+      return orderedLinkedReportChildren(current, after) ? current : null;
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) redirect('/workspace');
       if (error instanceof ApiError && (error.status === 403 || error.status === 404)) notFound();
-      if ((error instanceof ApiError && error.status >= 500 && error.status <= 599) ||
+      if (error instanceof ZodError || error instanceof SyntaxError ||
+          (error instanceof ApiError && error.status >= 500 && error.status <= 599) ||
           (error instanceof DOMException && error.name === 'TimeoutError')) return null;
       throw error;
     }
@@ -67,28 +72,30 @@ export default async function ChildrenPage({ params, searchParams }: {
   // it alongside those reads, and never before a complete populated roster.
   const transportEnabled = initialVisible.length ? memberTransportEnabled(token, school.id).catch(() => false) : false;
   const reservationCapability = rows.length ? await getMemberLibraryReservationCapability(token, school.id).catch(() => null) : null;
-  const childReservations = reservationCapability?.canReadLinkedChildren ? await Promise.all(rows.slice(0, CHILD_PAGE_SIZE).map(async ({ studentId }) =>
-    libraryReservationUrl(school.id, await sealLibraryReservation(key(), token, school.id,
-      { kind: 'child', child: studentId, childAfter: after })))) : [];
   const recognitionCaps = rows.length ? await getMemberRecognitionCaps(token, school.id).catch(() => null) : null;
-  const childRecognition = recognitionCaps?.canReadLinkedChildren ? await Promise.all(rows.slice(0, CHILD_PAGE_SIZE).map(async ({studentId}) =>
-    memberRecognitionUrl(school.id, await sealMemberRecognition(key(), token, school.id,
-      {kind:'list', owner:{kind:'child',child:studentId,childAfter:after}})))) : [];
   const conferencesEnabled = initialVisible.length ? await memberConferencesEnabled(token, school.id).catch(() => false) : false;
-  const childConferences = conferencesEnabled ? await Promise.all(initialVisible.map(async ({ studentId }) =>
-    memberConferenceUrl(school.id, await sealMemberConference(key(), token, school.id,
-      { kind: 'child', child: studentId, childAfter: after?.toLowerCase() })))) : [];
-  const childStops = await transportEnabled ? await Promise.all(initialVisible.map(async ({ studentId }) =>
-    memberTransportUrl(school.id, 'children', await sealTransportSelection(key(), token, school.id,
-      { kind: 'child', studentId, after: after?.toLowerCase() })))) : [];
+  const canOpenTransport = await transportEnabled;
   // Optional capability reads can wait after the first roster snapshot.
-  // Re-read the same private page before sending any child names or actions.
+  // Re-read the same private page, including the hidden lookahead, before
+  // minting any child selection tickets or sending any child names/actions.
   const children = initialVisible.length ? await readRoster() : initialChildren;
   const visibleChildren = (children ?? []).slice(0, CHILD_PAGE_SIZE);
   const sameRoster = children !== null && children.length === rows.length &&
     children.every(({studentId, displayName}, index) =>
       studentId === rows[index]?.studentId && displayName === rows[index]?.displayName);
-  const canOpenReportChoices = sameRoster && orderedLinkedReportChildren(children, after);
+  const canOpenReportChoices = sameRoster;
+  const childReservations = sameRoster && reservationCapability?.canReadLinkedChildren ? await Promise.all(visibleChildren.map(async ({ studentId }) =>
+    libraryReservationUrl(school.id, await sealLibraryReservation(key(), token, school.id,
+      { kind: 'child', child: studentId, childAfter: after })))) : [];
+  const childRecognition = sameRoster && recognitionCaps?.canReadLinkedChildren ? await Promise.all(visibleChildren.map(async ({studentId}) =>
+    memberRecognitionUrl(school.id, await sealMemberRecognition(key(), token, school.id,
+      {kind:'list', owner:{kind:'child',child:studentId,childAfter:after}})))) : [];
+  const childConferences = sameRoster && conferencesEnabled ? await Promise.all(visibleChildren.map(async ({ studentId }) =>
+    memberConferenceUrl(school.id, await sealMemberConference(key(), token, school.id,
+      { kind: 'child', child: studentId, childAfter: after?.toLowerCase() })))) : [];
+  const childStops = sameRoster && canOpenTransport ? await Promise.all(visibleChildren.map(async ({ studentId }) =>
+    memberTransportUrl(school.id, 'children', await sealTransportSelection(key(), token, school.id,
+      { kind: 'child', studentId, after: after?.toLowerCase() })))) : [];
   const spokenNames = visibleChildren.map(({displayName}) => displayName.normalize('NFC').trim().replace(/\s+/gu, ' '));
   const nameCounts = new Map<string, number>();
   for (const name of spokenNames) {

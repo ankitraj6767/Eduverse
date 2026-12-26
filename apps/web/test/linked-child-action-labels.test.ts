@@ -24,7 +24,7 @@ const {outputText, diagnostics} = ts.transpileModule(readFileSync(routeSource, '
 assert.deepEqual(diagnostics, []);
 const requireExternal = createRequire(import.meta.url);
 const school = 'dceced01-7689-4f18-bdda-a90a12815331';
-const after = 'dceced01-7689-4f18-bdda-a90a12815332';
+const after = '30e8a900-59aa-4b19-a291-b0892a000000';
 const syntheticToken = 'fixture-session';
 const ticketKey = new Uint8Array(32).fill(41);
 const child = (seq: number, displayName: string) => ({
@@ -150,7 +150,12 @@ test('the real linked-child page gives each existing action a visible-name-compa
     ['synthetic-key', syntheticToken, school, {kind: 'child', child: studentId, childAfter: after}]));
   assert.deepEqual(recognitionTickets, profiles.map(({studentId}) =>
     ['synthetic-key', syntheticToken, school, {kind: 'list', owner: {kind: 'child', child: studentId, childAfter: after}}]));
-  assert(!profiles.some(({studentId}) => html.includes(studentId)));
+  const elsewhere=profiles.reduce((text,{studentId})=>{
+    const href=familyReportContracts.familyReportUrl(school,{mode:'children',child:studentId,childAfter:after}).replaceAll('&','&amp;');
+    assert.ok(text.includes('href="'+href+'"'));
+    return text.replace('href="'+href+'"','');
+  },html);
+  assert(!profiles.some(({studentId}) => elsewhere.includes(studentId)));
 });
 
 test('second exact private roster proof drops stale child actions and preserves a sibling and another school', async()=>{
