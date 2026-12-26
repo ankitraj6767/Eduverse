@@ -1,12 +1,15 @@
 {
   "version": 1,
-  "lane": "flutter",
-  "base": "6fd416b0347c4816d9c16cc291af63d863c0d195",
-  "candidate": "08e95361999f8492b112ba2ba5e33925574eba4d",
-  "tree": "f39e55a3ec04985ac6bc067f0306e6733eae2438",
+  "lane": "web",
+  "base": "7a661657f7c2a80a461e2ad2d76a056b0c0bcd37",
+  "candidate": "2b0eb70a2ce157529e2edd0c26b2c72a7fcec2c0",
+  "tree": "4362187940024571225e80d589ced23f18481c3c",
   "paths": [
-    "apps/mobile/lib/features/workspace/data/reviewed_campus_catalogue_creation.dart",
-    "apps/mobile/lib/features/workspace/presentation/reviewed_campus_catalogue_creation_view.dart",
-    "apps/mobile/test/reviewed_campus_catalogue_creation_test.dart"
+    "apps/web/app/workspace/[schoolId]/campuses/access.ts",
+    "apps/web/app/workspace/[schoolId]/campuses/actions.ts",
+    "apps/web/app/workspace/[schoolId]/campuses/campus-controls.tsx",
+    "apps/web/lib/campus-directory-api.ts",
+    "apps/web/lib/campus-directory-review.ts",
+    "apps/web/test/campus-creation-observation.test.ts"
   ]
 }
