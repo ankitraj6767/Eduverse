@@ -230,8 +230,32 @@ class SchoolInvitationService {
         // The guardian relationship lock, FK checks and either audit may wait
         // after the initial active-school/membership checks. Reprove only this
         // typed redemption's current authority before its transaction commits.
-        // Other invite kinds retain their existing bootstrap/account semantics.
+        // The owner branch below has a distinct exact bootstrap proof.
         if(invitation.guardianStudentId()!=null) requireCurrentGuardianRedemption(subject,school,invitation);
+        // The initial owner claim may also wait after consuming its code.
+        // Reprove its exact existing bootstrap authority after both audits,
+        // without changing token eligibility, the role set or any other kind.
+        if(invitation.bootstrapOwnerRoleId()!=null) requireCurrentOwnerRedemption(subject,school,invitation);
+    }
+
+    private record OwnerRedemptionAuthority(boolean available,boolean activeMembership,boolean assigned){}
+    private void requireCurrentOwnerRedemption(String subject,UUID school,EnrollmentInvite invitation) {
+        var current=db.sql("""
+            select exists(
+                select 1 from school_member_invite i join school s on s.id=i.school_id and s.active
+                where i.school_id=:school and i.id=:invite and i.bootstrap_owner_role_id=:role
+                    and i.redeemed_subject=:subject and i.redeemed_at is not null and i.revoked_at is null
+            ) available,exists(
+                select 1 from school_membership where school_id=:school and subject=:subject and active
+            ) active_membership,exists(
+                select 1 from membership_role where school_id=:school and subject=:subject and role_id=:role
+            ) assigned
+            """).param("school",school).param("invite",invitation.id())
+            .param("role",invitation.bootstrapOwnerRoleId()).param("subject",subject)
+            .query(OwnerRedemptionAuthority.class).single();
+        if(!current.available())throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        if(!current.activeMembership())throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        if(!current.assigned())throw new ResponseStatusException(HttpStatus.NOT_FOUND);
     }
 
     private void requireCurrentGuardianRedemption(String subject,UUID school,EnrollmentInvite invitation) {

@@ -55,6 +55,40 @@ paths:
         '409': {description: Stale revision; no snapshot or audit appended.}
         '413': {description: Body exceeds the 24 KiB limit.}
         '415': {description: JSON content type required.}
+  /api/v1/schools/{school}/website/pages/academic-programs/draft/preview:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+    post:
+      operationId: previewExactAcademicProgramsDraft
+      description: >-
+        Read-only canonicalization of the caller's proposed document using the
+        same strict 24 KiB UTF-8 parser, plain-text validation, strip and NFC
+        normalization as append. The same active school, active membership,
+        enabled website and exact current website.pages.draft are required.
+        A fresh joint authority and latest revision observation must match
+        expectedRevision; denied authority precedes stale revision.
+        Returns only the canonical proposal and its expected revision, never a
+        stored draft, author or history. No query parameters, reservation,
+        append, publication, audit or other state change. A subsequent
+        deliberate PUT remains subject to its existing authority and exact CAS.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DraftInput'}
+      responses:
+        '200':
+          description: Exact canonical caller proposal, not a saved draft.
+          headers: {Cache-Control: {$ref: '#/components/headers/NoStore'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DraftPreview'}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Denied'}
+        '409': {description: Stale expected revision; no state changed.}
+        '413': {description: Body exceeds the 24 KiB limit.}
+        '415': {description: JSON content type required.}
 components:
   securitySchemes:
     bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
@@ -142,6 +176,13 @@ components:
           oneOf:
             - {$ref: '#/components/schemas/Draft'}
             - {type: 'null'}
+    DraftPreview:
+      type: object
+      required: [expectedRevision, proposal]
+      additionalProperties: false
+      properties:
+        expectedRevision: {type: integer, format: int64, minimum: 0, maximum: 9007199254740990}
+        proposal: {$ref: '#/components/schemas/Draft'}
     DraftReceipt:
       type: object
       required: [revision]

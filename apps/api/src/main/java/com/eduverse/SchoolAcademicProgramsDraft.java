@@ -29,6 +29,7 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -42,6 +43,12 @@ class SchoolAcademicProgramsDraft {
     @GetMapping
     ResponseEntity<AcademicProgramsWorkspace> read(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school){
         return noStore(service.read(SchoolDirectory.subject(jwt),school));
+    }
+
+    @PostMapping(path="/preview",consumes=MediaType.APPLICATION_JSON_VALUE)
+    ResponseEntity<AcademicProgramsPreview> preview(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,HttpServletRequest request){
+        if(request.getQueryString()!=null||!request.getParameterMap().isEmpty())throw AcademicProgramsInput.invalid();
+        return noStore(service.preview(SchoolDirectory.subject(jwt),school,AcademicProgramsInput.read(request,json)));
     }
 
     @PutMapping(consumes=MediaType.APPLICATION_JSON_VALUE)
@@ -61,6 +68,7 @@ record AcademicProgramsBody(String title,List<AcademicProgramsBlock> blocks) {}
 @JsonInclude(JsonInclude.Include.ALWAYS)
 record AcademicProgramsWorkspace(long revision,AcademicProgramsBody draft) {}
 record AcademicProgramsReceipt(long revision) {}
+record AcademicProgramsPreview(long expectedRevision,AcademicProgramsBody proposal) {}
 
 record AcademicProgramsInput(long expectedRevision,AcademicProgramsBody content) {
     static final int MAX_BYTES=24*1024;
@@ -204,6 +212,29 @@ class AcademicProgramsDraftService {
         schools.require(actor,school,DRAFT);
         var draft=row.orElseThrow(AcademicProgramsDraftService::forbidden);
         return new AcademicProgramsWorkspace(draft.revision(),draft.document()==null?null:AcademicProgramsInput.stored(draft.document(),json));
+    }
+
+    @Transactional(readOnly=true,isolation=Isolation.READ_COMMITTED)
+    AcademicProgramsPreview preview(String actor,UUID school,AcademicProgramsInput input){
+        open(actor,school);
+        // Retain relation locks acquired by the first potentially waiting
+        // observation, then use only a fresh joint authority/revision result.
+        previewRevision(actor,school);
+        long revision=previewRevision(actor,school).orElseThrow(AcademicProgramsDraftService::forbidden);
+        if(revision!=input.expectedRevision())throw new ResponseStatusException(HttpStatus.CONFLICT);
+        // Only the caller's canonical proposal, never a stored draft or a
+        // reservation. A later deliberate PUT still has its existing CAS.
+        return new AcademicProgramsPreview(revision,input.content());
+    }
+
+    private java.util.Optional<Long> previewRevision(String actor,UUID school){
+        return readStatement("""
+            select coalesce(last.revision,0) revision
+            from authorized a left join lateral (
+                select revision from school_academic_programs_draft
+                where school_id=a.id order by revision desc limit 1
+            ) last on true
+            """,actor,school).query(Long.class).optional();
     }
 
     @Transactional
