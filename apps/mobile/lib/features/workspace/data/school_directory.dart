@@ -629,6 +629,8 @@ class SchoolDirectory {
   final bool reviewedTermPlanEnabled;
   bool get _reviewedTermPlanEnabled => reviewedTermPlanEnabled;
   final Object _assignmentAuthority = Object();
+  int? _activityParticipationFenceGeneration;
+  final _activityParticipationFences = <(String, String, String, String, String, String)>{};
   final Object _academicDiscoveryAuthority = Object();
   final Object _memberLibraryAuthority = Object();
   final Object _staffLibraryCatalogAuthority = Object();

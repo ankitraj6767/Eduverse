@@ -27,6 +27,8 @@ class _StaffClassActivityViewState extends State<_StaffClassActivityView> {
   String? _review;
   String? _notice;
   StaffClassActivityDay? _confirmed;
+  StaffClassActivityDay? _participationDay;
+  String? _participationLabel;
 
   void _clearRecording() {
     _operation?.cancel();
@@ -34,6 +36,8 @@ class _StaffClassActivityViewState extends State<_StaffClassActivityView> {
     _review = null;
     _notice = null;
     _confirmed = null;
+    _participationDay = null;
+    _participationLabel = null;
   }
 
   Future<void> _confirm(StaffClassActivityDay result, String label) async {
@@ -90,6 +94,9 @@ class _StaffClassActivityViewState extends State<_StaffClassActivityView> {
     final session = widget.runtime.session;
     // History results belong to the exact selected membership object, not
     // simply its school ID. Return to the entry on a refreshed selection.
+    if (_participationDay != null && !identical(widget.school, oldWidget.school)) {
+      _clearRecording();
+    }
     if (_showHistory && !identical(widget.school, oldWidget.school)) {
       _showHistory = false;
     }
@@ -152,6 +159,14 @@ class _StaffClassActivityViewState extends State<_StaffClassActivityView> {
         'Group activities are not available now.',
       );
     }
+    if (_participationDay case final selected?) {
+      return _ActivityParticipationView(school: school, assigned: assigned,
+        day: selected, label: _participationLabel!, runtime: widget.runtime,
+        onBack: () => setState(() {
+          _participationDay = null;
+          _participationLabel = null;
+        }));
+    }
     if (_showHistory) {
       return _StaffClassActivityHistoryView(school: school, assigned: assigned,
         runtime: widget.runtime, onBack: () => setState(() => _showHistory = false));
@@ -210,6 +225,15 @@ class _StaffClassActivityViewState extends State<_StaffClassActivityView> {
                   'No group activity categories recorded for this date.',
                 ),
               for (final label in result.labels) Text(label),
+              if (school.canReadActivityParticipation && review == null)
+                for (final label in result.labels)
+                  OutlinedButton(
+                    onPressed: () => setState(() {
+                      _participationDay = result;
+                      _participationLabel = label;
+                    }),
+                    child: Text('Check $label participation'),
+                  ),
               if (review != null) ...[
                 Text(
                   'Record $review for ${assigned.label} · ${assigned.section} on ${result.day} (${result.timezone})?',
@@ -272,5 +296,226 @@ class _StaffClassActivityViewState extends State<_StaffClassActivityView> {
         }), child: const Text('View historical group activities')),
       },
     );
+  }
+}
+
+
+class _ActivityParticipationView extends StatefulWidget {
+  const _ActivityParticipationView({required this.school, required this.assigned,
+    required this.day, required this.label, required this.runtime, required this.onBack});
+  final SchoolMembership school;
+  final AssignedClass assigned;
+  final StaffClassActivityDay day;
+  final String label;
+  final WorkspaceRuntime runtime;
+  final VoidCallback onBack;
+
+  @override
+  State<_ActivityParticipationView> createState() => _ActivityParticipationViewState();
+}
+
+class _ActivityParticipationViewState extends State<_ActivityParticipationView> {
+  ActivityParticipationRoster? _page;
+  ReviewedActivityParticipation? _review;
+  CancelToken? _operation, _lifetime;
+  Timer? _expiry;
+  bool _confirm = false;
+  String? _notice;
+
+  void _clear() {
+    _operation?.cancel();
+    _operation = null;
+    _lifetime?.cancel();
+    _lifetime = null;
+    _review?.forget();
+    _review = null;
+    _page?.forget();
+    _page = null;
+    _confirm = false;
+    _notice = null;
+  }
+
+  void _checkAccess() {
+    if (!mounted) return;
+    final session = widget.runtime.session;
+    if (session.protectedReadsSuspended || session.phase != SessionPhase.signedIn ||
+        (_page != null && !_page!.current) ||
+        (_review != null && !_review!.current)) {
+      setState(_clear);
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    widget.runtime.session.addListener(_checkAccess);
+    _expiry = Timer.periodic(const Duration(seconds: 1), (_) => _checkAccess());
+    _load(null);
+  }
+
+  @override
+  void didUpdateWidget(covariant _ActivityParticipationView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.runtime, widget.runtime)) {
+      oldWidget.runtime.session.removeListener(_checkAccess);
+      widget.runtime.session.addListener(_checkAccess);
+    }
+    if (!identical(oldWidget.school, widget.school) ||
+        !identical(oldWidget.assigned, widget.assigned) ||
+        !identical(oldWidget.day, widget.day) || oldWidget.label != widget.label ||
+        !identical(oldWidget.runtime, widget.runtime)) {
+      _clear();
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.runtime.session.removeListener(_checkAccess);
+    _expiry?.cancel();
+    _clear();
+    super.dispose();
+  }
+
+  Future<void> _load(String? after) async {
+    if (_operation != null) return;
+    final operation = CancelToken();
+    setState(() {
+      _clear();
+      _operation = operation;
+    });
+    try {
+      final page = await widget.runtime.directory.readParticipationRoster(
+          widget.school, widget.assigned, widget.day, widget.label,
+          after: after, cancel: operation);
+      if (!mounted || !identical(_operation, operation) || !page.current) {
+        page.forget();
+        return;
+      }
+      setState(() { _operation = null; _page = page; });
+    } catch (_) {
+      if (!mounted || !identical(_operation, operation)) return;
+      setState(() { _operation = null; _notice = 'Participation roster unavailable.'; });
+    }
+  }
+
+  Future<void> _open(ActivityParticipationRoster page, StudentSummary student) async {
+    if (_operation != null || !identical(_page, page) || !page.current) return;
+    final operation = CancelToken();
+    setState(() {
+      _review?.forget();
+      _review = null;
+      _lifetime?.cancel();
+      _lifetime = operation;
+      _operation = operation;
+      _confirm = false;
+      _notice = null;
+    });
+    try {
+      final review = await widget.runtime.directory.openActivityParticipation(
+          page, student, cancel: operation);
+      if (!mounted || !identical(_operation, operation) || !review.current) {
+        review.forget();
+        return;
+      }
+      setState(() { _operation = null; _review = review; });
+    } catch (_) {
+      if (!mounted || !identical(_operation, operation)) return;
+      setState(() { _clear(); _notice = 'Participation observation unavailable.'; });
+    }
+  }
+
+  Future<void> _record(ReviewedActivityParticipation review) async {
+    if (!_confirm || _operation != null || !identical(_review, review) || !review.mayConfirm) return;
+    final operation = CancelToken();
+    setState(() { _operation = operation; _confirm = false; _notice = null; });
+    final result = await widget.runtime.directory.confirmActivityParticipation(
+        review, confirmed: true, cancel: operation);
+    if (!mounted || !identical(_operation, operation)) return;
+    setState(() {
+      _operation = null;
+      if (!review.current) {
+        _clear();
+        return;
+      }
+      _notice = switch (result) {
+        ActivityParticipationOutcome.recorded => 'Positive observation is recorded.',
+        ActivityParticipationOutcome.notSent => 'Nothing sent. Review current access.',
+        ActivityParticipationOutcome.uncertain => 'Recording could not be confirmed. Check the recorded state only.',
+      };
+    });
+  }
+
+  Future<void> _observe(ReviewedActivityParticipation review) async {
+    if (_operation != null || !identical(_review, review) || !review.mayObserve) return;
+    final operation = CancelToken();
+    setState(() { _operation = operation; _notice = null; });
+    final result = await widget.runtime.directory.observeActivityParticipation(review, cancel: operation);
+    if (!mounted || !identical(_operation, operation)) return;
+    setState(() {
+      _operation = null;
+      if (!review.current) {
+        _clear();
+        return;
+      }
+      _notice = result == true ? 'A positive observation is recorded.'
+          : 'Recording remains unconfirmed.';
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final page = _page, review = _review, pending = _operation != null;
+    final session = widget.runtime.session;
+    if (!widget.school.canReadActivityParticipation || session.protectedReadsSuspended ||
+        session.phase != SessionPhase.signedIn ||
+        (page != null && !page.current) || (review != null && !review.current)) {
+      return const _Notice('Participation unavailable', 'Current access is unavailable.');
+    }
+    final children = <Widget>[
+      _Heading('Private participation', widget.assigned.label),
+      Text('${widget.label} · ${widget.day.day} (${widget.day.timezone})'),
+      const Text('One positive group-activity observation only. Not attendance or assessment.'),
+      OutlinedButton(onPressed: widget.onBack, child: const Text('Back to group activities')),
+      if (pending) const _Busy(),
+      if (!pending && _notice != null) Semantics(liveRegion: true, child: Text(_notice!)),
+      if (!pending && review != null) ...[
+        Text(review.studentName ?? ''),
+        Text(switch (review.recorded) {
+          true => 'Positive observation recorded',
+          false => 'No positive observation recorded',
+          null => 'Recorded state unconfirmed',
+        }),
+        if (review.mayConfirm && !_confirm)
+          OutlinedButton(onPressed: () => setState(() => _confirm = true),
+              child: const Text('Review positive observation')),
+        if (_confirm && review.mayConfirm) ...[
+          const Text('Record this positive observation for the selected learner and group activity?'),
+          FilledButton(onPressed: () => _record(review),
+              child: const Text('Confirm positive observation')),
+          OutlinedButton(onPressed: () => setState(() => _confirm = false),
+              child: const Text('Cancel review')),
+        ],
+        if (review.mayObserve)
+          OutlinedButton(onPressed: () => _observe(review), child: const Text('Check recorded state only')),
+        OutlinedButton(onPressed: () => setState(() {
+          review.forget();
+          _review = null;
+          _lifetime?.cancel();
+          _lifetime = null;
+          _confirm = false;
+          _notice = null;
+        }), child: const Text('Choose another learner')),
+      ] else if (!pending && page != null) ...[
+        if (page.students.isEmpty) const Text('No learners in this roster page.'),
+        for (final student in page.students)
+          OutlinedButton(onPressed: () => _open(page, student),
+              child: Text('Check ${student.displayName} · ${student.number}')),
+        if (page.next case final cursor?)
+          OutlinedButton(onPressed: () => _load(cursor), child: const Text('Next roster page')),
+        OutlinedButton(onPressed: () => _load(null), child: const Text('Refresh participation roster')),
+      ] else if (!pending)
+        OutlinedButton(onPressed: () => _load(null), child: const Text('Refresh participation roster')),
+    ];
+    return _List(count: children.length, item: (_, index) => children[index]);
   }
 }
