@@ -325,3 +325,247 @@ final class _CanteenDraftReader{
     }
   }
 }
+
+final _canteenDraftEditFences=Expando<_ReportTemplateVersionFence>();
+final class ReviewedCanteenDraftEdit{
+  ReviewedCanteenDraftEdit._(this._directory,this._school,this._category,this._original,this._lease,this._fence);
+  final SchoolDirectory _directory;
+  SchoolMembership? _school;
+  StaffCanteenCategory? _category;
+  StaffCanteenMenu? _original;
+  AccessLease? _lease;
+  final _ReportTemplateVersionFence _fence;
+  _CanteenDraftContext? _context;
+  CanteenDraftProposal? _proposal;
+
+  int? _claim;
+  void Function()? _cleanup,_detachLifetime;
+  CancelToken? _operation;
+  bool _busy=false,_attempted=false,_finished=false,_contradiction=false;
+
+  bool get _current{
+    final lease=_lease;
+    if(lease==null||!_directory._session.isCurrentBearer(lease)){forget();}
+    return _school!=null&&_category!=null&&_original!=null;
+  }
+  String? get schoolToday=>_current&&_context!=null?_schoolDatePath(_context!.today):null;
+  String? get timezone=>_current?_context?.zone:null;
+  String? get categoryLabel=>_current?_context?.categoryLabel:null;
+  CanteenDraftProposal? get proposal=>_current?_proposal:null;
+  String? get day=>_current?_schoolDatePath(_original!.servingOn):null;
+  String? get originalStart=>_current?_original?.startsAt:null;
+  String? get originalEnd=>_current?_original?.endsAt:null;
+  List<String> get originalFoods=>_current?List.unmodifiable(_original!._foods):const [];
+  bool get mayCheck=>_current&&_attempted&&!_busy&&!_finished&&!_contradiction;
+  void forget(){
+    _cleanup?.call();_cleanup=null;_detachLifetime?.call();_detachLifetime=null;
+    _school=null;_category=null;_lease=null;_context=null;_proposal=null;_original=null;_claim=null;
+    _operation?.cancel();_operation=null;
+  }
+  Future<T> _run<T>(CancelToken caller,Future<T> Function(CancelToken) run)async{
+    if(!_current||caller.isCancelled||_operation!=null)throw _forbidden;
+    final operation=_operation=CancelToken();
+    CancelToken? forward=operation;
+    unawaited(caller.whenCancel.then<void>((_)=>forward?.cancel()));
+    try{
+      return await Future.any<T>([run(operation),operation.whenCancel.then<T>((_)=>throw _signedOut)])
+        .timeout(const Duration(seconds:30),onTimeout:(){operation.cancel();throw _unavailable;});
+    }finally{forward=null;if(identical(_operation,operation)){_operation=null;}}
+  }
+}
+
+
+extension CanteenDraftEditDirectory on SchoolDirectory{
+  _ReportTemplateVersionFence _canteenEditFence(){
+    var fence=_canteenDraftEditFences[this];
+    if(fence==null||fence.generation!=_session.generation){
+      fence=_ReportTemplateVersionFence(_session.generation);_canteenDraftEditFences[this]=fence;
+    }
+    return fence;
+  }
+  bool canOpenCanteenDraftEdit(SchoolMembership school,StaffCanteenCategory category,StaffCanteenMenu menu)=>
+    canOpenCanteenDraftCreation(school,category)&&menu._scope==category._scope&&
+    menu._category==category._id&&menu.state==StaffCanteenMenuState.draft&&menu._revision<9007199254740991;
+  bool _editCurrent(SchoolMembership school,ReviewedCanteenDraftEdit owner)=>
+    identical(owner._directory,this)&&identical(owner._school,school)&&owner._current&&
+    canOpenCanteenDraftEdit(school,owner._category!,owner._original!)&&identical(owner._fence,_canteenEditFence());
+
+  Future<ReviewedCanteenDraftEdit> openCanteenDraftEdit(SchoolMembership school,
+    StaffCanteenCategory category,StaffCanteenMenu menu,AccessLease lease,{required CancelToken cancel})async{
+    if(cancel.isCancelled||!_session.isCurrentBearer(lease)||!canOpenCanteenDraftEdit(school,category,menu))throw _forbidden;
+    final owner=ReviewedCanteenDraftEdit._(this,school,category,menu,lease,_canteenEditFence());
+    try{
+      owner._cleanup=_session.registerAccessCleanup(lease,owner.forget);
+      ReviewedCanteenDraftEdit? retained=owner;
+      owner._detachLifetime=()=>retained=null;
+      unawaited(cancel.whenCancel.then<void>((_)=>retained?.forget()));
+      owner._context=await owner._run(cancel,(request)=>_CanteenEditReader(this,school,category,menu,lease,request).proveOriginal());
+      if(cancel.isCancelled||!_editCurrent(school,owner))throw _signedOut;
+      owner._claim=Object.hash(owner._fence.salt,school.id,category._id,menu._id,menu._revision);
+      if(!owner._fence.available(owner._claim!))throw _forbidden;
+      return owner;
+    }catch(_){owner.forget();rethrow;}
+  }
+  Future<void> reviewCanteenDraftEdit(SchoolMembership school,ReviewedCanteenDraftEdit owner,
+    String start,String end,List<String> names,{required CancelToken cancel})async{
+    final category=owner._category,lease=owner._lease,original=owner._original,context=owner._context,claim=owner._claim;
+    if(category==null||lease==null||original==null||context==null||claim==null||owner._busy||owner._attempted||
+        cancel.isCancelled||!_editCurrent(school,owner)||!owner._fence.available(claim)){
+      throw _forbidden;
+    }
+    final proposal=reviewCanteenDraftProposal(_schoolDatePath(original.servingOn),start,end,names);
+    if(proposal==null||(start==original.startsAt&&end==original.endsAt&&context.zone==original.timezone&&
+        _sameMealFoods(proposal.foods,original._foods))){
+      throw _invalid;
+    }
+    owner._busy=true;
+    try{
+      final fresh=await owner._run(cancel,(request)=>_CanteenEditReader(this,school,category,original,lease,request).proveOriginal());
+      if(cancel.isCancelled||!_editCurrent(school,owner)||fresh!=context||!owner._fence.available(claim))throw _forbidden;
+      owner._proposal=proposal;
+    }finally{owner._busy=false;}
+  }
+  bool canConfirmCanteenDraftEdit(SchoolMembership school,ReviewedCanteenDraftEdit owner)=>
+    _editCurrent(school,owner)&&owner._proposal!=null&&owner._context!=null&&owner._claim!=null&&
+    !owner._busy&&!owner._attempted&&!owner._finished&&!owner._contradiction&&owner._fence.available(owner._claim!);
+  Future<void> _observeMealEdit(SchoolMembership school,ReviewedCanteenDraftEdit owner,_CanteenEditReader reader)async{
+    final original=owner._original,proposal=owner._proposal,context=owner._context;
+    if(original==null||proposal==null||context==null||owner._contradiction||!_editCurrent(school,owner))throw _forbidden;
+    if(await reader.proof.prove()!=context)throw _forbidden;
+    final point=await reader.point();
+    if(point._id!=original._id||point._category!=original._category||point.state!=StaffCanteenMenuState.draft||
+        point._revision!=original._revision+1||point.servingOn!=original.servingOn||point.categoryLabel!=context.categoryLabel||
+        point.timezone!=context.zone||point.startsAt!=proposal.startsAt||point.endsAt!=proposal.endsAt||
+        !_sameMealFoods(point._foods,proposal.foods)){
+      owner._contradiction=true;throw _invalid;
+    }
+    if(await reader.proof.prove()!=context||!_editCurrent(school,owner))throw _forbidden;
+  }
+  Future<CanteenDraftCreationOutcome> confirmCanteenDraftEdit(SchoolMembership school,ReviewedCanteenDraftEdit owner,
+    {required bool confirmed,required CancelToken cancel})async{
+    final category=owner._category,lease=owner._lease,original=owner._original,proposal=owner._proposal,context=owner._context,claim=owner._claim;
+    if(!confirmed||cancel.isCancelled||category==null||lease==null||original==null||proposal==null||context==null||
+        claim==null||!canConfirmCanteenDraftEdit(school,owner)){
+      return CanteenDraftCreationOutcome.notSent;
+    }
+    owner._busy=true;
+    try{
+      await owner._run(cancel,(request)async{
+        final reader=_CanteenEditReader(this,school,category,original,lease,request);
+        if(await reader.proveOriginal()!=context)throw _forbidden;
+        final raw=await reader.put({'startsAt':proposal.startsAt,'endsAt':proposal.endsAt,'foods':proposal.foods,
+          'expectedRevision':original._revision},(){
+          if(!_editCurrent(school,owner)||owner._attempted||!owner._fence.claim(claim))throw _forbidden;
+          owner._attempted=true;
+        });
+        final wire=_StaffCategoryWire(raw);
+        final row=wire._object(3,(key)=>switch(key){
+          'id'||'state'=>wire._string(),'revision'=>wire._revision(),_=>throw _invalid,
+        });
+        wire._end();
+        if(_id(row)!=original._id||row['state']!='DRAFT'||row['revision']!=original._revision+1){
+          owner._contradiction=true;throw _invalid;
+        }
+        await _observeMealEdit(school,owner,reader);
+      });
+      if(cancel.isCancelled||!_editCurrent(school,owner)||owner._contradiction)return CanteenDraftCreationOutcome.uncertain;
+      owner._finished=true;return CanteenDraftCreationOutcome.recorded;
+    }catch(_){return owner._attempted?CanteenDraftCreationOutcome.uncertain:CanteenDraftCreationOutcome.notSent;}
+    finally{owner._busy=false;}
+  }
+  Future<CanteenDraftCreationOutcome> checkCanteenDraftEdit(SchoolMembership school,ReviewedCanteenDraftEdit owner,
+    {required CancelToken cancel})async{
+    final category=owner._category,lease=owner._lease,original=owner._original;
+    if(category==null||lease==null||original==null||cancel.isCancelled||!owner.mayCheck||!_editCurrent(school,owner)){
+      return CanteenDraftCreationOutcome.uncertain;
+    }
+    owner._busy=true;
+    try{
+      await owner._run(cancel,(request)=>_observeMealEdit(school,owner,_CanteenEditReader(this,school,category,original,lease,request)));
+      if(cancel.isCancelled||!_editCurrent(school,owner)||owner._contradiction)return CanteenDraftCreationOutcome.uncertain;
+      owner._finished=true;return CanteenDraftCreationOutcome.observed;
+    }catch(_){return CanteenDraftCreationOutcome.uncertain;}
+    finally{owner._busy=false;}
+  }
+}
+
+bool _sameMealFoods(List<String> left,List<String> right)=>
+  left.length==right.length&&List.generate(left.length,(i)=>left[i]==right[i]).every((match)=>match);
+
+final class _CanteenEditReader{
+  _CanteenEditReader(this.directory,this.school,this.category,this.original,this.lease,this.request);
+  final SchoolDirectory directory;
+  final SchoolMembership school;
+  final StaffCanteenCategory category;
+  final StaffCanteenMenu original;
+  final AccessLease lease;
+  final CancelToken request;
+  _CanteenDraftReader get proof=>_CanteenDraftReader(directory,school,category,lease,request);
+  String get path=>'${proof.base}/menus/${_comparisonId(original._id)}';
+  void current(){
+    proof.current();
+    if(!directory.canOpenCanteenDraftEdit(school,category,original))throw _forbidden;
+  }
+  Future<StaffCanteenMenu> point()async{
+    final wire=_StaffCategoryWire(await proof.read(path));
+    final row=wire._object(9,(key)=>switch(key){
+      'id'||'categoryLabel'||'servingOn'||'startsAt'||'endsAt'||'timezone'||'state'=>wire._string(),
+      'revision'=>wire._revision(),
+      'foods'=>(() {
+        final foods=<String>[];
+        wire._require(0x5b);
+        if(!wire._take(0x5d)){
+          do{
+            if(foods.length>=12)throw _invalid;
+            foods.add(wire._string());
+          }while(wire._take(0x2c));
+          wire._require(0x5d);
+        }
+        return foods;
+      })(),_=>throw _invalid,
+    });
+    wire._end();
+    current();
+    return _staffMealMenu(row,category._scope,category._id);
+  }
+  Future<_CanteenDraftContext> proveOriginal()async{
+    final context=await proof.prove();
+    if(!(await point())._sameSnapshot(original))throw _forbidden;
+    final wire=_StaffCategoryWire(await proof.read('$path/actions',bound:4096));
+    final actions=wire._object(4,(key)=>switch(key){
+      'canEdit'||'canPublish'||'canAbandon'||'canWithdraw'=>wire._boolean(),_=>throw _invalid,
+    });
+    wire._end();
+    if(actions['canEdit']!=true||!(await point())._sameSnapshot(original)||
+        await proof.prove()!=context){
+      throw _forbidden;
+    }
+    current();return context;
+  }
+  Future<String> put(Map<String,Object?> body,void Function() beforeSend)async{
+    ResponseBody? remaining;
+    try{
+      current();beforeSend();
+      final reply=await directory._dio.put<ResponseBody>(path,data:body,cancelToken:request,
+        options:Options(responseType:ResponseType.stream,followRedirects:false,
+          receiveDataWhenStatusError:false,validateStatus:(status)=>status==200,
+          contentType:Headers.jsonContentType,
+          headers:{'Authorization':'Bearer ${lease.token}','Accept':'application/json','Cache-Control':'no-store'}));
+      remaining=reply.data;current();
+      final received=remaining,envelope=_classCreationEnvelope(reply.headers,4096);
+      if(received==null||reply.statusCode!=200)throw _invalid;
+      remaining=null;
+      final raw=await readBoundedUtf8Body(received.stream,maxBytes:4096,ensureCurrent:current,
+        abort:request.cancel,cancellation:request.whenCancel);
+      if(envelope.identity&&envelope.length!=null&&utf8.encode(raw).length!=envelope.length)throw _invalid;
+      current();return raw;
+    }on DioException catch(error){
+      current();throw switch(error.response?.statusCode){401=>_signedOut,403||404=>_forbidden,_=>_unavailable};
+    }finally{
+      if(remaining case final body?){
+        if(!request.isCancelled){request.cancel();}
+        unawaited(_detachClassNoticeCreationBody(body));
+      }
+    }
+  }
+}
