@@ -1,12 +1,12 @@
 {
   "version": 1,
-  "lane": "api",
-  "base": "35773504a881d90d11596fb0dd750a22b0386590",
-  "candidate": "eb27ec3ba4684a84822d1a67ddd4ff02bee19017",
-  "tree": "fbde78718c3f4c91a72a2c0926fb1f49fb707bfa",
+  "lane": "flutter",
+  "base": "6fd416b0347c4816d9c16cc291af63d863c0d195",
+  "candidate": "08e95361999f8492b112ba2ba5e33925574eba4d",
+  "tree": "f39e55a3ec04985ac6bc067f0306e6733eae2438",
   "paths": [
-    "apps/api/src/main/java/com/eduverse/SchoolCampuses.java",
-    "apps/api/src/test/java/com/eduverse/CampusCatalogueCreationObservationTest.java",
-    "contracts/openapi/campus-directory.yaml"
+    "apps/mobile/lib/features/workspace/data/reviewed_campus_catalogue_creation.dart",
+    "apps/mobile/lib/features/workspace/presentation/reviewed_campus_catalogue_creation_view.dart",
+    "apps/mobile/test/reviewed_campus_catalogue_creation_test.dart"
   ]
 }
