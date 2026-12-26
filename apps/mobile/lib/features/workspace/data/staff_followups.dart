@@ -150,8 +150,27 @@ final class ReviewedStaffFollowupCreate {
   final String _operation;
   var _stage = _StaffFollowupSendStage.reviewed;
   _StaffFollowupCreateCandidate? _candidate;
+  WorkspaceSession? _observationSession;
+  AccessLease? _observationLease;
+  void Function()? _observationCleanup;
+  CancelToken? _observationRequest;
+
+  bool get observationCurrent {
+    final lease = _observationLease;
+    if (lease == null || !(_observationSession?.isCurrentBearer(lease) ?? false)) {
+      _consume();
+      return false;
+    }
+    return true;
+  }
 
   void _consume() {
+    _observationRequest?.cancel();
+    _observationRequest = null;
+    _observationCleanup?.call();
+    _observationCleanup = null;
+    _observationLease = null;
+    _observationSession = null;
     _candidate = null;
     _stage = _StaffFollowupSendStage.consumed;
   }
@@ -181,7 +200,7 @@ enum StaffFollowupCreateIssue implements Exception {
   denied,
   stale,
   notSent,
-  retrySameRequest,
+  observeRecordedOperation,
   checkExactFollowup,
   unconfirmed,
 }
@@ -190,9 +209,21 @@ enum StaffFollowupCreateDisposition { recorded, previouslyRecorded }
 
 /// Returned only after a separate exact own GET and final current authority.
 final class StaffFollowupCreateResult {
-  const StaffFollowupCreateResult._(this.disposition, this.record);
+  StaffFollowupCreateResult._(this.disposition, StaffFollowupRecord this._record, [this._session, this._lease]);
   final StaffFollowupCreateDisposition disposition;
-  final StaffFollowupRecord record;
+  StaffFollowupRecord? _record;
+  final WorkspaceSession? _session;
+  AccessLease? _lease;
+  void Function()? _cleanup;
+  bool get isCurrent {
+    if (_session != null && (_lease == null || !_session.isCurrentBearer(_lease!))) forget();
+    return _record != null;
+  }
+  StaffFollowupRecord get record {
+    if (!isCurrent) throw const NoWorkspaceSession();
+    return _record!;
+  }
+  void forget() { _record = null; _lease = null; _cleanup?.call(); _cleanup = null; }
 }
 
 typedef _StaffFollowupCreateCandidate = (
@@ -389,13 +420,129 @@ extension StaffFollowupsDirectory on SchoolDirectory {
   Future<StaffFollowupCreateResult> createReviewedOwnStaffFollowup(
     SchoolMembership school,
     ReviewedStaffFollowupCreate review,
-  ) => _postReviewedStaffFollowup(school, review, replay: false);
+  ) => _postReviewedStaffFollowup(school, review);
 
-  /// A deliberate same-operation POST, never an automatic retry or a read.
-  Future<StaffFollowupCreateResult> retryReviewedOwnStaffFollowup(
-    SchoolMembership school,
-    ReviewedStaffFollowupCreate review,
-  ) => _postReviewedStaffFollowup(school, review, replay: true);
+  /// Observe the original operation once, using the exact original bearer.
+  /// This POST cannot create. An unavailable observation proves nothing about
+  /// an earlier ambiguous submission.
+  Future<StaffFollowupCreateResult> observeReviewedOwnStaffFollowupCreation(
+    SchoolMembership school, ReviewedStaffFollowupCreate review,
+  ) async {
+    _claimStaffFollowupCreate(school, review, _StaffFollowupSendStage.unknown);
+    final window = review.window;
+    final lease = review._observationLease;
+    if (lease == null || !review.observationCurrent) {
+      review._consume();
+      throw StaffFollowupCreateIssue.denied;
+    }
+    final request = CancelToken();
+    review._observationRequest = request;
+    CancelToken? forward = request;
+    window._lifetime.whenCancel.then<void>((_) => forward?.cancel());
+    void Function()? unregister;
+    // Observe expiry before any other guard can short circuit it. Once observed,
+    // the review and its own transport are retired even if the clock rolls back.
+    bool current() => review.observationCurrent &&
+        _staffFollowupActionCurrent(school,window._scope,window._lifetime) && !request.isCancelled;
+    void ensureCurrent() { if (!current()) throw _forbidden; }
+    Future<String> read(String path,{Map<String,Object?>? body,int bound=_staffFollowupActionMaxBytes})async {
+      ResponseBody? remaining;
+      try {
+        ensureCurrent();
+        final options=Options(responseType:ResponseType.stream,followRedirects:false,
+          receiveDataWhenStatusError:false,validateStatus:(status)=>status==200,
+          contentType:body==null?null:Headers.jsonContentType,
+          headers:{'Authorization':'Bearer ${lease.token}','Accept':'application/json','Cache-Control':'no-store'});
+        final reply=body==null?await _dio.get<ResponseBody>(path,cancelToken:request,options:options):
+          await _dio.post<ResponseBody>(path,data:body,cancelToken:request,options:options);
+        remaining=reply.data;ensureCurrent();
+        final response=remaining,envelope=_classCreationEnvelope(reply.headers,bound);
+        if(response==null||reply.statusCode!=200)throw _invalid;
+        if(path!='/api/v1/me/schools'&&!_staffFollowupPrivateReceipt(reply.headers))throw _invalid;
+        remaining=null;
+        final raw=await readBoundedUtf8Body(response.stream,maxBytes:bound,ensureCurrent:ensureCurrent,
+          abort:request.cancel,cancellation:request.whenCancel);
+        if(envelope.identity&&envelope.length!=null&&utf8.encode(raw).length!=envelope.length)throw _invalid;
+        ensureCurrent();return raw;
+      }finally{
+        if(remaining case final body?){
+          if(!request.isCancelled)request.cancel();
+          unawaited(_detachClassNoticeCreationBody(body));
+        }
+      }
+    }
+    Future<void> member()async{
+      final wire=_StaffCategoryWire(await read('/api/v1/me/schools',bound:1024*1024));
+      final rows=<SchoolMembership>[];
+      wire._require(0x5b);
+      if(!wire._take(0x5d)){
+        do{
+          if(rows.length>=400)throw _invalid;
+          rows.add(SchoolMembership.fromJson(wire._object(4,(name)=>switch(name){
+            'id'||'slug'||'displayName'=>wire._string(),
+            'permissions'=>(() {
+              final values=<String>{};wire._require(0x5b);
+              if(!wire._take(0x5d)){
+                do{if(values.length>=512||!values.add(wire._string()))throw _invalid;}
+                while(wire._take(0x2c));
+                wire._require(0x5d);
+              }
+              return values.toList();
+            })(),_=>throw _invalid,
+          })));
+        }while(wire._take(0x2c));
+        wire._require(0x5d);
+      }
+      wire._end();
+      final exact=rows.where((row)=>row.id==school.id);
+      if(rows.map((row)=>_comparisonId(row.id)).toSet().length!=rows.length||
+        exact.length!=1||exact.single.slug.value!=school.slug.value||
+        exact.single.displayName!=school.displayName||!exact.single.canReadOwnStaffFollowups){
+        throw _forbidden;
+      }
+      ensureCurrent();
+    }
+    Future<StaffFollowupRecord> observe()async{
+      await member();
+      final candidate=_StaffCategoryWire(await read('${_staffFollowupRoot(school)}/mine/creation-observation',body:{
+        'operationId':review._operation,'kind':review.kind._wire,
+        'priority':review.priority.name.toUpperCase(),'dueOn':_schoolDatePath(review.dueOn),
+        'expectedSchoolDay':_schoolDatePath(window.schoolToday),'expectedTimezone':window.timezone,
+      }))._followupExactRecord(window._scope);
+      if(!_matchesStaffFollowupReview(candidate,review))throw _invalid;
+      final exact=_StaffCategoryWire(await read('${_staffFollowupRoot(school)}/mine/${candidate._key}'))
+        ._followupExactRecord(window._scope);
+      if(exact._key!=candidate._key||!_matchesStaffFollowupReview(exact,review)||
+        candidate.state!=StaffFollowupState.open&&exact.state!=candidate.state){
+        throw _invalid;
+      }
+      await member();ensureCurrent();return exact;
+    }
+    try{
+      unregister=_session.registerAccessCleanup(lease,request.cancel);
+      final row=await Future.any<StaffFollowupRecord>([
+        observe(),request.whenCancel.then<StaffFollowupRecord>((_)=>throw _unavailable),
+      ]).timeout(const Duration(seconds:30),onTimeout:(){request.cancel();throw _unavailable;});
+      ensureCurrent();
+      final result=StaffFollowupCreateResult._(StaffFollowupCreateDisposition.previouslyRecorded,row,_session,lease);
+      try{
+        result._cleanup=_session.registerAccessCleanup(lease,result.forget);
+        ensureCurrent();
+        review._consume();
+        return result;
+      }catch(_){result.forget();rethrow;}
+    }catch(error){
+      final status=error is DioException?error.response?.statusCode:null;
+      final denied=!_session.isCurrentBearer(lease)||!_staffFollowupActionCurrent(school,window._scope,window._lifetime)||
+          status==401||status==403||error is DirectoryFailure&&
+          (error.kind==DirectoryFailureKind.signInRequired||error.kind==DirectoryFailureKind.forbidden);
+      review._consume();
+      throw denied?StaffFollowupCreateIssue.denied:StaffFollowupCreateIssue.unconfirmed;
+    }finally{
+      forward=null;unregister?.call();
+      if(!request.isCancelled)request.cancel();
+    }
+  }
 
   /// Rechecks only the exact own record from an already parsed receipt.
   Future<StaffFollowupCreateResult> checkReviewedOwnStaffFollowup(
@@ -450,16 +597,9 @@ extension StaffFollowupsDirectory on SchoolDirectory {
 
   Future<StaffFollowupCreateResult> _postReviewedStaffFollowup(
     SchoolMembership school,
-    ReviewedStaffFollowupCreate review, {
-    required bool replay,
-  }) async {
-    _claimStaffFollowupCreate(
-      school,
-      review,
-      replay
-          ? _StaffFollowupSendStage.unknown
-          : _StaffFollowupSendStage.reviewed,
-    );
+    ReviewedStaffFollowupCreate review,
+  ) async {
+    _claimStaffFollowupCreate(school, review, _StaffFollowupSendStage.reviewed);
     final window = review.window;
     bool current() =>
         _staffFollowupActionCurrent(school, window._scope, window._lifetime);
@@ -477,17 +617,13 @@ extension StaffFollowupsDirectory on SchoolDirectory {
       if (!current() || _staffFollowupActionDenied(error)) {
         throw StaffFollowupCreateIssue.denied;
       }
-      throw replay
-          ? StaffFollowupCreateIssue.unconfirmed
-          : StaffFollowupCreateIssue.notSent;
+      throw StaffFollowupCreateIssue.notSent;
     }
     if (!current() || !_session.isCurrent(lease)) {
       review._consume();
       throw StaffFollowupCreateIssue.denied;
     }
-    // Native dedupe compares the original body before validating today's clock.
-    // A rejected same-operation replay cannot disprove the earlier submission.
-    if (!replay && !window._sameClock(fresh)) {
+    if (!window._sameClock(fresh)) {
       review._consume();
       throw StaffFollowupCreateIssue.stale;
     }
@@ -557,18 +693,25 @@ extension StaffFollowupsDirectory on SchoolDirectory {
         review._consume();
         throw StaffFollowupCreateIssue.denied;
       }
-      if (!replay &&
-          error is DioException &&
+      if (error is DioException &&
           const {400, 409}.contains(error.response?.statusCode)) {
         review._consume();
         throw StaffFollowupCreateIssue.stale;
       }
-      if (!replay) {
-        review._stage = _StaffFollowupSendStage.unknown;
-        throw StaffFollowupCreateIssue.retrySameRequest;
+      if (!_session.isCurrentBearer(lease)) {
+        review._consume();
+        throw StaffFollowupCreateIssue.denied;
       }
-      review._consume();
-      throw StaffFollowupCreateIssue.unconfirmed;
+      try {
+        review._observationSession = _session;
+        review._observationLease = lease;
+        review._observationCleanup = _session.registerAccessCleanup(lease, review._consume);
+        review._stage = _StaffFollowupSendStage.unknown;
+      } catch (_) {
+        review._consume();
+        throw StaffFollowupCreateIssue.denied;
+      }
+      throw StaffFollowupCreateIssue.observeRecordedOperation;
     }
 
     return _verifyStaffFollowupCreate(school, review);

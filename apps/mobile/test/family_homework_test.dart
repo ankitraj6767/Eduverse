@@ -1,5 +1,7 @@
 import 'dart:async';
-import 'dart:ui' show Size;
+import 'dart:convert';
+import 'dart:typed_data';
+import 'dart:ui' show AppLifecycleState, Size;
 
 import 'package:dio/dio.dart';
 import 'package:eduverse_mobile/app/eduverse_app.dart';
@@ -8,11 +10,12 @@ import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
 import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart' show SizedBox;
 
 import 'my_children_test.dart'
     show activeMember, otherMember, child, childrenPath, otherChildrenPath;
 import 'workspace_directory_test.dart' show DirectoryAdapter, failure, schoolId;
-import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now;
+import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now, issued;
 
 const _memberships = '/api/v1/me/schools';
 const _homework = '/api/v1/schools/$schoolId/my-homework';
@@ -30,15 +33,41 @@ Map<String, Object?> _assignment(int index) => {
   'dueOn': '2028-02-29',
 };
 
+class _HeldHomeworkAdapter extends DirectoryAdapter {
+  _HeldHomeworkAdapter(this.held) : super((r) => switch (r.path) {
+    _memberships => (200, [activeMember]),
+    childrenPath => (200, [child(1)]),
+    _homework => (200, [_assignment(1)]),
+    _ => (404, null),
+  });
+  final Stream<Uint8List> held;
+  @override
+  Future<ResponseBody> fetch(RequestOptions options, Stream<Uint8List>? data,
+      Future<void>? cancel) async {
+    if (options.path == _homework && options.queryParameters['limit'] == 1) {
+      requests.add(options);
+      return ResponseBody(held, 200, headers: {
+        Headers.contentTypeHeader: ['application/json'],
+        'cache-control': ['no-store'],
+      });
+    }
+    return super.fetch(options, data, cancel);
+  }
+}
+
 void main() {
   late WorkspaceSession session;
+  late FakeAuth auth;
+  late DateTime clock;
   late Dio dio;
   late SchoolDirectory directory;
   final school = SchoolMembership.fromJson(activeMember);
   final other = SchoolMembership.fromJson(otherMember);
 
   setUp(() {
-    session = WorkspaceSession(FakeAuth(), MemoryVault(), now: () => now);
+    auth = FakeAuth();
+    clock = now;
+    session = WorkspaceSession(auth, MemoryVault(), now: () => clock);
     dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'));
     dio.interceptors.add(
       InterceptorsWrapper(
@@ -369,6 +398,9 @@ void main() {
           'after': _assignment(0)['id'],
         });
       }
+      await tester.tap(title);
+      await tester.pumpAndSettle();
+      expect(adapter.requests, hasLength(before + 2));
     },
   );
 
@@ -434,6 +466,263 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  for (final loss in ['raw suspension', 'same raw bearer reuse', 'observed expiry']) {
+    test('held exact instruction body detaches on $loss and cannot revive', () async {
+      final listening = Completer<void>(), detached = Completer<void>();
+      final stream = StreamController<Uint8List>(onListen: () {
+        listening.complete();
+      }, onCancel: () { if (!detached.isCompleted) detached.complete(); });
+      final adapter = _HeldHomeworkAdapter(stream.stream);
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final family = (await directory.myChildren(school)).familyAccess!;
+      final assignment = (await directory.myHomework(school, family)).assignments.single;
+      final owner = directory.prepareFamilyHomeworkInstructions(school, family, assignment);
+      final before = adapter.requests.length;
+      final pending = directory.readFamilyHomeworkInstructions(school, family, assignment, owner: owner);
+      final refused = expectLater(pending, throwsA(isA<DirectoryFailure>()));
+      await listening.future;
+      final payload = jsonEncode([_assignment(1)]);
+      stream.add(Uint8List.fromList(utf8.encode(payload.substring(0, 20))));
+      await Future<void>.delayed(Duration.zero);
+      if (loss == 'raw suspension') {
+        final epoch = session.suspendProtectedReads();
+        await session.resumeProtectedReads(epoch, revalidate: false);
+      } else if (loss == 'same raw bearer reuse') {
+        auth.onRefresh = (_) => issued('intermediate');
+        final intermediate = await session.access(rejected: await session.access());
+        auth.onRefresh = (_) => issued('access-initial');
+        await session.access(rejected: intermediate);
+      } else {
+        clock = now.add(const Duration(minutes: 6));
+        expect(owner.snapshot.current, isFalse);
+        clock = now;
+      }
+      await refused;
+      await detached.future;
+      expect(owner.snapshot.current, isFalse);
+      expect(owner.snapshot.instructions, isNull);
+      stream.add(Uint8List.fromList(utf8.encode(payload.substring(20))));
+      await stream.close();
+      expect(adapter.requests, hasLength(before + 1));
+      expect(adapter.requests.last.queryParameters, {'limit': 1, 'after': _assignment(0)['id']});
+    });
+  }
+
+  test('rendered exact instruction owner is synchronously cleared by same raw bearer reuse', () async {
+    final adapter = DirectoryAdapter((r) => switch (r.path) {
+      childrenPath => (200, [child(1)]),
+      _homework => (200, [_assignment(1)]),
+      _ => (404, null),
+    });
+    dio.httpClientAdapter = adapter;
+    await signIn();
+    final family = (await directory.myChildren(school)).familyAccess!;
+    final assignment = (await directory.myHomework(school, family)).assignments.single;
+    final owner = directory.prepareFamilyHomeworkInstructions(school, family, assignment);
+    await directory.readFamilyHomeworkInstructions(school, family, assignment, owner: owner);
+    expect(owner.snapshot.instructions, _instructions);
+    final before = adapter.requests.length;
+    auth.onRefresh = (_) => issued('intermediate');
+    final intermediate = await session.access(rejected: await session.access());
+    expect(owner.snapshot.instructions, isNull);
+    auth.onRefresh = (_) => issued('access-initial');
+    await session.access(rejected: intermediate);
+    expect(owner.snapshot.current, isFalse);
+    expect(owner.snapshot.instructions, isNull);
+    expect(adapter.requests, hasLength(before));
+  });
+
+  for (final entry in <String, String>{
+    'id': r'"i\u0064"', 'title': r'"t\u0069tle"', 'instructions': r'"instruct\u0069ons"',
+  }.entries) {
+    test('exact instruction rejects duplicate decoded ${entry.key} even with the same value', () async {
+      final row = _assignment(1);
+      final raw = jsonEncode(row);
+      final body = '[${raw.substring(0, raw.length - 1)},${entry.value}:${jsonEncode(row[entry.key])}}]';
+      final adapter = _HeldHomeworkAdapter(Stream<Uint8List>.value(Uint8List.fromList(utf8.encode(body))));
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final family = (await directory.myChildren(school)).familyAccess!;
+      final assignment = (await directory.myHomework(school, family)).assignments.single;
+      final owner = directory.prepareFamilyHomeworkInstructions(school, family, assignment);
+      final before = adapter.requests.length;
+      await expectLater(directory.readFamilyHomeworkInstructions(school, family, assignment, owner: owner),
+        failure(DirectoryFailureKind.invalidResponse));
+      expect(owner.snapshot.current, isFalse);
+      expect(owner.snapshot.instructions, isNull);
+      expect(adapter.requests, hasLength(before + 1));
+    });
+  }
+
+  test('exact instruction retains admitted optional values without widening the view', () async {
+    final row = {..._assignment(1), 'published': true, 'teacherSubject': 'not shown',
+      'ignored': [{'nested': [null, 1, 'literal , } ] " punctuation']}],
+    };
+    final adapter = _HeldHomeworkAdapter(Stream<Uint8List>.value(
+      Uint8List.fromList(utf8.encode(jsonEncode([row])))));
+    dio.httpClientAdapter = adapter;
+    await signIn();
+    final family = (await directory.myChildren(school)).familyAccess!;
+    final assignment = (await directory.myHomework(school, family)).assignments.single;
+    final owner = directory.prepareFamilyHomeworkInstructions(school, family, assignment);
+    await directory.readFamilyHomeworkInstructions(school, family, assignment, owner: owner);
+    expect(owner.snapshot.instructions, _instructions);
+    owner.forget();
+  });
+
+  void rebuildCard(WidgetTester tester) {
+    final card = find.byWidgetPredicate((widget) => widget.runtimeType.toString() == '_FamilyHomeworkCard');
+    expect(card, findsOneWidget);
+    tester.element(card).markNeedsBuild();
+  }
+
+  testWidgets('rendered private instructions retire on observed expiry and rollback requires explicit expand',
+      (tester) async {
+    final adapter = DirectoryAdapter((r) => switch (r.path) {
+      _memberships => (200, [activeMember]),
+      childrenPath => (200, [child(1)]),
+      _homework => (200, [_assignment(1)]),
+      _ => (404, null),
+    });
+    await openChildren(tester, adapter);
+    await openHomework(tester);
+    final title = find.text('Plant growth exercise 1').hitTestable();
+    await tester.tap(title);
+    await tester.pumpAndSettle();
+    expect(find.text(_instructions), findsOneWidget);
+    final before = adapter.requests.length;
+    clock = now.add(const Duration(minutes: 6));
+    rebuildCard(tester);
+    await tester.pump();
+    expect(find.text(_instructions), findsNothing);
+    expect(find.text('Instructions could not be verified for this assignment.'), findsOneWidget);
+    clock = now;
+    rebuildCard(tester);
+    await tester.pump();
+    expect(find.text(_instructions), findsNothing);
+    expect(adapter.requests, hasLength(before));
+    await tester.tap(title);
+    await tester.pumpAndSettle();
+    await tester.tap(title);
+    await tester.pumpAndSettle();
+    expect(find.text(_instructions), findsOneWidget);
+    expect(adapter.requests, hasLength(before + 1));
+    await tester.tap(title);
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('mounted rendered instruction is retired by intermediate and original raw bearer rotation',
+      (tester) async {
+    final adapter = DirectoryAdapter((r) => switch (r.path) {
+      _memberships => (200, [activeMember]),
+      childrenPath => (200, [child(1)]),
+      _homework => (200, [_assignment(1)]),
+      _ => (404, null),
+    });
+    await openChildren(tester, adapter);
+    await openHomework(tester);
+    await tester.tap(find.text('Plant growth exercise 1').hitTestable());
+    await tester.pumpAndSettle();
+    expect(find.text(_instructions), findsOneWidget);
+    final before = adapter.requests.length;
+    auth.onRefresh = (_) => issued('intermediate');
+    final intermediate = await session.access(rejected: await session.access());
+    auth.onRefresh = (_) => issued('access-initial');
+    await session.access(rejected: intermediate);
+    rebuildCard(tester);
+    await tester.pump();
+    expect(find.text(_instructions), findsNothing);
+    expect(find.text('Instructions could not be verified for this assignment.'), findsOneWidget);
+    expect(adapter.requests, hasLength(before));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('hidden lifecycle removes already-rendered private instruction without reopening',
+      (tester) async {
+    final adapter = DirectoryAdapter((r) => switch (r.path) {
+      _memberships => (200, [activeMember]),
+      childrenPath => (200, [child(1)]),
+      _homework => (200, [_assignment(1)]),
+      _ => (404, null),
+    });
+    await openChildren(tester, adapter);
+    await openHomework(tester);
+    await tester.tap(find.text('Plant growth exercise 1').hitTestable());
+    await tester.pumpAndSettle();
+    expect(find.text(_instructions), findsOneWidget);
+    final before = adapter.requests.where((r) => r.path == _homework).length;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump();
+    expect(find.text(_instructions), findsNothing);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.text(_instructions), findsNothing);
+    expect(adapter.requests.where((r) => r.path == _homework), hasLength(before));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('held instruction expansion retires on rebuild expiry before late suffix or rollback',
+      (tester) async {
+    final listening = Completer<void>(), detached = Completer<void>();
+    // A controlled broadcast controller can finish closing after the last
+    // subscriber cancels; the late suffix is deliberately sent with no listener.
+    final stream = StreamController<Uint8List>.broadcast(onListen: () {
+      listening.complete();
+    }, onCancel: () { if (!detached.isCompleted) detached.complete(); });
+    var delivered = 0;
+    final adapter = _HeldHomeworkAdapter(stream.stream.map((bytes) {
+      delivered++;
+      return bytes;
+    }));
+    await openChildren(tester, adapter);
+    await openHomework(tester);
+    final title = find.text('Plant growth exercise 1').hitTestable();
+    final before = adapter.requests.length;
+    await tester.tap(title);
+    for (var i = 0; i < 40 && !listening.isCompleted; i++) {
+      await tester.pump(const Duration(milliseconds: 10));
+    }
+    expect(listening.isCompleted, isTrue);
+    final payload = jsonEncode([_assignment(1)]);
+    stream.add(Uint8List.fromList(utf8.encode(payload.substring(0, 20))));
+    await tester.pump();
+    expect(delivered, 1);
+    expect(stream.hasListener, isTrue);
+    clock = now.add(const Duration(minutes: 6));
+    rebuildCard(tester);
+    await tester.pump();
+    expect(find.text(_instructions), findsNothing);
+    for (var i = 0; i < 30 && !detached.isCompleted; i++) {
+      await tester.pump();
+    }
+    expect(detached.isCompleted, isTrue);
+    expect(stream.hasListener, isFalse);
+    // Only after observed expiry has detached the transport, attempt to
+    // deliver the suffix and roll the fixture clock back.
+    clock = now;
+    stream.add(Uint8List.fromList(utf8.encode(payload.substring(20))));
+    await tester.pump();
+    expect(delivered, 1);
+    expect(stream.hasListener, isFalse);
+    // A broadcast close with zero listeners completes in fake async; do
+    // not await a single-subscription done event after cancellation.
+    final closed = Completer<void>();
+    unawaited(stream.close().then<void>((_) => closed.complete()));
+    for (var i = 0; i < 30 && !closed.isCompleted; i++) {
+      await tester.pump();
+    }
+    expect(stream.isClosed, isTrue);
+    expect(closed.isCompleted, isTrue);
+    await tester.pumpAndSettle();
+    expect(find.text(_instructions), findsNothing);
+    expect(find.text('Instructions could not be verified for this assignment.'), findsOneWidget);
+    expect(adapter.requests, hasLength(before + 1));
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+  });
 
   testWidgets(
     'empty family homework distinguishes no assignments from unavailable or revoked links',

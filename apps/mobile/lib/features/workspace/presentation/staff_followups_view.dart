@@ -95,7 +95,40 @@ class _OwnStaffFollowupsViewState extends State<_OwnStaffFollowupsView> {
   bool _attemptMayHaveSent = false;
   bool _abandoned = false;
 
+  Timer? _observationExpiry;
+  bool _observingCreation = false;
+  bool get _observationStale =>
+      (_stage == _FollowupCreationStage.unknown || _observingCreation) && !(_review?.observationCurrent ?? false) ||
+      _stage == _FollowupCreationStage.recorded && !(_recorded?.isCurrent ?? false);
+  void _retireObservationIfStale() {
+    final stale = _observationStale;
+    if (stale) {
+      _observingCreation = false;
+      _review = null; _recorded?.forget(); _recorded = null; _window = null;
+      _kind = null; _priority = null; _due.clear();
+      _stage = _FollowupCreationStage.unconfirmed;
+      _attemptMayHaveSent = true;
+      _observationExpiry?.cancel(); _observationExpiry = null;
+    }
+  }
+  void _watchObservation() {
+    _observationExpiry?.cancel();
+    _observationExpiry = Timer.periodic(const Duration(seconds:1), (_) {
+      if (!mounted) return;
+      if (_stage != _FollowupCreationStage.unknown && _stage != _FollowupCreationStage.recorded && _stage != _FollowupCreationStage.checking) {
+        _observationExpiry?.cancel(); _observationExpiry = null;
+        return;
+      }
+      if (_observationStale) {
+        setState(_retireObservationIfStale);
+      }
+    });
+  }
+
   void _forgetCreation({bool clearInput = true}) {
+    _observationExpiry?.cancel(); _observationExpiry=null;
+    _observingCreation=false;
+    _recorded?.forget();
     _creation?.cancel();
     _creation = null;
     _stage = null;
@@ -271,12 +304,16 @@ class _OwnStaffFollowupsViewState extends State<_OwnStaffFollowupsView> {
     }
     final school = widget.school;
     final directory = widget.runtime.directory;
+    final observing = from == _FollowupCreationStage.unknown;
+    bool stillCurrent() => _createCurrent(token) && (!observing || (_observingCreation && identical(_review,review)));
     setState(() {
+      _observingCreation = observing;
+      _recorded?.forget();
       _recorded = null;
       // A denial can arrive either before dispatch or after the write.
       // The presentation stage alone cannot distinguish those outcomes.
       if (from != _FollowupCreationStage.exactRetry) _attemptMayHaveSent = true;
-      _stage = from == _FollowupCreationStage.exactRetry
+      _stage = from != _FollowupCreationStage.review
           ? _FollowupCreationStage.checking
           : _FollowupCreationStage.sending;
     });
@@ -285,17 +322,19 @@ class _OwnStaffFollowupsViewState extends State<_OwnStaffFollowupsView> {
         _FollowupCreationStage.review =>
           directory.createReviewedOwnStaffFollowup(school, review),
         _FollowupCreationStage.unknown =>
-          directory.retryReviewedOwnStaffFollowup(school, review),
+          directory.observeReviewedOwnStaffFollowupCreation(school, review),
         _FollowupCreationStage.exactRetry =>
           directory.checkReviewedOwnStaffFollowup(school, review),
         _ => throw StateError('Unsupported follow-up action'),
       });
-      if (!_createCurrent(token)) return;
+      if (!stillCurrent() || !verified.isCurrent) { verified.forget(); return; }
       setState(() {
+        _observingCreation = false;
         _stage = _FollowupCreationStage.recorded;
         _attemptMayHaveSent = false;
         _leaveWarning = false;
         _recorded = verified;
+        if (from == _FollowupCreationStage.unknown) _watchObservation();
         _review = null;
         _window = null;
         _kind = null;
@@ -303,8 +342,9 @@ class _OwnStaffFollowupsViewState extends State<_OwnStaffFollowupsView> {
         _due.clear();
       });
     } on StaffFollowupCreateIssue catch (error) {
-      if (!_createCurrent(token)) return;
+      if (!stillCurrent()) return;
       setState(() {
+        _observingCreation = false;
         if (error == StaffFollowupCreateIssue.notSent &&
             from == _FollowupCreationStage.review) {
           _attemptMayHaveSent = false;
@@ -314,13 +354,14 @@ class _OwnStaffFollowupsViewState extends State<_OwnStaffFollowupsView> {
           StaffFollowupCreateIssue.denied => _FollowupCreationStage.denied,
           StaffFollowupCreateIssue.stale => _FollowupCreationStage.stale,
           StaffFollowupCreateIssue.notSent => _FollowupCreationStage.notSent,
-          StaffFollowupCreateIssue.retrySameRequest =>
+          StaffFollowupCreateIssue.observeRecordedOperation =>
             _FollowupCreationStage.unknown,
           StaffFollowupCreateIssue.checkExactFollowup =>
             _FollowupCreationStage.exactRetry,
           StaffFollowupCreateIssue.unconfirmed =>
             _FollowupCreationStage.unconfirmed,
         };
+        if (_stage == _FollowupCreationStage.unknown) _watchObservation();
         if (_stage != _FollowupCreationStage.unknown &&
             _stage != _FollowupCreationStage.exactRetry) {
           _review = null;
@@ -332,8 +373,9 @@ class _OwnStaffFollowupsViewState extends State<_OwnStaffFollowupsView> {
         if (_stage == _FollowupCreationStage.denied) _leaveWarning = false;
       });
     } catch (_) {
-      if (!_createCurrent(token)) return;
+      if (!stillCurrent()) return;
       setState(() {
+        _observingCreation = false;
         _stage = _FollowupCreationStage.unconfirmed;
         _review = null;
         _window = null;
@@ -347,6 +389,8 @@ class _OwnStaffFollowupsViewState extends State<_OwnStaffFollowupsView> {
   String _day(DateTime day) => day.toIso8601String().substring(0, 10);
 
   Widget _createContent(_FollowupCreationStage stage) {
+    _retireObservationIfStale();
+    stage = _stage ?? stage;
     final token = _creation;
     if (token == null || !_createCurrent(token)) {
       return const _Heading(
@@ -516,11 +560,11 @@ class _OwnStaffFollowupsViewState extends State<_OwnStaffFollowupsView> {
           ),
         if (stage == _FollowupCreationStage.unknown) ...[
           const Text(
-            'This can record your original request if it did not arrive the first time.',
+            'This checks the original operation without sending it again. An unavailable observation does not prove that it was not recorded.',
           ),
           FilledButton(
             onPressed: () => _confirmCreation(_FollowupCreationStage.unknown),
-            child: const Text('Retry this same reviewed request'),
+            child: const Text('Check whether this follow-up was recorded'),
           ),
         ],
         if (stage == _FollowupCreationStage.exactRetry) ...[

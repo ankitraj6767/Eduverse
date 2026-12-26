@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:eduverse_mobile/features/workspace/auth/workspace_session.dart';
@@ -8,7 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'support/staff_followup_create_trace.dart';
 import 'workspace_directory_test.dart' show allowedSchool, failure, schoolId;
-import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now;
+import 'workspace_session_test.dart' show FakeAuth, MemoryVault, issued, now;
 
 const _root = '/api/v1/schools/$schoolId/staff-followups';
 const _mine = '$_root/mine';
@@ -81,10 +82,18 @@ FollowupCreateTraceStep _postWire(
   reply: (_) => ResponseBody.fromBytes(bytes, 201, headers: headers),
 );
 
+FollowupCreateTraceStep _member([bool granted=true]) => (
+  method: 'GET', path: '/api/v1/me/schools',
+  reply: (_) => followupTraceJson(200,[{...allowedSchool,'permissions':[if(granted) _grant]}]),
+);
+FollowupCreateTraceStep _observe([int status=200,Object? row=_open]) => (
+  method:'POST',path:'$_mine/creation-observation',reply:(_)=>followupTraceJson(status,row),
+);
 Matcher _issue(StaffFollowupCreateIssue expected) => throwsA(same(expected));
 
 void main() {
   late WorkspaceSession session;
+  late FakeAuth auth;
   late SchoolDirectory directory;
   late CancelToken lifetime;
   late Dio dio;
@@ -103,7 +112,7 @@ void main() {
   });
 
   setUp(() async {
-    final auth = FakeAuth();
+    auth = FakeAuth();
     session = WorkspaceSession(auth, MemoryVault(), now: () => now);
     dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'));
     directory = SchoolDirectory(dio, session);
@@ -237,7 +246,7 @@ void main() {
         _issue(StaffFollowupCreateIssue.unconfirmed),
       );
       await expectLater(
-        directory.retryReviewedOwnStaffFollowup(school, draft),
+        directory.observeReviewedOwnStaffFollowupCreation(school, draft),
         _issue(StaffFollowupCreateIssue.unconfirmed),
       );
       postGate.complete(followupTraceJson(201, _open));
@@ -284,7 +293,7 @@ void main() {
         _issue(expected),
       );
       await expectLater(
-        directory.retryReviewedOwnStaffFollowup(school, draft),
+        directory.observeReviewedOwnStaffFollowupCreation(school, draft),
         _issue(StaffFollowupCreateIssue.unconfirmed),
       );
       adapter.expectFinished(expectedPosts: 0);
@@ -348,7 +357,7 @@ void main() {
         final draft = await review();
         await expectLater(
           directory.createReviewedOwnStaffFollowup(school, draft),
-          _issue(StaffFollowupCreateIssue.retrySameRequest),
+          _issue(StaffFollowupCreateIssue.observeRecordedOperation),
         );
         await expectLater(
           directory.checkReviewedOwnStaffFollowup(school, draft),
@@ -364,23 +373,23 @@ void main() {
   }
 
   test(
-    'manual retry reuses exact original body after a changed valid clock',
+    'read-only observation reuses exact original body with historical clock',
     () async {
       final adapter = trace([
         _cap(),
         _cap(),
         _post(503),
-        _cap(_changedClock),
-        _post(200, _closed),
+        _member(),
+        _observe(200, _closed),
         _read(200, _closed),
-        _cap(_changedClock),
+        _member(),
       ]);
       final draft = await review();
       await expectLater(
         directory.createReviewedOwnStaffFollowup(school, draft),
-        _issue(StaffFollowupCreateIssue.retrySameRequest),
+        _issue(StaffFollowupCreateIssue.observeRecordedOperation),
       );
-      final result = await directory.retryReviewedOwnStaffFollowup(
+      final result = await directory.observeReviewedOwnStaffFollowupCreation(
         school,
         draft,
       );
@@ -390,7 +399,7 @@ void main() {
       );
       expect(result.record.state, StaffFollowupState.completed);
       await expectLater(
-        directory.retryReviewedOwnStaffFollowup(school, draft),
+        directory.observeReviewedOwnStaffFollowupCreation(school, draft),
         _issue(StaffFollowupCreateIssue.unconfirmed),
       );
       adapter.expectFinished(expectedPosts: 2);
@@ -398,58 +407,99 @@ void main() {
   );
 
   test(
-    'manual retry may truthfully record the original operation for the first time',
+    'unavailable observation does not establish whether the operation committed',
     () async {
       final adapter = trace([
         _cap(),
         _cap(),
         _post(503),
-        _cap(),
-        _post(),
-        _read(),
-        _cap(),
+        _member(),
+        _observe(404),
       ]);
       final draft = await review();
       await expectLater(
         directory.createReviewedOwnStaffFollowup(school, draft),
-        _issue(StaffFollowupCreateIssue.retrySameRequest),
+        _issue(StaffFollowupCreateIssue.observeRecordedOperation),
       );
-      final result = await directory.retryReviewedOwnStaffFollowup(
-        school,
-        draft,
-      );
-      expect(result.disposition, StaffFollowupCreateDisposition.recorded);
+      await expectLater(directory.observeReviewedOwnStaffFollowupCreation(school,draft),
+        _issue(StaffFollowupCreateIssue.unconfirmed));
+      await expectLater(directory.createReviewedOwnStaffFollowup(school,draft),
+        _issue(StaffFollowupCreateIssue.unconfirmed));
       adapter.expectFinished(expectedPosts: 2);
     },
   );
 
   test(
-    'conflicting replay neither establishes success nor authorizes a third POST',
+    'invalid observation neither establishes success nor authorizes another POST',
     () async {
       final adapter = trace([
         _cap(),
         _cap(),
         _post(503),
-        _cap(_changedClock),
-        _post(409),
+        _member(),
+        _observe(201),
       ]);
       final draft = await review();
       await expectLater(
         directory.createReviewedOwnStaffFollowup(school, draft),
-        _issue(StaffFollowupCreateIssue.retrySameRequest),
+        _issue(StaffFollowupCreateIssue.observeRecordedOperation),
       );
       await expectLater(
-        directory.retryReviewedOwnStaffFollowup(school, draft),
+        directory.observeReviewedOwnStaffFollowupCreation(school, draft),
         _issue(StaffFollowupCreateIssue.unconfirmed),
       );
       await expectLater(
-        directory.retryReviewedOwnStaffFollowup(school, draft),
+        directory.observeReviewedOwnStaffFollowupCreation(school, draft),
         _issue(StaffFollowupCreateIssue.unconfirmed),
       );
       adapter.expectFinished(expectedPosts: 2);
     },
   );
 
+  test('late observation membership loss suppresses current receipt', () async {
+    final adapter=trace([_cap(),_cap(),_post(503),_member(),_observe(),_read(),_member(false)]);
+    final draft=await review();
+    await expectLater(directory.createReviewedOwnStaffFollowup(school,draft),_issue(StaffFollowupCreateIssue.observeRecordedOperation));
+    await expectLater(directory.observeReviewedOwnStaffFollowupCreation(school,draft),_issue(StaffFollowupCreateIssue.denied));
+    await expectLater(directory.createReviewedOwnStaffFollowup(school,draft),_issue(StaffFollowupCreateIssue.unconfirmed));
+    adapter.expectFinished(expectedPosts:2);
+  });
+  for(final rotate in [false,true]){
+    test('held post-header observation detaches after raw suspension or intermediate and reused bearer: $rotate', () async {
+      final listening=Completer<void>(),detached=Completer<void>();
+      final held=StreamController<Uint8List>(onListen:()=>listening.complete(),onCancel:()=>detached.complete());
+      final adapter=trace([_cap(),_cap(),_post(503),_member(),(
+        method:'POST',path:'$_mine/creation-observation',
+        reply:(_)=>ResponseBody(held.stream,200,headers:{'content-type':['application/json'],'cache-control':['no-store']}),
+      )]);
+      final draft=await review();
+      await expectLater(directory.createReviewedOwnStaffFollowup(school,draft),_issue(StaffFollowupCreateIssue.observeRecordedOperation));
+      final lease=await session.access();
+      final pending=directory.observeReviewedOwnStaffFollowupCreation(school,draft);
+      final rejected=expectLater(pending,_issue(StaffFollowupCreateIssue.denied));
+      await listening.future.timeout(const Duration(seconds:2));
+      held.add(Uint8List.fromList(utf8.encode('{"id":')));
+      await Future<void>.delayed(Duration.zero);
+      int? epoch;
+      if(rotate){
+        auth.onRefresh=(_)=>issued('synthetic-followup-intermediate',refresh:'refresh-initial');
+        final rotated=await session.access(rejected:lease);
+        auth.onRefresh=(_)=>issued(lease.token,refresh:'refresh-initial');
+        final reused=await session.access(rejected:rotated);
+        expect(reused.token,lease.token);expect(session.isCurrentBearer(lease),isFalse);
+      }else{epoch=session.suspendProtectedReads();}
+      await detached.future.timeout(const Duration(seconds:2));
+      await rejected.timeout(const Duration(seconds:2));
+      expect(adapter.requests.last.cancelToken?.isCancelled,isTrue);
+      expect(lifetime.isCancelled,isFalse);
+      held.add(Uint8List.fromList(utf8.encode('"$_id"}')));
+      await held.close().timeout(const Duration(seconds:2));
+      if(epoch!=null)await session.resumeProtectedReads(epoch,revalidate:true);
+      expect(draft.observationCurrent,isFalse);
+      await expectLater(directory.observeReviewedOwnStaffFollowupCreation(school,draft),throwsA(isA<StaffFollowupCreateIssue>()));
+      adapter.expectFinished(expectedPosts:2);
+    });
+  }
   for (final status in [401, 403, 404]) {
     test('POST $status fails closed without refreshing or retrying', () async {
       final adapter = trace([_cap(), _cap(), _post(status)]);
@@ -459,7 +509,7 @@ void main() {
         _issue(StaffFollowupCreateIssue.denied),
       );
       await expectLater(
-        directory.retryReviewedOwnStaffFollowup(school, draft),
+        directory.observeReviewedOwnStaffFollowupCreation(school, draft),
         _issue(StaffFollowupCreateIssue.unconfirmed),
       );
       adapter.expectFinished(expectedPosts: 1);
@@ -488,7 +538,7 @@ void main() {
           _issue(StaffFollowupCreateIssue.checkExactFollowup),
         );
         await expectLater(
-          directory.retryReviewedOwnStaffFollowup(school, draft),
+          directory.observeReviewedOwnStaffFollowupCreation(school, draft),
           _issue(StaffFollowupCreateIssue.unconfirmed),
         );
         final result = await directory.checkReviewedOwnStaffFollowup(

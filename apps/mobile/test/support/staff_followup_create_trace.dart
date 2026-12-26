@@ -64,7 +64,12 @@ final class StaffFollowupCreateTrace implements HttpClientAdapter {
       expect(headers['accept'], 'application/json');
       expect(headers['cache-control'], 'no-store');
       if (options.method == 'POST') {
-        expect(options.path, creation);
+        expect(options.path, anyOf(creation, '$creation/creation-observation'));
+        if (options.path == creation) {
+          expect(_firstWrite, isNull, reason:'A creation may be sent only once');
+        } else {
+          expect(_firstWrite, isNotNull, reason:'Observation requires the original attempted creation');
+        }
         expect(options.responseType, ResponseType.stream);
         final body = BytesBuilder();
         if (data == null) throw StateError('Create request has no wire body');
@@ -96,7 +101,7 @@ final class StaffFollowupCreateTrace implements HttpClientAdapter {
           expect(
             bytes,
             orderedEquals(previous),
-            reason: 'Manual replay changed wire body',
+            reason: 'Observation changed original wire body',
           );
         } else {
           _firstWrite = bytes;

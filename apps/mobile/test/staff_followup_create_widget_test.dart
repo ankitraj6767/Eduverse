@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
@@ -130,12 +131,14 @@ final class _ViewTransport implements HttpClientAdapter {
 
 void main() {
   late WorkspaceSession session;
+  late DateTime clock;
   late Dio dio;
 
   setUp(() {
     final auth = FakeAuth()
       ..onRefresh = (_) => issued('access-initial', refresh: 'refresh-initial');
-    session = WorkspaceSession(auth, MemoryVault(), now: () => now);
+    clock = now;
+    session = WorkspaceSession(auth, MemoryVault(), now: () => clock);
     dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'));
   });
   tearDown(() {
@@ -329,7 +332,7 @@ void main() {
       await review(tester);
       await tap(tester, 'Create follow-up');
       expect(find.textContaining('This request was not sent.'), findsOneWidget);
-      expect(find.text('Retry this same reviewed request'), findsNothing);
+      expect(find.text('Check whether this follow-up was recorded'), findsNothing);
       await tap(tester, 'Back to my follow-ups');
       expect(find.text('Leave this follow-up?'), findsNothing);
       expect(find.text('New follow-up'), findsOneWidget);
@@ -352,17 +355,15 @@ void main() {
   );
 
   testWidgets(
-    'unknown shows one deliberate same-operation POST and existing result',
+    'unknown shows one deliberate read-only observation and existing result',
     (tester) async {
       final transport = _ViewTransport([
         ...initialList(),
         _capability(),
         _capability(),
         _post(503),
-        _capability(),
-        _post(200, _terminal),
+        (method:'POST',path:'$_mine/creation-observation',reply:(_)=>followupTraceJson(200,_terminal)),
         _exactRow(200, _terminal),
-        _capability(),
       ]);
       await open(tester, transport);
       await review(tester);
@@ -370,19 +371,90 @@ void main() {
       await tap(tester, 'Create follow-up');
       expect(find.textContaining('We could not confirm'), findsOneWidget);
       expect(
-        find.textContaining('This can record your original request'),
+        find.textContaining('This checks the original operation without sending it again.'),
         findsOneWidget,
       );
       expect(find.text('Check this exact follow-up'), findsNothing);
       expect(find.text('Create follow-up'), findsNothing);
       noReceipt();
-      await tap(tester, 'Retry this same reviewed request');
+      await tap(tester, 'Check whether this follow-up was recorded');
       expect(find.text('This follow-up was already recorded'), findsOneWidget);
       expect(find.text('Recorded state: Completed'), findsOneWidget);
-      expect(find.text('Retry this same reviewed request'), findsNothing);
+      expect(find.text('Check whether this follow-up was recorded'), findsNothing);
       transport.done(posts: 2);
     },
   );
+
+  testWidgets('held observation expires before response and cannot revive after clock rollback', (tester) async {
+    var listening=false,detached=false, delivered=0;
+    final held=StreamController<Uint8List>.broadcast(onListen:(){listening=true;},onCancel:(){detached=true;});
+    final transport=_ViewTransport([
+      ...initialList(),_capability(),_capability(),_post(503),
+      (method:'POST',path:'$_mine/creation-observation',reply:(_)=>ResponseBody(
+        held.stream.map((chunk) { delivered++; return chunk; }),200,headers:{'content-type':['application/json'],'cache-control':['no-store']})),
+    ]);
+    await open(tester,transport);
+    await review(tester);
+    await tap(tester,'Create follow-up');
+    await tap(tester,'Check whether this follow-up was recorded',settle:false);
+    // The trace drains the serialized request body before yielding headers.
+    // Wait in guarded widget pumps for actual response-stream subscription.
+    for (var i = 0; i < 40 && !listening; i++) {
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    expect(transport.flow.requests.last.path, '$_mine/creation-observation');
+    expect(transport.flow.posts, 2);
+    expect(listening,isTrue);
+    held.add(Uint8List.fromList(utf8.encode('{"id":')));
+    for (var i = 0; i < 30 && delivered == 0; i++) {
+      await tester.pump();
+    }
+    expect(delivered, 1);
+    clock=now.add(const Duration(minutes:6));
+    await tester.pump(const Duration(seconds:1));
+    for (var i = 0; i < 30 && !detached; i++) {
+      await tester.pump();
+    }
+    expect(detached,isTrue);
+    expect(held.hasListener, isFalse);
+    expect(transport.flow.requests.last.cancelToken?.isCancelled,isTrue);
+    expect(find.text('Create follow-up'),findsNothing);
+    expect(find.text('Check whether this follow-up was recorded'),findsNothing);
+    clock=now;
+    held.add(Uint8List.fromList(utf8.encode('"$_recordId"}')));
+    final closed = Completer<void>();
+    unawaited(held.close().then<void>((_) => closed.complete()));
+    for (var i = 0; i < 30 && !closed.isCompleted; i++) {
+      await tester.pump();
+    }
+    expect(closed.isCompleted, isTrue);
+    await tester.pumpAndSettle();
+    expect(delivered, 1);
+    expect(find.text('Recorded state: Completed'),findsNothing);
+    expect(find.text('This follow-up was already recorded'),findsNothing);
+    transport.done(posts:2);
+  });
+
+  testWidgets('observed receipt expires and clock rollback does not revive it', (tester) async {
+    final transport = _ViewTransport([
+      ...initialList(),_capability(),_capability(),_post(503),
+      (method:'POST',path:'$_mine/creation-observation',reply:(_)=>followupTraceJson(200,_terminal)),
+      _exactRow(200,_terminal),
+    ]);
+    await open(tester,transport);
+    await review(tester);
+    await tap(tester,'Create follow-up');
+    await tap(tester,'Check whether this follow-up was recorded');
+    expect(find.text('Recorded state: Completed'),findsOneWidget);
+    clock=now.add(const Duration(minutes:6));
+    await tester.pump(const Duration(seconds:1));
+    expect(find.text('Recorded state: Completed'),findsNothing);
+    expect(find.text('Create follow-up'),findsNothing);
+    clock=now;
+    await tester.pump(const Duration(seconds:1));
+    expect(find.text('Recorded state: Completed'),findsNothing);
+    transport.done(posts:2);
+  });
 
   testWidgets(
     'known candidate recovery is exact GET only, no unwanted edit or POST',
@@ -403,7 +475,7 @@ void main() {
         find.textContaining('Checking again does not send it again.'),
         findsOneWidget,
       );
-      expect(find.text('Retry this same reviewed request'), findsNothing);
+      expect(find.text('Check whether this follow-up was recorded'), findsNothing);
       expect(find.text('Edit choices'), findsNothing);
       noReceipt();
       await tap(tester, 'Check this exact follow-up');
@@ -429,7 +501,7 @@ void main() {
         await tap(tester, 'Create follow-up');
         expect(find.text('Follow-up unavailable'), findsOneWidget);
         expect(find.text('Category: Check shared equipment'), findsNothing);
-        expect(find.text('Retry this same reviewed request'), findsNothing);
+        expect(find.text('Check whether this follow-up was recorded'), findsNothing);
         expect(find.text('Check this exact follow-up'), findsNothing);
         expect(find.byType(TextField), findsNothing);
         noReceipt();
@@ -460,7 +532,7 @@ void main() {
         await tap(tester, 'Create follow-up');
         expect(find.text('Follow-up unavailable'), findsOneWidget);
         expect(find.text('Category: Check shared equipment'), findsNothing);
-        expect(find.text('Retry this same reviewed request'), findsNothing);
+        expect(find.text('Check whether this follow-up was recorded'), findsNothing);
         expect(find.text('Check this exact follow-up'), findsNothing);
         noReceipt();
         await tap(tester, 'Back to my follow-ups');
@@ -537,9 +609,9 @@ void main() {
         find.textContaining('Leaving does not undo the request.'),
         findsOneWidget,
       );
-      expect(find.text('Retry this same reviewed request'), findsNothing);
+      expect(find.text('Check whether this follow-up was recorded'), findsNothing);
       await tap(tester, 'Stay here');
-      expect(find.text('Retry this same reviewed request'), findsOneWidget);
+      expect(find.text('Check whether this follow-up was recorded'), findsOneWidget);
       await tap(tester, 'Back to my follow-ups');
       await tap(tester, 'Leave and check my follow-ups');
       expect(
@@ -619,7 +691,7 @@ void main() {
       gate.complete(followupTraceJson(201, _record));
       await tester.pumpAndSettle();
       noReceipt();
-      expect(find.text('Retry this same reviewed request'), findsNothing);
+      expect(find.text('Check whether this follow-up was recorded'), findsNothing);
       expect(find.byType(TextField), findsNothing);
       transport.done(posts: 1);
     },

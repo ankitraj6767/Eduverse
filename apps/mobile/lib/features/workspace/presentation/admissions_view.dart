@@ -738,6 +738,15 @@ class _AdmissionEnrollmentCheckState extends State<_AdmissionEnrollmentCheck> {
             ),
           ],
         ],
+        if (enrollment != null &&
+            _runtime.directory.canOpenAdmissionGuardianInvitation(_school, enrollment))
+          _ReviewedAdmissionGuardianInvitationView(
+            key: ValueKey(('guardianInvitation', enrollment)),
+            school: _school,
+            runtime: _runtime,
+            enrollment: enrollment,
+            current: () => _current && identical(_enrollment, enrollment),
+          ),
         if (enrollment != null && enrollment.canCheckIssuedInvoice)
           _AdmissionInvoiceOwnershipView(
             key: ValueKey(('issuedInvoiceOwnership', enrollment)),

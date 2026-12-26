@@ -82,62 +82,81 @@ class _FamilyHomeworkCard extends StatefulWidget {
 }
 
 class _FamilyHomeworkCardState extends State<_FamilyHomeworkCard> {
-  CancelToken? _request;
-  String? _instructions;
-  bool _unavailable = false;
+  FamilyHomeworkInstructionRead? _owner;
+  Timer? _expiryTimer;
+  bool _checking = false, _unavailable = false;
+
+  void _forget() {
+    _expiryTimer?.cancel();
+    _expiryTimer = null;
+    _owner?.forget();
+    _owner = null;
+    _checking = false;
+  }
+
+  bool _watchExpiry() {
+    final owner = _owner;
+    if (owner == null || owner.snapshot.current) return false;
+    _forget();
+    _unavailable = true;
+    return true;
+  }
 
   Future<void> _toggle(bool expanded) async {
-    _request?.cancel();
-    final cancel = expanded ? CancelToken() : null;
-    setState(() {
-      _request = cancel;
-      _instructions = null;
-      _unavailable = false;
-    });
-    if (cancel == null) return;
+    _forget();
+    setState(() { _unavailable = false; });
+    if (!expanded) return;
 
     final school = widget.school;
     final runtime = widget.runtime;
     final family = widget.family;
     final assignment = widget.assignment;
-    final session = runtime.session;
-    final generation = session.generation;
-    final epoch = session.protectedReadEpoch;
-    bool current() =>
-        mounted &&
-        identical(_request, cancel) &&
-        !cancel.isCancelled &&
-        identical(widget.school, school) &&
-        identical(widget.runtime, runtime) &&
-        identical(widget.family, family) &&
-        identical(widget.assignment, assignment) &&
-        session.phase == SessionPhase.signedIn &&
-        !session.protectedReadsSuspended &&
-        session.generation == generation &&
-        session.protectedReadEpoch == epoch;
-    if (!current()) return;
-    String? text;
+    final FamilyHomeworkInstructionRead owner;
     try {
-      text = await runtime.directory.readFamilyHomeworkInstructions(
-        school,
-        family,
-        assignment,
-        cancel: cancel,
-      );
+      owner = runtime.directory.prepareFamilyHomeworkInstructions(school, family, assignment);
     } on DirectoryFailure {
-      // A withheld row and a read failure both show no private instructions.
+      setState(() { _unavailable = true; });
+      return;
     }
-    if (!current()) return;
+    setState(() { _owner = owner; _checking = true; });
+    _expiryTimer = Timer.periodic(const Duration(milliseconds: 250), (_) {
+      if (mounted && _watchExpiry()) setState(() {});
+    });
+    bool currentView() => mounted && identical(_owner, owner) &&
+        identical(widget.school, school) && identical(widget.runtime, runtime) &&
+        identical(widget.family, family) && identical(widget.assignment, assignment);
+    try {
+      await runtime.directory.readFamilyHomeworkInstructions(
+        school, family, assignment, owner: owner);
+    } on DirectoryFailure {
+      // A withheld row or read failure displays no private instructions.
+    }
+    if (!currentView()) { owner.forget(); return; }
     setState(() {
-      _request = null;
-      _instructions = text;
-      _unavailable = text == null;
+      _checking = false;
+      final snapshot = owner.snapshot;
+      if (!snapshot.current || snapshot.instructions == null) {
+        _forget();
+        _unavailable = true;
+      }
     });
   }
 
   @override
+  void didUpdateWidget(covariant _FamilyHomeworkCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.school, widget.school) ||
+        !identical(oldWidget.runtime, widget.runtime) ||
+        !identical(oldWidget.family, widget.family) ||
+        !identical(oldWidget.assignment, widget.assignment)) {
+      _forget();
+      _unavailable = true;
+    }
+  }
+
+  @override
   void dispose() {
-    _request?.cancel();
+    _forget();
     super.dispose();
   }
 
@@ -147,7 +166,12 @@ class _FamilyHomeworkCardState extends State<_FamilyHomeworkCard> {
     final due = MaterialLocalizations.of(context).formatFullDate(
       assignment.dueOn,
     );
-    final instructions = _instructions;
+    final snapshot = _owner?.snapshot;
+    if (snapshot != null && !snapshot.current) {
+      _forget();
+      _unavailable = true;
+    }
+    final instructions = snapshot != null && snapshot.current ? snapshot.instructions : null;
     return Card(
       child: ExpansionTile(
         title: Text(assignment.title),
@@ -160,7 +184,7 @@ class _FamilyHomeworkCardState extends State<_FamilyHomeworkCard> {
         childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
         expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (_request != null)
+          if (_checking)
             const LinearProgressIndicator(
               semanticsLabel: 'Checking assignment instructions',
             )

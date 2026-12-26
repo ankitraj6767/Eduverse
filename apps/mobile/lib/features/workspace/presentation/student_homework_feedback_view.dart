@@ -23,17 +23,31 @@ class _StudentFeedbackPanel extends StatefulWidget {
 }
 
 class _StudentFeedbackPanelState extends State<_StudentFeedbackPanel> {
-  CancelToken? _request;
+  StudentHomeworkFeedbackRead? _owner;
+  Timer? _expiryTimer;
   StudentHomeworkFeedback? _feedback;
-  bool _checked = false;
-  bool _failed = false;
+  bool _busy = false, _checked = false, _failed = false;
 
   void _forget() {
-    _request?.cancel();
-    _request = null;
+    _expiryTimer?.cancel();
+    _expiryTimer = null;
+    final owner = _owner;
+    _owner = null;
+    owner?.forget();
     _feedback = null;
+    _busy = false;
     _checked = false;
     _failed = false;
+  }
+
+  bool _watchOwner() {
+    final owner = _owner;
+    if (owner == null || owner.current) {
+      return false;
+    }
+    _forget();
+    _failed = true;
+    return true;
   }
 
   @override
@@ -41,7 +55,7 @@ class _StudentFeedbackPanelState extends State<_StudentFeedbackPanel> {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.saved, widget.saved) ||
         oldWidget.selection != widget.selection ||
-        oldWidget.school.id != widget.school.id ||
+        !identical(oldWidget.school, widget.school) ||
         oldWidget.runtime != widget.runtime) {
       _forget();
     }
@@ -54,31 +68,57 @@ class _StudentFeedbackPanelState extends State<_StudentFeedbackPanel> {
   }
 
   Future<void> _check() async {
-    if (_request != null) return;
-    final session = widget.runtime.session;
-    final generation = session.generation;
-    final epoch = session.protectedReadEpoch;
+    if (_busy) {
+      return;
+    }
+    _forget();
     final saved = widget.saved;
-    final (student, task) = widget.selection;
-    final directory = widget.runtime.directory;
+    final selection = widget.selection;
+    final (student, task) = selection;
+    final runtime = widget.runtime;
+    final directory = runtime.directory;
     final school = widget.school;
-    final request = CancelToken();
-    bool current() =>
-        mounted &&
-        identical(request, _request) &&
-        identical(saved, widget.saved) &&
-        !request.isCancelled &&
-        session.phase == SessionPhase.signedIn &&
-        session.generation == generation &&
-        session.protectedReadEpoch == epoch &&
-        !session.protectedReadsSuspended;
+    late final StudentHomeworkFeedbackRead owner;
+    try {
+      owner = directory.prepareStudentHomeworkFeedbackRead(
+        school, student, task, saved, onRetired: () {
+          if (!mounted || !identical(_owner, owner)) {
+            return;
+          }
+          // Forget immediately. Schedule the redraw outside the synchronous
+          // session cleanup/build stack, only for this still-current owner.
+          _feedback = null;
+          _checked = false;
+          _busy = false;
+          _failed = true;
+          unawaited(Future<void>.microtask(() {
+            if (mounted && identical(_owner, owner)) {
+              setState(() { _watchOwner(); });
+            }
+          }));
+        });
+    } on DirectoryFailure catch (error) {
+      setState(_forget);
+      widget.onAccessLost(error);
+      return;
+    }
+    bool current() => mounted && identical(owner, _owner) &&
+        identical(saved, widget.saved) && selection == widget.selection &&
+        identical(runtime, widget.runtime) && identical(school, widget.school) && owner.current;
     setState(() {
-      _request = request;
+      _owner = owner;
+      _busy = true;
       _feedback = null;
       _checked = false;
       _failed = false;
     });
+    _expiryTimer = Timer.periodic(const Duration(milliseconds: 250), (_) {
+      if (mounted && _watchOwner()) {
+        setState(() {});
+      }
+    });
     try {
+      await directory.startStudentHomeworkFeedbackRead(school, owner);
       final result = await readBoundHomeworkFeedback(
         shown: saved,
         stamp: (answer) => (
@@ -86,25 +126,20 @@ class _StudentFeedbackPanelState extends State<_StudentFeedbackPanel> {
           answer: answer.answer,
           submittedAt: answer.submittedAt,
         ),
-        readAnswer: () =>
-            directory.myHomeworkAnswer(school, student, task, cancel: request),
-        readFeedback: (answer) => directory.myHomeworkFeedback(
-          school,
-          student,
-          task,
-          answer,
-          cancel: request,
-        ),
+        readAnswer: () => directory.readStudentFeedbackOwnerAnswer(school, owner),
+        readFeedback: (answer) => directory.readStudentFeedbackOwnerGrade(school, owner, answer),
         isCurrent: current,
       );
-      if (result == null || !current()) return;
+      if (result == null || !current()) {
+        return;
+      }
       if (result.changedAnswer case final latest?) {
         setState(_forget);
         widget.onChangedAnswer(latest);
         return;
       }
       setState(() {
-        _request = null;
+        _busy = false;
         _feedback = result.feedback;
         _checked = true;
       });
@@ -113,7 +148,9 @@ class _StudentFeedbackPanelState extends State<_StudentFeedbackPanel> {
           error is! HomeworkFeedbackSubmissionInconsistent) {
         rethrow;
       }
-      if (!current()) return;
+      if (!current()) {
+        return;
+      }
       if (error is DirectoryFailure &&
           (error.kind == DirectoryFailureKind.forbidden ||
               error.kind == DirectoryFailureKind.signInRequired)) {
@@ -122,7 +159,7 @@ class _StudentFeedbackPanelState extends State<_StudentFeedbackPanel> {
         return;
       }
       setState(() {
-        _request = null;
+        _forget();
         _failed = true;
       });
     }
@@ -130,8 +167,9 @@ class _StudentFeedbackPanelState extends State<_StudentFeedbackPanel> {
 
   @override
   Widget build(BuildContext context) {
+    _watchOwner();
     final feedback = _feedback;
-    final busy = _request != null;
+    final busy = _busy;
     return Column(
       spacing: 8,
       crossAxisAlignment: CrossAxisAlignment.start,

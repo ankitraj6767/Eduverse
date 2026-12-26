@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data' show Uint8List;
 import 'dart:ui' show Size;
 
@@ -10,11 +11,11 @@ import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart'
-    show AppLifecycleState, Scrollable, TextField;
+    show AppLifecycleState, Scrollable, SizedBox, TextField;
 
 import 'my_children_test.dart' show activeMember, otherMember;
 import 'workspace_directory_test.dart' show DirectoryAdapter, failure, schoolId;
-import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now;
+import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now, issued;
 
 const _memberships = '/api/v1/me/schools';
 const _student = '/api/v1/schools/$schoolId/my-student';
@@ -51,7 +52,36 @@ Map<String, Object?> _answer(int revision) => {
   'submittedAt': '2028-02-28T09:30:00+05:30',
 };
 
-class _FeedbackEnvelopeAdapter extends DirectoryAdapter {
+class _PrivateFeedbackAdapter extends DirectoryAdapter {
+  _PrivateFeedbackAdapter(super.reply);
+  @override
+  Future<ResponseBody> fetch(RequestOptions options, Stream<Uint8List>? data,
+      Future<void>? cancel) async {
+    final result = await super.fetch(options, data, cancel);
+    if (options.path == _submit || options.path == _feedback) {
+      result.headers['cache-control'] = ['no-cache, no-store, max-age=0, must-revalidate'];
+    }
+    return result;
+  }
+}
+
+class _HeldStudentFeedbackAdapter extends _PrivateFeedbackAdapter {
+  _HeldStudentFeedbackAdapter(super.reply, this.held);
+  final Stream<Uint8List> held;
+  @override
+  Future<ResponseBody> fetch(RequestOptions options, Stream<Uint8List>? data,
+      Future<void>? cancel) async {
+    if (options.path == _feedback) {
+      requests.add(options);
+      return ResponseBody(held, 200, headers: {
+        Headers.contentTypeHeader: ['application/json'], 'cache-control': ['no-store'],
+      });
+    }
+    return super.fetch(options, data, cancel);
+  }
+}
+
+class _FeedbackEnvelopeAdapter extends _PrivateFeedbackAdapter {
   _FeedbackEnvelopeAdapter(super.reply, {required this.ranged});
 
   final bool Function() ranged;
@@ -72,13 +102,17 @@ class _FeedbackEnvelopeAdapter extends DirectoryAdapter {
 
 void main() {
   late WorkspaceSession session;
+  late FakeAuth auth;
+  late DateTime clock;
   late SchoolDirectory directory;
   late Dio dio;
   final school = SchoolMembership.fromJson(activeMember);
   final another = SchoolMembership.fromJson(otherMember);
 
   setUp(() {
-    session = WorkspaceSession(FakeAuth(), MemoryVault(), now: () => now);
+    auth = FakeAuth();
+    clock = now;
+    session = WorkspaceSession(auth, MemoryVault(), now: () => clock);
     dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'));
     directory = SchoolDirectory(dio, session);
   });
@@ -153,7 +187,7 @@ void main() {
     'reads only released feedback for a verified own answer; 404 is absent',
     () async {
       var gone = false;
-      final adapter = DirectoryAdapter(
+      final adapter = _PrivateFeedbackAdapter(
         (r) => r.path == _feedback && gone ? (404, null) : standard(r),
       );
       dio.httpClientAdapter = adapter;
@@ -193,7 +227,7 @@ void main() {
   test(
     'rejects wrong school, answer/task, directory and old lifecycle epoch before GET',
     () async {
-      final adapter = DirectoryAdapter(standard);
+      final adapter = _PrivateFeedbackAdapter(standard);
       dio.httpClientAdapter = adapter;
       await signIn();
       final proof = await directory.myStudent(school);
@@ -228,7 +262,7 @@ void main() {
   test(
     'rejects drafts, stale grades, malformed scores and unsafe shapes',
     () async {
-      dio.httpClientAdapter = DirectoryAdapter(standard);
+      dio.httpClientAdapter = _PrivateFeedbackAdapter(standard);
       await signIn();
       final proof = await directory.myStudent(school);
       final task = (await directory.myStudentHomework(
@@ -246,7 +280,7 @@ void main() {
         {..._grade, 'revision': 0},
         {..._grade, 'gradedAt': '2028-02-30T09:00:00Z'},
       ]) {
-        dio.httpClientAdapter = DirectoryAdapter((_) => (200, body));
+        dio.httpClientAdapter = _PrivateFeedbackAdapter((_) => (200, body));
         await expectLater(
           directory.myHomeworkFeedback(school, proof, task, saved),
           failure(DirectoryFailureKind.invalidResponse),
@@ -254,6 +288,239 @@ void main() {
       }
     },
   );
+
+  for (final loss in ['raw suspension', 'same raw bearer reuse', 'observed expiry']) {
+    test('held private feedback body detaches on $loss without final read or replay', () async {
+      final listening = Completer<void>(), detached = Completer<void>();
+      final body = StreamController<Uint8List>(onListen: () {
+        listening.complete();
+      }, onCancel: () { if (!detached.isCompleted) detached.complete(); });
+      final adapter = _HeldStudentFeedbackAdapter(standard, body.stream);
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final student = await directory.myStudent(school);
+      final task = (await directory.myStudentHomework(school, student)).tasks.first;
+      final shown = await directory.myHomeworkAnswer(school, student, task);
+      var retired = false;
+      final owner = directory.prepareStudentHomeworkFeedbackRead(school, student, task, shown,
+        onRetired: () { retired = true; });
+      final before = adapter.requests.length;
+      await directory.startStudentHomeworkFeedbackRead(school, owner);
+      final answer = await directory.readStudentFeedbackOwnerAnswer(school, owner);
+      final pending = directory.readStudentFeedbackOwnerGrade(school, owner, answer);
+      final refused = expectLater(pending, throwsA(isA<DirectoryFailure>()));
+      await listening.future;
+      final during = adapter.requests.length;
+      // A held feedback step cannot be bypassed by a concurrent final
+      // answer read or replayed by a second grade read.
+      await expectLater(directory.readStudentFeedbackOwnerAnswer(school, owner),
+        failure(DirectoryFailureKind.forbidden));
+      await expectLater(directory.readStudentFeedbackOwnerGrade(school, owner, answer),
+        failure(DirectoryFailureKind.forbidden));
+      expect(adapter.requests, hasLength(during));
+      final raw = jsonEncode(_grade);
+      body.add(Uint8List.fromList(utf8.encode(raw.substring(0, 20))));
+      await Future<void>.delayed(Duration.zero);
+      if (loss == 'raw suspension') {
+        final epoch = session.suspendProtectedReads();
+        await session.resumeProtectedReads(epoch, revalidate: false);
+      } else if (loss == 'same raw bearer reuse') {
+        auth.onRefresh = (_) => issued('intermediate');
+        final intermediate = await session.access(rejected: await session.access());
+        auth.onRefresh = (_) => issued('access-initial');
+        await session.access(rejected: intermediate);
+      } else {
+        clock = now.add(const Duration(minutes: 6));
+        expect(owner.current, isFalse);
+        clock = now;
+      }
+      await refused;
+      await detached.future;
+      expect(retired, isTrue);
+      expect(owner.current, isFalse);
+      body.add(Uint8List.fromList(utf8.encode(raw.substring(20))));
+      await body.close();
+      await expectLater(directory.readStudentFeedbackOwnerAnswer(school, owner),
+        failure(DirectoryFailureKind.forbidden));
+      expect(adapter.requests.skip(before).map((request) => request.path), [_submit, _feedback]);
+    });
+  }
+
+  test('first exact answer step refuses concurrent reads and advances only after completion', () async {
+    var hold = false;
+    final started = Completer<void>();
+    final pending = Completer<(int, Object?)>();
+    final adapter = _PrivateFeedbackAdapter((r) {
+      if (hold && r.path == _submit) {
+        started.complete();
+        return pending.future;
+      }
+      return standard(r);
+    });
+    dio.httpClientAdapter = adapter;
+    await signIn();
+    final student = await directory.myStudent(school);
+    final task = (await directory.myStudentHomework(school, student)).tasks.first;
+    final shown = await directory.myHomeworkAnswer(school, student, task);
+    final owner = directory.prepareStudentHomeworkFeedbackRead(school, student, task, shown,
+      onRetired: () {});
+    await directory.startStudentHomeworkFeedbackRead(school, owner);
+    hold = true;
+    final before = adapter.requests.length;
+    final first = directory.readStudentFeedbackOwnerAnswer(school, owner);
+    await started.future;
+    await expectLater(directory.readStudentFeedbackOwnerAnswer(school, owner),
+      failure(DirectoryFailureKind.forbidden));
+    await expectLater(directory.readStudentFeedbackOwnerGrade(school, owner, shown),
+      failure(DirectoryFailureKind.forbidden));
+    expect(adapter.requests, hasLength(before + 1));
+    hold = false;
+    pending.complete((200, _answer(3)));
+    final answer = await first;
+    expect((await directory.readStudentFeedbackOwnerGrade(school, owner, answer))?.score, 8);
+    await directory.readStudentFeedbackOwnerAnswer(school, owner);
+    await expectLater(directory.readStudentFeedbackOwnerAnswer(school, owner),
+      failure(DirectoryFailureKind.forbidden));
+    expect(adapter.requests.skip(before).map((r) => r.path), [_submit, _feedback, _submit]);
+    owner.forget();
+  });
+
+  test('feedback review never refreshes or retries a rejected exact bearer', () async {
+    var reject = false;
+    final adapter = _PrivateFeedbackAdapter((r) =>
+      reject && r.path == _submit ? (401, null) : standard(r));
+    dio.httpClientAdapter = adapter;
+    await signIn();
+    final student = await directory.myStudent(school);
+    final task = (await directory.myStudentHomework(school, student)).tasks.first;
+    final shown = await directory.myHomeworkAnswer(school, student, task);
+    final owner = directory.prepareStudentHomeworkFeedbackRead(school, student, task, shown,
+      onRetired: () {});
+    await directory.startStudentHomeworkFeedbackRead(school, owner);
+    reject = true;
+    final before = adapter.requests.length;
+    await expectLater(directory.readStudentFeedbackOwnerAnswer(school, owner),
+      failure(DirectoryFailureKind.signInRequired));
+    expect(adapter.requests.skip(before).map((r) => r.path), [_submit]);
+    expect(auth.refreshes, isEmpty);
+    await expectLater(directory.readStudentFeedbackOwnerAnswer(school, owner),
+      failure(DirectoryFailureKind.forbidden));
+    expect(adapter.requests.skip(before).map((r) => r.path), [_submit]);
+    owner.forget();
+  });
+
+  void rebuildFeedback(WidgetTester tester) {
+    final panel = find.byWidgetPredicate((widget) => widget.runtimeType.toString() == '_StudentFeedbackPanel');
+    expect(panel, findsOneWidget);
+    tester.element(panel).markNeedsBuild();
+  }
+
+  for (final absent in [false, true]) {
+    testWidgets('rendered feedback evidence expiry retires permanently: absent=$absent', (tester) async {
+      final adapter = _PrivateFeedbackAdapter((r) =>
+        absent && r.path == _feedback ? (404, null) : standard(r));
+      await openTask(tester, adapter);
+      await tapInList(tester, 'Check feedback');
+      final evidence = absent ? 'No released feedback is available for this submission.' : _comment;
+      expect(find.text(evidence), findsOneWidget);
+      final before = adapter.requests.length;
+      clock = now.add(const Duration(minutes: 6));
+      rebuildFeedback(tester);
+      await tester.pump();
+      expect(find.text(evidence), findsNothing);
+      expect(find.text('Score: 8 out of 10'), findsNothing);
+      clock = now;
+      rebuildFeedback(tester);
+      await tester.pump();
+      expect(find.text(evidence), findsNothing);
+      expect(adapter.requests, hasLength(before));
+      await tapInList(tester, 'Refresh feedback');
+      expect(find.text(evidence), findsOneWidget);
+      expect(adapter.requests.skip(before).map((r) => r.path), [_submit, _feedback, _submit]);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    });
+  }
+
+  for (final absent in [false, true]) {
+    testWidgets('mounted result retires on raw bearer reuse without forced rebuild: absent=$absent',
+        (tester) async {
+      final adapter = _PrivateFeedbackAdapter((r) =>
+        absent && r.path == _feedback ? (404, null) : standard(r));
+      await openTask(tester, adapter);
+      await tapInList(tester, 'Check feedback');
+      final evidence = absent ? 'No released feedback is available for this submission.' : _comment;
+      expect(find.text(evidence), findsOneWidget);
+      final before = adapter.requests.length;
+      auth.onRefresh = (_) => issued('intermediate');
+      final intermediate = await session.access(rejected: await session.access());
+      auth.onRefresh = (_) => issued('access-initial');
+      await session.access(rejected: intermediate);
+      // No markNeedsBuild and no advance of the 250ms fallback timer.
+      await tester.pump();
+      expect(find.text(evidence), findsNothing);
+      expect(find.text('Score: 8 out of 10'), findsNothing);
+      expect(find.text('Feedback could not be verified. Try again.'), findsOneWidget);
+      expect(adapter.requests, hasLength(before));
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('held feedback expiry rebuild cancels body before rollback or late suffix',
+      (tester) async {
+    final listening = Completer<void>(), detached = Completer<void>();
+    // A cancelled single-subscription controller need not deliver a later
+    // done event in this fake-async fixture. A broadcast source still proves
+    // actual subscription and cancellation, and can close with no listeners.
+    final body = StreamController<Uint8List>.broadcast(onListen: () {
+      listening.complete();
+    }, onCancel: () { if (!detached.isCompleted) detached.complete(); });
+    var delivered = 0;
+    final adapter = _HeldStudentFeedbackAdapter(standard, body.stream.map((chunk) {
+      delivered++;
+      return chunk;
+    }));
+    await openTask(tester, adapter);
+    final before = adapter.requests.length;
+    final button = find.text('Check feedback').hitTestable();
+    await tester.scrollUntilVisible(button, 100, scrollable: find.byType(Scrollable).first);
+    await tester.tap(button);
+    for (var i = 0; i < 40 && !listening.isCompleted; i++) {
+      await tester.pump(const Duration(milliseconds: 10));
+    }
+    expect(listening.isCompleted, isTrue);
+    expect(body.hasListener, isTrue);
+    final raw = jsonEncode(_grade);
+    body.add(Uint8List.fromList(utf8.encode(raw.substring(0, 20))));
+    await tester.pump();
+    expect(delivered, 1);
+    clock = now.add(const Duration(minutes: 6));
+    rebuildFeedback(tester);
+    await tester.pump();
+    expect(find.text(_comment), findsNothing);
+    for (var i = 0; i < 30 && !detached.isCompleted; i++) {
+      await tester.pump();
+    }
+    expect(detached.isCompleted, isTrue);
+    expect(body.hasListener, isFalse);
+    clock = now;
+    // A late source event after true detachment cannot revive the owner.
+    body.add(Uint8List.fromList(utf8.encode(raw.substring(20))));
+    final closed = Completer<void>();
+    unawaited(body.close().then<void>((_) => closed.complete()));
+    for (var i = 0; i < 30 && !closed.isCompleted; i++) {
+      await tester.pump();
+    }
+    expect(closed.isCompleted, isTrue);
+    await tester.pumpAndSettle();
+    expect(delivered, 1);
+    expect(find.text(_comment), findsNothing);
+    expect(find.text('Score: 8 out of 10'), findsNothing);
+    expect(adapter.requests.skip(before).map((r) => r.path), [_submit, _feedback]);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+  });
 
   testWidgets(
     'plain score and comment fit enlarged text, then refresh handles revocation',
@@ -265,7 +532,7 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
       var blocked = false;
-      final adapter = DirectoryAdapter(
+      final adapter = _PrivateFeedbackAdapter(
         (r) => r.path == _feedback && blocked ? (403, null) : standard(r),
       );
       await openTask(tester, adapter);
@@ -384,7 +651,7 @@ void main() {
     tester,
   ) async {
     var withdrawn = false;
-    final adapter = DirectoryAdapter(
+    final adapter = _PrivateFeedbackAdapter(
       (r) => r.path == _feedback && withdrawn ? (404, null) : standard(r),
     );
     await openTask(tester, adapter);
@@ -398,6 +665,8 @@ void main() {
     );
     expect(find.text('Score: 8 out of 10'), findsNothing);
     expect(find.text('My saved answer 3'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
   });
 
   testWidgets(
@@ -405,7 +674,7 @@ void main() {
     (tester) async {
       final pending = Completer<(int, Object?)>();
       var ownRevision = 3;
-      final adapter = DirectoryAdapter(
+      final adapter = _PrivateFeedbackAdapter(
         (request) => switch (request.path) {
           _submit => (200, _answer(ownRevision)),
           _feedback => pending.future,
@@ -449,7 +718,7 @@ void main() {
         var checkCount = 0;
         var feedbackAnswered = false;
         var repair = false;
-        final adapter = DirectoryAdapter((request) {
+        final adapter = _PrivateFeedbackAdapter((request) {
           if (request.path == _feedback) {
             feedbackAnswered = true;
             return (200, _grade);
@@ -492,6 +761,8 @@ void main() {
           ('GET', _feedback),
           ('GET', _submit),
         ]);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
       },
     );
   }
@@ -501,7 +772,7 @@ void main() {
     (tester) async {
       final pending = Completer<(int, Object?)>();
       var feedbackRead = false;
-      final adapter = DirectoryAdapter((request) {
+      final adapter = _PrivateFeedbackAdapter((request) {
         if (request.path == _feedback) {
           feedbackRead = true;
           return (200, _grade);
@@ -541,7 +812,7 @@ void main() {
     'feedback 404 rechecks exact answer and surfaces a concurrent revision instead',
     (tester) async {
       var changed = false;
-      final adapter = DirectoryAdapter((r) {
+      final adapter = _PrivateFeedbackAdapter((r) {
         if (r.path == _submit) return (200, _answer(changed ? 4 : 3));
         if (r.path == _feedback) {
           changed = true;
@@ -574,7 +845,7 @@ void main() {
     'feedback 404 with revoked exact answer clears old private content',
     (tester) async {
       var blocked = false;
-      final adapter = DirectoryAdapter((r) {
+      final adapter = _PrivateFeedbackAdapter((r) {
         if (r.path == _submit && blocked) return (404, null);
         if (r.path == _feedback) {
           blocked = true;
@@ -597,7 +868,7 @@ void main() {
     'if answer changed elsewhere old feedback is cleared and no grade is read',
     (tester) async {
       var latest = 3;
-      final adapter = DirectoryAdapter(
+      final adapter = _PrivateFeedbackAdapter(
         (r) => r.path == _submit ? (200, _answer(latest)) : standard(r),
       );
       await openTask(tester, adapter);
@@ -619,7 +890,7 @@ void main() {
     tester,
   ) async {
     var returned = 4;
-    final adapter = DirectoryAdapter((r) {
+    final adapter = _PrivateFeedbackAdapter((r) {
       if (r.path == _submit) return (200, _answer(returned));
       if (r.path == _feedback) {
         return (200, {..._grade, 'submissionRevision': 4});
@@ -644,7 +915,7 @@ void main() {
     tester,
   ) async {
     var latest = 3;
-    final adapter = DirectoryAdapter((r) {
+    final adapter = _PrivateFeedbackAdapter((r) {
       if (r.path == _submit && r.method == 'PUT') {
         latest++;
         return (200, _answer(latest));
@@ -676,7 +947,7 @@ void main() {
     'backgrounding cancels feedback and a late result never appears',
     (tester) async {
       final pending = Completer<(int, Object?)>();
-      final adapter = DirectoryAdapter(
+      final adapter = _PrivateFeedbackAdapter(
         (r) => r.path == _feedback ? pending.future : standard(r),
       );
       await openTask(tester, adapter);
@@ -757,7 +1028,7 @@ void main() {
       (tester) async {
         final pending = Completer<(int, Object?)>();
         var returning = false;
-        final adapter = DirectoryAdapter((r) {
+        final adapter = _PrivateFeedbackAdapter((r) {
           if (returning && r.path == _tasks) return pending.future;
           return pagedHomework(r);
         });
@@ -794,7 +1065,7 @@ void main() {
     tester,
   ) async {
     var revoked = false;
-    final adapter = DirectoryAdapter((r) {
+    final adapter = _PrivateFeedbackAdapter((r) {
       if (revoked && r.path == _student) return (403, null);
       return pagedHomework(r);
     });
@@ -812,7 +1083,7 @@ void main() {
   testWidgets('stale return epoch cannot request even a first homework page', (
     tester,
   ) async {
-    final adapter = DirectoryAdapter(pagedHomework);
+    final adapter = _PrivateFeedbackAdapter(pagedHomework);
     await openLaterFeedback(tester, adapter);
     final before = adapter.requests.length;
     session.suspendProtectedReads();

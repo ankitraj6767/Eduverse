@@ -76,6 +76,7 @@ part 'reviewed_subject_group_creation.dart';
 part 'reviewed_subject_group_membership.dart';
 part 'admissions_cases.dart';
 part 'admission_enrollment.dart';
+part 'reviewed_admission_guardian_invitation.dart';
 part 'reviewed_admission_enrollment.dart';
 part 'admission_bonafide_review.dart';
 part 'staff_admission_pipelines.dart';

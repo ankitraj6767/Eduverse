@@ -43,6 +43,7 @@ part 'reviewed_manual_term_creation_view.dart';
 part 'reviewed_manual_subject_creation_view.dart';
 part 'reviewed_term_plan_view.dart';
 part 'admissions_view.dart';
+part 'reviewed_admission_guardian_invitation_view.dart';
 part 'reviewed_admission_enrollment_view.dart';
 part 'staff_admission_pipelines_view.dart';
 part 'reviewed_admission_pipeline_copy_view.dart';
