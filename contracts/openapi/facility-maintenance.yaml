@@ -100,6 +100,50 @@ paths:
           $ref: '#/components/responses/Error404'
         '409':
           $ref: '#/components/responses/Error409'
+  /api/v1/schools/{school}/facilities/categories/{category}/items/{facility}/maintenance/my-requests/recorded-observation:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/category'
+    - $ref: '#/components/parameters/facility'
+    post:
+      operationId: observeExactOwnFacilityMaintenanceReport
+      summary: Read the current recorded state for one exact previously supplied own report
+      description: >-
+        Read-only POST without query parameters. Requires current facilities.maintenance.report
+        and enabled facilities module for the authenticated reporter in the exact school,
+        category and facility. Exact existing operation ID, kind and normalized summary must match;
+        returns only the current recorded ID, state and revision, including retired facilities.
+        Does not create, reserve, retry, audit, change or certify anything. Missing or mismatched
+        operation/payload has the same empty 404; an uncommitted report may be unobserved.
+        Absence is not permission to retry, and recorded state is not proof of physical conditions,
+        completed repairs, attribution or emergency response.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReportIssue'
+      responses:
+        '200':
+          description: Private current recorded observation, not a write acknowledgement.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MaintenanceReceipt'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          description: Empty no-store absence or mismatch; no retry permission.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
   /api/v1/schools/{school}/facilities/categories/{category}/items/{facility}/maintenance/my-requests/{request}:
     parameters:
     - $ref: '#/components/parameters/school'

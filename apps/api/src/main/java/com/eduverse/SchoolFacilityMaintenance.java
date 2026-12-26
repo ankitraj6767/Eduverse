@@ -1,18 +1,22 @@
 package com.eduverse;
 
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
@@ -44,16 +48,29 @@ class SchoolFacilityMaintenance {
     @PostMapping(OWN)
     ResponseEntity<FacilityMaintenanceReceipt> report(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID category,
         @PathVariable UUID facility,@RequestBody FacilityInput input) {
+        var exact=reportFields(input);
+        var result=service.report(SchoolDirectory.subject(jwt),school,category,facility,exact.kind(),exact.summary(),exact.operation());
+        return ResponseEntity.status(result.created()?HttpStatus.CREATED:HttpStatus.OK).cacheControl(CacheControl.noStore()).body(result.receipt());
+    }
+    @PostMapping(value=OWN+"/recorded-observation",consumes=MediaType.APPLICATION_JSON_VALUE)
+    ResponseEntity<FacilityMaintenanceReceipt> recordedObservation(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+        @PathVariable UUID category,@PathVariable UUID facility,@RequestBody FacilityInput input,HttpServletRequest request) {
+        if(request.getQueryString()!=null||!request.getParameterMap().isEmpty())
+            return ResponseEntity.badRequest().cacheControl(CacheControl.noStore()).build();
+        var exact=reportFields(input);
+        return service.recordedObservation(SchoolDirectory.subject(jwt),school,category,facility,exact.kind(),exact.summary(),exact.operation())
+            .map(SchoolFacilityMaintenance::ok).orElseGet(()->ResponseEntity.notFound().cacheControl(CacheControl.noStore()).build());
+    }
+    private record ReportFields(String kind,String summary,UUID operation){}
+    private static ReportFields reportFields(FacilityInput input){
         input.exact("kind","summary","operationId");
         var kind=input.string("kind");
         String summary=input.text("summary");
-        // Single plain line about the physical issue only. No invisible or line
-        // separator characters that obscure text or make it resemble a structured record.
+        // Same existing single plain issue line and canonical operation rules.
         if(!KINDS.contains(kind)||input.string("summary").codePoints().anyMatch(c->Character.getType(c)==Character.FORMAT
             ||Character.getType(c)==Character.LINE_SEPARATOR||Character.getType(c)==Character.PARAGRAPH_SEPARATOR))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
-        var result=service.report(SchoolDirectory.subject(jwt),school,category,facility,kind,summary,input.operation());
-        return ResponseEntity.status(result.created()?HttpStatus.CREATED:HttpStatus.OK).cacheControl(CacheControl.noStore()).body(result.receipt());
+        return new ReportFields(kind,summary,input.operation());
     }
     @PutMapping(OWN+"/{request}/cancellation")
     ResponseEntity<FacilityMaintenanceReceipt> cancel(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID category,
@@ -125,7 +142,27 @@ class SchoolFacilityMaintenanceService {
         if(own)query.param("actor",actor);
         return query.query(FacilityMaintenanceRequest.class).optional().orElseThrow(SchoolFacilityMaintenanceService::notFound);
     }
-    @Transactional
+    @Transactional(readOnly=true,isolation=Isolation.READ_COMMITTED)
+    Optional<FacilityMaintenanceReceipt> recordedObservation(String actor,UUID school,UUID category,UUID facility,
+            String kind,String summary,UUID operation){
+        if(actor==null||actor.isBlank()||actor.length()>255||
+            actor.codePoints().anyMatch(cp->cp==0||Character.getType(cp)==Character.SURROGATE))
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        access(actor,school,REPORT);
+        var observed=recordedReceipt(actor,school,category,facility,kind,summary,operation);
+        schools.require(actor,school,REPORT);
+        // No wait on an uncommitted insert, reservation, side effect, or
+        // permission to retry: absence/mismatch are one generic observation.
+        return observed;
+    }
+    private Optional<FacilityMaintenanceReceipt> recordedReceipt(String actor,UUID school,UUID category,UUID facility,
+            String kind,String summary,UUID operation){
+        return room(db.sql("select "+RECEIPT+ENTRIES+OWN+
+            " and operation_id=:operation and kind=:kind and summary=:summary"),school,category,facility)
+            .param("actor",actor).param("operation",operation).param("kind",kind).param("summary",summary)
+            .query(FacilityMaintenanceReceipt.class).optional();
+    }
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     FacilityMaintenanceResult report(String actor,UUID school,UUID category,UUID facility,String kind,String summary,UUID operation) {
         access(actor,school,REPORT);
         // Only new reports briefly share the V66 facility lock, to serialize
@@ -136,7 +173,10 @@ class SchoolFacilityMaintenanceService {
             ENTRIES+" and operation_id=:operation"),school,category,facility)
             .param("actor",actor).param("kind",kind).param("summary",summary).param("operation",operation)
             .query(FacilityMaintenanceReplay.class).optional();
-        if(prior.isPresent())return replay(prior.get());
+        if(prior.isPresent()){
+            schools.require(actor,school,REPORT);
+            return replay(prior.get());
+        }
         if(roomState.equals("RETIRED"))throw conflict();
         var saved=room(db.sql("""
             insert into school_facility_maintenance(school_id,category_id,facility_id,id,operation_id,reporter_subject,
@@ -155,10 +195,16 @@ class SchoolFacilityMaintenanceService {
                 ENTRIES+" and operation_id=:operation"),school,category,facility)
                 .param("actor",actor).param("kind",kind).param("summary",summary).param("operation",operation)
                 .query(FacilityMaintenanceReplay.class).optional().orElseThrow(SchoolFacilityMaintenanceService::conflict);
+            schools.require(actor,school,REPORT);
             return replay(concurrent);
         }
         audit(actor,school,facility,saved.get().id(),"facility.maintenance.reported");
-        return new FacilityMaintenanceResult(saved.get(),true);
+        schools.require(actor,school,REPORT);
+        var recorded=recordedReceipt(actor,school,category,facility,kind,summary,operation)
+            .orElseThrow(SchoolFacilityMaintenanceService::conflict);
+        schools.require(actor,school,REPORT);
+        if(!recorded.equals(saved.get())||!recorded.state().equals("OPEN")||recorded.revision()!=0)throw conflict();
+        return new FacilityMaintenanceResult(recorded,true);
     }
     @Transactional
     FacilityMaintenanceReceipt change(String actor,UUID school,UUID category,UUID facility,UUID request,boolean own,String target,long expected) {

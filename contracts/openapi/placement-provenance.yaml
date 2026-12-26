@@ -32,6 +32,34 @@ paths:
               schema: {$ref: '#/components/schemas/ExactPlacementProvenance'}
         '403': {description: Current explicit school policy and all three permissions are required.}
         '404': {description: Exact configured placement not found in scope.}
+  /api/v1/schools/{school}/academic-years/{year}/classes/{classId}/students/{student}/placement-provenance/promotion-link/{targetYear}/{targetClass}:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: year, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: classId, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: student, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: targetYear, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: targetClass, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: readExactKnownPlacementPromotionLink
+      description: >-
+        Requires the same current explicit V86 module and three grants as exact provenance.
+        Both distinct-year placements must already be selected by the caller and exist for
+        this exact learner in the same school. Only the stored V24 timestamp connecting
+        the selected source to the selected target is returned. Null means no matching
+        record was observed, including independently assigned placements. No destination
+        discovery, eligibility, current enrollment, causal attribution or write permission.
+        No query parameters or record changes.
+      responses:
+        '200':
+          description: Exact selected pair's recorded promotion timestamp or null.
+          headers: {Cache-Control: {schema: {type: string, enum: [no-store]}}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ExactPlacementPromotionLink'}
+        '400': {description: Invalid pair or unexpected query.}
+        '403': {description: Current explicit school policy and all three permissions are required.}
+        '404': {description: At least one exact configured placement not found in scope.}
 components:
   securitySchemes:
     bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
@@ -55,3 +83,13 @@ components:
           format: date-time
           nullable: true
           description: Stored immutable V24 outgoing record from this exact source placement, with no destination identifier.
+    ExactPlacementPromotionLink:
+      type: object
+      additionalProperties: false
+      required: [promotionRecordedAt]
+      properties:
+        promotionRecordedAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: The stored V24 timestamp for only the explicitly selected pair, never an effective enrollment instant.

@@ -12,6 +12,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import jakarta.validation.Valid;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.constraints.*;
 import java.io.IOException;
 import java.text.Normalizer;
@@ -55,6 +56,16 @@ class SchoolCurriculumObjectives {
         @PathVariable UUID year,@PathVariable UUID term,@PathVariable UUID classId,@PathVariable UUID subject){
         return ok(service.draft(SchoolDirectory.subject(jwt),new CurriculumObjectiveScope(school,year,term,classId,subject)));
     }
+    @GetMapping(SCOPE+"/publication-pointer")
+    ResponseEntity<CurriculumPublicationPointer> publicationPointer(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+        @PathVariable UUID year,@PathVariable UUID term,@PathVariable UUID classId,@PathVariable UUID subject,HttpServletRequest request){
+        if(request.getQueryString()!=null)throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        try{
+            return ok(service.publicationPointer(SchoolDirectory.subject(jwt),new CurriculumObjectiveScope(school,year,term,classId,subject)));
+        }catch(ResponseStatusException denied){
+            return ResponseEntity.status(denied.getStatusCode()).cacheControl(CacheControl.noStore()).build();
+        }
+    }
     @GetMapping(SCOPE+"/published")
     ResponseEntity<CurriculumPublishedObjectives> published(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
         @PathVariable UUID year,@PathVariable UUID term,@PathVariable UUID classId,@PathVariable UUID subject){
@@ -89,6 +100,7 @@ record CurriculumObjectiveDraft(UUID snapshotId,long revision,List<String> objec
 record CurriculumPublishedObjectives(UUID snapshotId,List<String> objectives){}
 record CurriculumObjectiveReceipt(UUID snapshotId,long revision){}
 record CurriculumObjectivePointer(UUID draftId,UUID publishedId,long revision){}
+record CurriculumPublicationPointer(UUID draftId,@JsonInclude(JsonInclude.Include.ALWAYS) UUID publishedId,long revision,boolean canWithdraw){}
 record StoredCurriculumDraft(UUID snapshotId,UUID publishedId,long revision,String authorSubject,String objectives){}
 record StoredPublishedObjectives(UUID snapshotId,String objectives){}
 record StoredCurriculumDraftReceipt(UUID snapshotId,String authorSubject,String objectives){}
@@ -226,29 +238,81 @@ class CurriculumObjectivesService {
         return new CurriculumObjectiveReceipt(snapshot,revision+1);
     }
 
-    @Transactional
+    @Transactional(readOnly=true,isolation=Isolation.READ_COMMITTED)
+    CurriculumPublicationPointer publicationPointer(String actor,CurriculumObjectiveScope key){
+        openPublisher(actor,key.school());
+        // Exact current pointer only. Composite foreign keys establish the
+        // configured same-year tuple; neither snapshot text nor authors are read.
+        var selected=bind("select draft_id,published_id,revision"+POINTER_FROM,key)
+            .query(CurriculumObjectivePointer.class).optional();
+        requirePublisher(actor,key.school());
+        var current=selected.orElseThrow(CurriculumObjectivesService::notFound);
+        return new CurriculumPublicationPointer(current.draftId(),current.publishedId(),current.revision(),
+            current.publishedId()!=null&&current.revision()<MAX_REVISION);
+    }
+
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     CurriculumObjectiveReceipt setVisibility(String actor,CurriculumObjectiveScope key,SetCurriculumObjectiveVisibility input,boolean publish){
-        scope(actor,key.school());
-        require(actor,key.school(),PUBLISH);
+        openPublisher(actor,key.school());
         lock(key);
-        var old=pointer(key).orElseThrow(CurriculumObjectivesService::notFound);
-        require(actor,key.school(),PUBLISH);
-        collectContext(key);
+        requirePublisher(actor,key.school());
+        var locked=pointer(key);
+        requirePublisher(actor,key.school());
+        var old=locked.orElseThrow(CurriculumObjectivesService::notFound);
+        try{
+            collectContext(key);
+        }catch(ResponseStatusException missing){
+            requirePublisher(actor,key.school());
+            throw missing;
+        }
+        requirePublisher(actor,key.school());
         if(old.revision()!=input.expectedRevision()||old.revision()>=MAX_REVISION)throw conflict();
         UUID selected=input.snapshotId();
         if(publish){
             if(!selected.equals(old.draftId())||selected.equals(old.publishedId()))throw conflict();
             String author=bind("select author_subject from school_objective_snapshot where "+SCOPE+" and id=:snapshot",key)
                 .param("snapshot",selected).query(String.class).single();
+            requirePublisher(actor,key.school());
             if(author.equals(actor))throw conflict();
             updatePointer(key,old.revision(),"published_id=:snapshot",selected);
         }else{
             if(!selected.equals(old.publishedId()))throw conflict();
             updatePointer(key,old.revision(),"published_id=null",null);
         }
-        require(actor,key.school(),PUBLISH);
+        requirePublisher(actor,key.school());
         audit(actor,key,selected,publish?"curriculum.objectives.published":"curriculum.objectives.withdrawn");
-        return new CurriculumObjectiveReceipt(selected,old.revision()+1);
+        requirePublisher(actor,key.school());
+        var confirmed=pointer(key);
+        requirePublisher(actor,key.school());
+        var expected=new CurriculumObjectivePointer(old.draftId(),publish?selected:null,old.revision()+1);
+        if(!confirmed.equals(java.util.Optional.of(expected)))throw conflict();
+        // Snapshot records are immutable, bound by the pointer's exact
+        // composite foreign keys. Only the visibility pointer was changed.
+        return new CurriculumObjectiveReceipt(selected,expected.revision());
+    }
+
+    private void openPublisher(String actor,UUID school){
+        if(actor.codePoints().anyMatch(cp->cp==0||Character.getType(cp)==Character.SURROGATE))
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        schools.scope(school);
+        requirePublisher(actor,school);
+        SchoolModuleService.lock(db,school,MODULE,true);
+        requirePublisher(actor,school);
+    }
+
+    private void requirePublisher(String actor,UUID school){
+        boolean allowed=db.sql("""
+            select count(distinct rp.permission)=2
+            from school_membership m join school s on s.id=m.school_id and s.active
+            join membership_role mr on mr.school_id=m.school_id and mr.subject=m.subject
+            join role_permission rp on rp.school_id=mr.school_id and rp.role_id=mr.role_id
+            left join school_module_catalog mod on mod.module_key=split_part(rp.permission,'.',1)
+            left join school_module_setting setting on setting.school_id=m.school_id and setting.module_key=mod.module_key
+            where m.school_id=:school and m.subject=:actor and m.active
+                and rp.permission in ('academics.read','curriculum_objectives.publish')
+                and coalesce(setting.enabled,mod.default_enabled,true)
+            """).param("school",school).param("actor",actor).query(Boolean.class).single();
+        if(!allowed)throw forbidden();
     }
 
     private CurriculumObjectiveContext collectContext(CurriculumObjectiveScope key){

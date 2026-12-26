@@ -108,6 +108,37 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/DraftInput'
+  ? /api/v1/schools/{school}/academic-years/{year}/terms/{term}/classes/{classId}/subjects/{subject}/curriculum-objectives/publication-pointer
+  : parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/year'
+    - $ref: '#/components/parameters/term'
+    - $ref: '#/components/parameters/classId'
+    - $ref: '#/components/parameters/subject'
+    get:
+      operationId: readExactCurriculumPublicationPointer
+      description: >-
+        Current literal publish and academics.read grants and effective module required.
+        Exact selected tuple only, no draft text, authors, history or discovery.
+        canWithdraw requires a current published pointer and a nonexhausted revision;
+        this observation does not authorize a future CAS or prove delivery.
+        No query parameters or mutation.
+      responses:
+        '200':
+          description: Exact authorized no-store pointer metadata.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PublicationPointer'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '403':
+          $ref: '#/components/responses/Denied'
+        '404':
+          $ref: '#/components/responses/NotFound'
   ? /api/v1/schools/{school}/academic-years/{year}/terms/{term}/classes/{classId}/subjects/{subject}/curriculum-objectives/published
   : parameters:
     - $ref: '#/components/parameters/school'
@@ -262,6 +293,15 @@ components:
       description: Exact pointer revision/snapshot changed, caller authored the requested snapshot, or there is
         no state change. No write.
   schemas:
+    PublicationPointer:
+      type: object
+      additionalProperties: false
+      required: [draftId, publishedId, revision, canWithdraw]
+      properties:
+        draftId: {type: string, format: uuid}
+        publishedId: {type: string, format: uuid, nullable: true}
+        revision: {type: integer, format: int64, minimum: 1, maximum: 9007199254740991}
+        canWithdraw: {type: boolean}
     Capabilities:
       type: object
       additionalProperties: false

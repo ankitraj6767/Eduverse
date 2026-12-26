@@ -241,6 +241,50 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+  /api/v1/schools/{school}/my-staff-leave/requests/recorded-observation:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    post:
+      operationId: observeExactOwnStaffLeave
+      summary: Read a recorded own request by one exact previously supplied operation and payload
+      description: >-
+        Read-only POST, with no query parameters. Requires current leave.request and enabled leave
+        module for the authenticated own school member. Returns only a matching existing private
+        request with its current state/revision, including historical dates or disabled categories.
+        It never creates, reserves, changes, audits or retries a request. A missing or mismatched
+        operation/payload has the same empty 404 and is not permission to retry or proof of
+        prospective eligibility. No causal attribution or payroll/medical/provider claim.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RecordedStaffLeaveInput'
+      responses:
+        '200':
+          description: Exact authorized own recorded observation; not a write receipt
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PrivateStaffLeave'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: Empty no-store absence or mismatch; no retry permission.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
   /api/v1/schools/{school}/my-staff-leave/requests/{leave}:
     parameters:
     - $ref: '#/components/parameters/school'
@@ -623,6 +667,29 @@ components:
           description: Safe display name captured from verified identity or a neutral fallback; no
             email or actor ID.
       additionalProperties: false
+    RecordedStaffLeaveInput:
+      type: object
+      additionalProperties: false
+      required: [operationId, categoryId, startsOn, endsOn]
+      properties:
+        operationId:
+          type: string
+          format: uuid
+          pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        categoryId:
+          type: string
+          format: uuid
+          pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        startsOn:
+          type: string
+          format: date
+          pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+          description: Exact recorded school-local date, including historical dates; valid calendar date in years 0001 through 9999.
+        endsOn:
+          type: string
+          format: date
+          pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+          description: Exact recorded inclusive school-local date, including historical dates; valid calendar date in years 0001 through 9999.
     NewStaffLeave:
       type: object
       required:

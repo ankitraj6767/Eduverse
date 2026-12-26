@@ -1,15 +1,27 @@
 package com.eduverse;
 
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonToken;
+import com.fasterxml.jackson.databind.DeserializationContext;
+import com.fasterxml.jackson.databind.JsonDeserializer;
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
+import java.io.IOException;
 import java.time.LocalDate;
+import java.time.DateTimeException;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Set;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -66,6 +78,14 @@ class SchoolStaffLeave {
         var result=service.request(actor,school,input,jwt.getClaims().get("name"));
         return reply(result.created()?HttpStatus.CREATED:HttpStatus.OK,result.leave());
     }
+    @PostMapping(value=OWN+"/recorded-observation",consumes=MediaType.APPLICATION_JSON_VALUE)
+    ResponseEntity<PrivateStaffLeave> recordedObservation(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+        @RequestBody RecordedStaffLeaveInput input,HttpServletRequest request) {
+        if(request.getQueryString()!=null||!request.getParameterMap().isEmpty())
+            return ResponseEntity.badRequest().cacheControl(CacheControl.noStore()).build();
+        return service.recordedObservation(SchoolDirectory.subject(jwt),school,input.exact())
+            .map(SchoolStaffLeave::ok).orElseGet(()->ResponseEntity.notFound().cacheControl(CacheControl.noStore()).build());
+    }
     @GetMapping(OWN+"/{leave}")
     ResponseEntity<PrivateStaffLeave> own(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID leave) {
         return ok(service.own(SchoolDirectory.subject(jwt),school,leave));
@@ -108,6 +128,41 @@ record NewStaffLeaveCategory(@NotBlank @Size(max=32) String code,@NotBlank @Size
 record EditStaffLeaveCategory(@NotBlank @Size(max=120) String label,@NotNull Boolean enabled,
     @NotNull @Min(0) @Max(9007199254740990L) Long expectedRevision) {}
 record NewStaffLeave(@NotNull UUID categoryId,@NotNull LocalDate startsOn,@NotNull LocalDate endsOn,@NotNull UUID operationId) {}
+// Closed exact point input, without altering the existing request/replay wire.
+@JsonDeserialize(using=RecordedStaffLeaveInput.Decoder.class)
+record RecordedStaffLeaveInput(NewStaffLeave exact) {
+    static class Decoder extends JsonDeserializer<RecordedStaffLeaveInput> {
+        @Override public RecordedStaffLeaveInput deserialize(JsonParser p,DeserializationContext ctx)throws IOException {
+            if(!p.isExpectedStartObjectToken())return invalid(ctx);
+            Map<String,String> values=new HashMap<>();
+            while(p.nextToken()==JsonToken.FIELD_NAME){
+                String key=p.currentName();
+                if(!Set.of("operationId","categoryId","startsOn","endsOn").contains(key)||values.containsKey(key)||
+                    p.nextToken()!=JsonToken.VALUE_STRING||p.getTextLength()>36)return invalid(ctx);
+                values.put(key,p.getText());
+            }
+            if(p.currentToken()!=JsonToken.END_OBJECT||values.size()!=4||p.nextToken()!=null)return invalid(ctx);
+            try{
+                return new RecordedStaffLeaveInput(new NewStaffLeave(uuid(values.get("categoryId")),
+                    date(values.get("startsOn")),date(values.get("endsOn")),uuid(values.get("operationId"))));
+            }catch(IllegalArgumentException|DateTimeException malformed){return invalid(ctx);}
+        }
+        private static UUID uuid(String value){
+            UUID id=UUID.fromString(value);
+            if(!id.toString().equals(value))throw new IllegalArgumentException();
+            return id;
+        }
+        private static LocalDate date(String value){
+            if(!value.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}"))throw new IllegalArgumentException();
+            LocalDate day=LocalDate.parse(value);
+            if(day.getYear()<1||day.getYear()>9999)throw new IllegalArgumentException();
+            return day;
+        }
+        private static RecordedStaffLeaveInput invalid(DeserializationContext ctx)throws IOException{
+            return ctx.reportInputMismatch(RecordedStaffLeaveInput.class,"Expected exact recorded staff leave fields");
+        }
+    }
+}
 record StaffLeaveRevision(@NotNull @Min(0) @Max(9007199254740990L) Long expectedRevision) {}
 record StaffLeaveDecisionInput(@NotNull StaffLeaveDecision decision,@NotNull @Min(0) @Max(9007199254740990L) Long expectedRevision) {}
 
@@ -184,13 +239,36 @@ class StaffLeaveService {
         active(actor,school,REQUEST);
         return ownItem(actor,school,id);
     }
-    @Transactional
+    @Transactional(readOnly=true,isolation=Isolation.READ_COMMITTED)
+    Optional<PrivateStaffLeave> recordedObservation(String actor,UUID school,NewStaffLeave input){
+        if(actor==null||actor.isBlank()||actor.length()>255||
+            actor.codePoints().anyMatch(cp->cp==0||Character.getType(cp)==Character.SURROGATE))
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        active(actor,school,REQUEST);
+        // Same person key as the existing request/withdraw/review writer.
+        // Shared mode observes committed state without reserving or creating it.
+        personLock(school,actor,true);
+        schools.require(actor,school,REQUEST);
+        var row=db.sql("select "+FIELDS+LEAVE+OWN+"""
+             and operation_id=:operation and category_id=:category and starts_on=:from and ends_on=:to
+            """).param("school",school).param("actor",actor).param("operation",input.operationId())
+            .param("category",input.categoryId()).param("from",input.startsOn()).param("to",input.endsOn())
+            .query(PrivateStaffLeave.class).optional();
+        schools.require(actor,school,REQUEST);
+        // Absence and mismatched inputs are deliberately indistinguishable.
+        // No current eligibility, category status, or permission to retry.
+        return row;
+    }
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     ProposedStaffLeave request(String actor,UUID school,NewStaffLeave input,Object name) {
         active(actor,school,REQUEST);
         personLock(school,actor);
         schools.require(actor,school,REQUEST);
         var prior=replay(actor,school,input);
-        if(prior.isPresent())return new ProposedStaffLeave(prior.get(),false);
+        if(prior.isPresent()){
+            schools.require(actor,school,REQUEST);
+            return new ProposedStaffLeave(prior.get(),false);
+        }
         var category=exact(db.sql("select label"+CATEGORIES+" and id=:id and enabled for share"),school,input.categoryId())
             .query(String.class).optional().orElseThrow(StaffLeaveService::notFound);
         schools.require(actor,school,REQUEST);
@@ -210,7 +288,13 @@ class StaffLeaveService {
             """),school,id).param("actor",actor).param("staffLabel",staffName(actor,name)).param("operation",input.operationId())
             .param("category",input.categoryId()).param("label",category).param("from",from).param("to",to).update();
         audit(actor,school,id,"leave.request.created");
-        return new ProposedStaffLeave(ownItem(actor,school,id),true);
+        schools.require(actor,school,REQUEST);
+        var saved=replay(actor,school,input).orElseThrow(StaffLeaveService::conflict);
+        schools.require(actor,school,REQUEST);
+        if(!saved.id().equals(id)||!saved.categoryId().equals(input.categoryId())||
+            !saved.categoryLabel().equals(category)||!saved.startsOn().equals(from)||!saved.endsOn().equals(to)||
+            !saved.state().equals("PENDING")||saved.revision()!=0)throw conflict();
+        return new ProposedStaffLeave(saved,true);
     }
     @Transactional
     PrivateStaffLeave withdraw(String actor,UUID school,UUID id,long expected) {
@@ -345,8 +429,9 @@ class StaffLeaveService {
         schools.scope(school);
         SchoolModuleService.lock(db,school,"leave",true);
     }
-    private void personLock(UUID school,String actor) {
-        db.sql("select 1 from (select pg_advisory_xact_lock(hashtextextended(:key,0))) l")
+    private void personLock(UUID school,String actor) {personLock(school,actor,false);}
+    private void personLock(UUID school,String actor,boolean shared) {
+        db.sql("select 1 from (select "+(shared?"pg_advisory_xact_lock_shared":"pg_advisory_xact_lock")+"(hashtextextended(:key,0))) l")
             .param("key","eduverse:leave:"+school+":"+actor).query(Integer.class).single();
     }
     private JdbcClient.StatementSpec page(String sql,UUID school,int limit,UUID after) {

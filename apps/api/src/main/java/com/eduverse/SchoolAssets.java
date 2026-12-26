@@ -258,17 +258,32 @@ class SchoolAssetService {
         audit(actor,school,saved.id(),category,"inventory.assets.registered",null);
         return saved;
     }
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     AssetWriteReceipt rename(String actor,UUID school,UUID category,UUID id,RenameSchoolAsset input) {
-        access(actor,school,MANAGE);
-        var row=lock(school,category,id,true);
+        schools.scope(school);
         schools.require(actor,school,MANAGE);
+        access(actor,school,MANAGE);
+        // Keep the existing nonretired CAS, but own the exact immutable
+        // recorded asset basis while the label correction and its audit settle.
+        var locked=asset(db.sql("select "+ASSET_FIELDS+ASSET_SCOPE+" and id=:asset for update"),school,category,id)
+            .query(SchoolAsset.class).optional();
+        schools.require(actor,school,MANAGE);
+        var row=locked.orElseThrow(SchoolAssetService::notFound);
         if(row.revision()!=input.expectedRevision()||row.state().equals("RETIRED"))throw conflict();
+        var normalized=label(input.label());
         var saved=asset(db.sql("""
             update school_asset set label=:label,revision=revision+1 where school_id=:school and category_id=:category and id=:asset
               returning id,revision
-            """),school,category,id).param("label",label(input.label())).query(AssetWriteReceipt.class).single();
+            """),school,category,id).param("label",normalized).query(AssetWriteReceipt.class).single();
+        schools.require(actor,school,MANAGE);
         audit(actor,school,id,category,"inventory.assets.renamed",null);
+        schools.require(actor,school,MANAGE);
+        var point=asset(db.sql("select "+ASSET_FIELDS+ASSET_SCOPE+" and id=:asset"),school,category,id)
+            .query(SchoolAsset.class).optional();
+        schools.require(actor,school,MANAGE);
+        var expected=new SchoolAsset(row.id(),row.categoryId(),row.tag(),normalized,row.categoryLabel(),
+            row.state(),row.registeredOn(),row.revision()+1);
+        if(!saved.id().equals(id)||saved.revision()!=expected.revision()||!point.equals(Optional.of(expected)))throw conflict();
         return saved;
     }
     @Transactional(isolation=Isolation.READ_COMMITTED)
