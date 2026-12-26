@@ -1,13 +1,12 @@
 {
   "version": 1,
   "lane": "flutter",
-  "base": "926488a73265b9fa6d0f094630e31a12648674c7",
-  "candidate": "34767ff60c3438a321fa0b4d4630d5e5cb3d15f7",
-  "tree": "802c7211ae888f6357c094df97e029c178ec1e2e",
+  "base": "ca6c1d606e44e486c484b75be7761c5a9b2a4222",
+  "candidate": "a0dd3aea71fd25619bb66b5a8fff0a30e022e2c7",
+  "tree": "8f0006465f02a83d785f086f3a0d5ba7e944af89",
   "paths": [
-    "apps/mobile/lib/features/workspace/data/reviewed_operational_template_configuration.dart",
-    "apps/mobile/lib/features/workspace/presentation/operational_checklists_view.dart",
-    "apps/mobile/test/operational_checklists_test.dart",
-    "apps/mobile/test/reviewed_operational_template_configuration_test.dart"
+    "apps/mobile/lib/features/workspace/data/private_academic_programs_draft.dart",
+    "apps/mobile/lib/features/workspace/presentation/private_academic_programs_draft_view.dart",
+    "apps/mobile/test/private_academic_programs_draft_test.dart"
   ]
 }
