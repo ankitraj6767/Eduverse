@@ -1,12 +1,13 @@
 {
   "version": 1,
   "lane": "web",
-  "base": "c8fb3c1eb7bd161d0245712c4956ed18dd3f97f5",
-  "candidate": "6fa7d80df4238464cf3a12c1e1c056b5acbdac89",
-  "tree": "674ec332f1d1cf1472bd11478f4d28212bdecc3d",
+  "base": "f6501a8810c88ece9f5db1269ca759b190aaa46b",
+  "candidate": "21761b17b3f03f879eab2a86639163223e27ef21",
+  "tree": "46165ec4d86d9d78c2c3b6ef85893c5e26e94fe2",
   "paths": [
-    "apps/web/app/workspace/[schoolId]/my-classes/activity-log/page.tsx",
     "apps/web/app/workspace/[schoolId]/my-classes/activity-log/participation/page.tsx",
+    "apps/web/app/workspace/[schoolId]/my-classes/activity-log/participation/record-actions.ts",
+    "apps/web/app/workspace/[schoolId]/my-classes/activity-log/participation/record-controls.tsx",
     "apps/web/lib/class-participation-api.ts",
     "apps/web/lib/class-participation-contracts.ts",
     "apps/web/lib/class-participation-ticket.ts",
