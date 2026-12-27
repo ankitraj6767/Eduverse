@@ -35,6 +35,5 @@ export async function exactOwnLibraryLoan(token: string, school: string, target:
 export async function exactLinkedMemberLibraryLoan(token: string, school: string, child: string, target: string) {
   const path = linkedMemberLoanPointPath(z.uuid().parse(school), z.uuid().parse(child), target);
   if (path === null) return null;
-  const record = await readLinkedMemberLoanPoint(await response(path, token), target);
-  return record === null ? null : memberLibraryLoanSchema.parse(record);
+  return memberLibraryLoanSchema.parse(await readLinkedMemberLoanPoint(await response(path, token), target));
 }

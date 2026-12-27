@@ -1359,6 +1359,25 @@ const requestHandler = async (request, response) => {
     if (memberLoanMode === 'point-open') row.returnedOn = null;
     return json(memberLoanMode === 'point-partial' ? 206 : 200, row);
   }
+  const linkedLoanPoint = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-library\/loans\/children\/([0-9a-f-]{36})\/([0-9a-f-]{36})$/);
+  if (linkedLoanPoint && memberLoanMode !== null) {
+    const [, tenant, child, target] = linkedLoanPoint;
+    if (request.method !== 'GET' || path.search !== '') return json(405, {});
+    memberLoanCalls.push({ child, point: target });
+    response.setHeader('Cache-Control', 'no-store');
+    const found = memberLoanRows.find((row) => row.cursor === target);
+    if (tenant !== school || memberLibraryEnabled !== true || memberLoanMode === 'backend-revoked' ||
+        request.headers.authorization !== 'Bearer ' + familyAccessToken || child !== fixtureStudentId || !familyReportLinked || !found) {
+      response.writeHead(404);
+      response.end();
+      return;
+    }
+    const { cursor, title, author, issuedOn, dueOn, returnedOn } = found;
+    const row = { cursor, title, author, issuedOn, dueOn, returnedOn };
+    if (memberLoanMode === 'point-partial') response.setHeader('Content-Range', 'bytes 0-12/100');
+    if (memberLoanMode === 'point-open') row.returnedOn = null;
+    return json(memberLoanMode === 'point-partial' ? 206 : 200, row);
+  }
   const memberLoan = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-library\/loans(?:\/children\/([0-9a-f-]+))?$/);
   if (memberLoan && memberLoanMode !== null) {
     const [, tenant, child] = memberLoan;

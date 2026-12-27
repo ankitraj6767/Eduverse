@@ -16,17 +16,52 @@ const api='/api/v1/schools/'+school, list=api+'/my-library/loans', childList=lis
 const app='/workspace/'+school+'/my-library/loans';
 const auth='/api/v1/me/schools', caps=api+'/my-library/capability';
 const links=api+'/my-children?limit=25&after='+childAfter;
-const point=childList+'?limit=1&after='+id(10).slice(0,-2)+'0f';
+const point=childList+'/'+loan;
 const denial=new Error('synthetic not found');
 const recorded={cursor:loan,title:'Selected synthetic loan',author:null,issuedOn:'2026-11-01',dueOn:'2026-11-21',returnedOn:'2026-11-17'};
 const selection={child,childAfter,after:before};
 const selectedUrl=app+'/'+loan+'?'+new URLSearchParams(selection);
 const history=app+'?'+new URLSearchParams({view:'children',...selection});
 
-test('bounded linked loan seek handles a UUID field boundary and minimum without broad fallback', () => {
+test('linked loan point selects exact school, child and raw loan UUID without any history seek or fallback', () => {
   const boundary='878319f7-0dc6-4608-a000-000000000000';
-  assert.equal(memberPoint.linkedMemberLoanPointPath(school,child,boundary),childList+'?limit=1&after=878319f7-0dc6-4608-9fff-ffffffffffff');
-  assert.equal(memberPoint.linkedMemberLoanPointPath(school,child,'00000000-0000-0000-0000-000000000000'),childList+'?limit=1');
+  assert.equal(memberPoint.linkedMemberLoanPointPath(school,child,boundary),childList+'/'+boundary);
+  const zero='00000000-0000-0000-0000-000000000000';
+  assert.equal(memberPoint.linkedMemberLoanPointPath(school,child,zero),childList+'/'+zero);
+  for(const invalid of ['',loan.toUpperCase(),loan+'/other',loan+'?limit=1',loan+'\n','../'+loan]){
+    assert.equal(memberPoint.linkedMemberLoanPointPath(invalid,child,loan),null);
+    assert.equal(memberPoint.linkedMemberLoanPointPath(school,invalid,loan),null);
+    assert.equal(memberPoint.linkedMemberLoanPointPath(school,child,invalid),null);
+  }
+});
+
+test('native linked loan point refuses old list frames, nearby rows and extra private fields',async()=>{
+  const headers={'Cache-Control':'no-store'};
+  assert.deepEqual(await memberPoint.readLinkedMemberLoanPoint(Response.json(recorded,{headers}),loan),recorded);
+  const open={...recorded,returnedOn:null};
+  assert.deepEqual(await memberPoint.readLinkedMemberLoanPoint(Response.json(open,{headers}),loan),open);
+  const {returnedOn,...missing}=recorded;
+  assert.equal(returnedOn,recorded.returnedOn);
+  for(const bad of [[],[recorded],null,{...recorded,cursor:id(11)},missing,{...recorded,studentId:child},{...recorded,borrower:'private'}]){
+    await assert.rejects(()=>memberPoint.readLinkedMemberLoanPoint(Response.json(bad,{headers}),loan));
+  }
+});
+test('native linked loan point preserves exact private bounded framing and rejects malformed bytes',async()=>{
+  const headers={'Cache-Control':'no-store','Content-Type':'application/json'};
+  const raw=JSON.stringify(recorded);
+  for(const bad of [
+    new Response(null,{status:404,headers}),
+    new Response(raw,{status:206,headers}),
+    new Response(raw,{headers:{...headers,'Content-Range':'0-1/2'}}),
+    new Response(raw,{headers:{...headers,'Cache-Control':'public, no-store'}}),
+    new Response(raw,{headers:{'Content-Type':'application/json'}}),
+    new Response(new Uint8Array([0xff]),{headers}),
+    new Response('{',{headers}),
+  ])await assert.rejects(()=>memberPoint.readLinkedMemberLoanPoint(bad,loan));
+  let cancelled=false;
+  const stream=new ReadableStream<Uint8Array>({start(c){c.enqueue(new Uint8Array(4097).fill(32));},cancel(){cancelled=true;}});
+  await assert.rejects(()=>memberPoint.readLinkedMemberLoanPoint(new Response(stream,{headers}),loan));
+  assert.equal(cancelled,true);
 });
 
 function setup({learner=false}:{learner?:boolean}={}) {
@@ -76,9 +111,12 @@ function setup({learner=false}:{learner?:boolean}={}) {
     assert.ok(!learner);
     assert.equal(path,point);
     if(mode==='native-denied')return new Response(null,{status:404});
-    return json(mode==='empty'?[]:mode==='nearby'?[{...recorded,cursor:id(11),title:'No sibling or next loan'}]:
-      [mode==='open'?{...recorded,returnedOn:null}:recorded],
-      mode==='partial'?{status:206}: mode==='range'?{headers:{'Content-Range':'bytes 0-100/*'}}:{});
+    if(mode==='native-busy')return new Response(null,{status:503});
+    if(mode==='native-timeout')throw new DOMException('Synthetic point timeout','TimeoutError');
+    return json(mode==='empty'?[]:mode==='legacy-list'?[recorded]:mode==='nearby'?{...recorded,cursor:id(11),title:'No sibling or next loan'}:
+      mode==='open'?{...recorded,returnedOn:null}:recorded,
+      mode==='partial'?{status:206}: mode==='range'?{headers:{'Content-Range':'bytes 0-100/*'}}:
+      mode==='public-cache'?{headers:{'Cache-Control':'public'}}:{});
   };
   const modules=new Map<string,Record<string,unknown>>();
   function load(file:string):Record<string,unknown>{
@@ -136,7 +174,7 @@ test('ordinary guardian opens a selected row and sees only a freshly recorded re
 
 test('missing, nearby, partial or ranged exact result stays unavailable; only the original selection can be retried',async()=>{
   const web=setup();
-  for(const mode of ['empty','nearby','partial','range','partial-link']){
+  for(const mode of ['empty','legacy-list','nearby','partial','range','public-cache','native-busy','native-timeout','partial-link']){
     web.set(mode);
     const html=await web.point();
     assert.match(html,/Loan status unavailable/);
@@ -241,4 +279,19 @@ test('guardian history hides both rows and empty claims when the exact link cann
   assert.match(restored,/Loans for Selected child/);
   assert.ok(restored.includes('href="'+escaped(selectedUrl)+'"'));
   assert.deepEqual(web.calls,[auth,caps,links,exactPage,links]);
+});
+
+test('failed exact native linked point never retries a list or another child and a deliberate recheck uses only the point',async()=>{
+  const web=setup();
+  for(const mode of ['native-busy','native-timeout','legacy-list','public-cache']){
+    web.set(mode);const html=await web.point();
+    assert.match(html,/Loan status unavailable/);
+    assert.ok(html.includes('href="'+escaped(history)+'"'));
+    assert.ok(html.includes('href="'+escaped(selectedUrl)+'"'));
+    assert.deepEqual(web.calls,[auth,caps,links,point]);
+    web.set('whole');
+    const detail=await web.point();
+    assert.match(detail,/Selected synthetic loan/);
+    assert.deepEqual(web.calls,[auth,caps,links,point,links]);
+  }
 });

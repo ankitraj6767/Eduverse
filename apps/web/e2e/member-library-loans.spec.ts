@@ -69,8 +69,16 @@ test('one linked child must be explicitly chosen before private loan pages, and 
     await request.post(trace, { data: { mode: 'backend-revoked' } });
     expect((await page.goto(point))?.status()).toBe(404);
     await expect(page.getByText('No return recorded', { exact: true })).toHaveCount(0);
-    expect((await (await request.get(trace)).json()).at(-1)).toEqual({ child, after: cursor, limit: 1 });
+    expect((await (await request.get(trace)).json()).at(-1)).toEqual({ child, point: pointId });
     await request.post(trace, { data: { mode: 'normal' } });
+    const exact = await page.goto(point);
+    expect(exact?.status()).toBe(200);
+    expect(exact?.headers()['cache-control']).toContain('no-store');
+    const selectedLoan = page.getByRole('region', { name: 'Guardian loan volume 25' });
+    await expect(selectedLoan.getByText('No return recorded', { exact: true })).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Back to this child’s loans' })).toHaveAttribute('href', childPage(child) + '&after=' + cursor);
+    expect(await page.content()).not.toContain('fixture-staff-loan-sensitive');
+    expect((await (await request.get(trace)).json()).at(-1)).toEqual({ child, point: pointId });
     const response = await page.goto(childPage(child));
     expect(response?.headers()['cache-control']).toContain('no-store');
     await request.post(trace, { data: { mode: 'backend-revoked' } });
