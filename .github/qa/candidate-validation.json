@@ -1,9 +1,9 @@
 {
   "version": 1,
   "lane": "web",
-  "base": "1c359a61a01eace8e7005356290ab7b1d0b7a408",
-  "candidate": "5cd1608a09ec42115789df5b1d23a01f8b5ad207",
-  "tree": "432ae7141a3f63b781483048c4c102995c07d763",
+  "base": "49e3678ab85c93328a3a9694a94b99dd6ed13eec",
+  "candidate": "457890bf6787ca0c7231eb44e3cbc04eac118db2",
+  "tree": "c9e1a3879ce6956217b425e327c213b2e1127adf",
   "paths": [
     "apps/web/app/workspace/[schoolId]/my-classes/conference-schedule/page.tsx",
     "apps/web/app/workspace/[schoolId]/my-classes/conference-schedule/retained-guard.tsx",
@@ -15,6 +15,7 @@
     "apps/web/lib/own-assigned-conference-api.ts",
     "apps/web/lib/own-assigned-conference-contracts.ts",
     "apps/web/lib/school-setup-review-api.ts",
+    "apps/web/test/attendance-policy-degrade.test.ts",
     "apps/web/test/operational-follow-up-return.test.ts",
     "apps/web/test/operational-follow-ups-read.test.ts",
     "apps/web/test/own-assigned-conference.test.ts",
