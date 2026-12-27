@@ -21,13 +21,14 @@ import 'my_children_test.dart'
         membershipPath,
         otherMember;
 import 'workspace_directory_test.dart' show DirectoryAdapter, failure, schoolId;
-import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now;
+import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now, issued;
 
 const _root = '/api/v1/schools/$schoolId/my-certificates';
 const _cap = '$_root/capabilities';
 const _student = '/api/v1/schools/$schoolId/my-student';
 String _id(int n) => '25faf405-46c1-4d93-835f-${n.toString().padLeft(12, '0')}';
 String _linked(int number) => '$_root/children/${child(number)['studentId']}';
+String _childPoint(int number) => '$childrenPath/${child(number)['studentId']}';
 String _detail(int n, {int? child}) =>
     '${child == null ? _root : _linked(child)}/${_id(n)}';
 
@@ -49,6 +50,8 @@ Map<String, Object?> _certificate(int n) => {
   _cap => (200, {'enabled': true, 'pdfAvailable': true}),
   _student => (200, {'displayName': 'Synthetic student'}),
   childrenPath => (200, [child(1), child(2)]),
+  _ when r.path == _childPoint(1) => (200, child(1)),
+  _ when r.path == _childPoint(51) => (200, child(51)),
   _root => (200, [_certificate(1)]),
   _ when r.path == _linked(1) => (200, [_certificate(1)]),
   _ when r.path == _detail(1) || r.path == _detail(1, child: 1) => (
@@ -59,9 +62,10 @@ Map<String, Object?> _certificate(int n) => {
 };
 
 class _CertificateAdapter extends DirectoryAdapter {
-  _CertificateAdapter(super.reply, {this.headers});
+  _CertificateAdapter(super.reply, {this.headers, this.raw});
 
   final Map<String, List<String>> Function(RequestOptions)? headers;
+  final String? Function(RequestOptions)? raw;
 
   @override
   Future<ResponseBody> fetch(
@@ -72,7 +76,7 @@ class _CertificateAdapter extends DirectoryAdapter {
     requests.add(options);
     final (status, result) = await reply(options);
     return ResponseBody.fromString(
-      result == null ? '' : jsonEncode(result),
+      raw?.call(options) ?? (result == null ? '' : jsonEncode(result)),
       status,
       headers:
           headers?.call(options) ??
@@ -86,12 +90,14 @@ class _CertificateAdapter extends DirectoryAdapter {
 
 void main() {
   late WorkspaceSession session;
+  late FakeAuth auth;
   late Dio dio;
   late SchoolDirectory directory;
   final school = SchoolMembership.fromJson(activeMember);
 
   setUp(() {
-    session = WorkspaceSession(FakeAuth(), MemoryVault(), now: () => now);
+    auth = FakeAuth();
+    session = WorkspaceSession(auth, MemoryVault(), now: () => now);
     dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'));
     directory = SchoolDirectory(dio, session);
   });
@@ -615,6 +621,7 @@ void main() {
       final exact = _detail(51, child: 1);
       final adapter = _CertificateAdapter((r) {
         if (r.path == childrenPath && revoked) return (200, [child(2)]);
+        if (r.path == _childPoint(1) && revoked) return (404, null);
         if (r.path == _linked(1)) {
           return r.queryParameters['after'] == null
               ? (200, List.generate(50, (i) => _certificate(i + 1)))
@@ -862,4 +869,158 @@ void main() {
       );
     },
   );
+
+  test('selected later-page certificate detail uses one final child point despite page shift', () async {
+    var afterDetail = false;
+    final exact = _detail(1, child: 51);
+    final adapter = _CertificateAdapter((r) {
+      if (r.path == childrenPath) {
+        if (r.queryParameters['after'] == null) return (200, fullPage());
+        return (200, [afterDetail ? child(52) : child(51)]);
+      }
+      if (r.path == _linked(51)) return (200, [_certificate(1)]);
+      if (r.path == exact) {
+        afterDetail = true;
+        return (200, _certificate(1));
+      }
+      if (r.path == _childPoint(51)) {
+        return (200, {...child(51), 'displayName': 'Different current proof name'});
+      }
+      return _standard(r);
+    });
+    dio.httpClientAdapter = adapter;
+    await signIn();
+    final access = await directory.certificateAccess(school);
+    final first = await directory.certificateChildren(school, access);
+    final linked = (await directory.certificateChildren(
+      school, access, after: first.next,
+    )).children.single;
+    final listed = (await directory.memberCertificates(school, access, child: linked)).certificates.single;
+    final before = adapter.requests.length;
+    final result = await directory.memberCertificateDetail(
+      school, access, listed, child: linked,
+    );
+    expect(result.reference, 'BONA-2028/1');
+    expect(result.studentLabel, 'Verified captured learner');
+    final trace = adapter.requests.skip(before).toList();
+    expect(trace.map((r) => r.path), [
+      _cap, childrenPath, exact, _cap, _childPoint(51),
+    ]);
+    expect(trace[1].queryParameters, {
+      'limit': 50, 'after': child(50)['studentId'],
+    });
+    expect(trace.last.queryParameters, isEmpty);
+    expect(trace.last.data, isNull);
+    expect(trace.last.responseType, ResponseType.stream);
+    expect(trace.last.followRedirects, isFalse);
+    expect(trace.last.headers['Authorization'], 'Bearer access-initial');
+    expect(trace.last.headers['Cache-Control'], 'no-store');
+    expect(trace.every((r) => r.method == 'GET'), isTrue);
+    expect(adapter.requests.where((r) => r.path == _childPoint(52)), isEmpty);
+  });
+
+  test('late exact child point rejects revoked, mismatched, partial, cached and malformed proofs', () async {
+    dio.httpClientAdapter = _CertificateAdapter(_standard);
+    await signIn();
+    final access = await directory.certificateAccess(school);
+    final linked = (await directory.certificateChildren(school, access)).children.first;
+    final listed = (await directory.memberCertificates(school, access, child: linked)).certificates.single;
+    final point = _childPoint(1);
+    final exact = _detail(1, child: 1);
+    const normal = {'content-type': ['application/json'], 'cache-control': ['no-store']};
+    final variants = <({int status, Object? body, Map<String,List<String>> headers, String? raw})>[
+      (status: 403, body: null, headers: normal, raw: null),
+      (status: 404, body: null, headers: normal, raw: null),
+      (status: 206, body: child(1), headers: normal, raw: null),
+      (status: 200, body: child(2), headers: normal, raw: null),
+      (status: 200, body: {...child(1), 'extra':'private marker'}, headers: normal, raw: null),
+      (status: 200, body: child(1), headers: {...normal,'content-range':['items 0-0/2']}, raw: null),
+      (status: 200, body: child(1), headers: {'content-type':['application/json']}, raw: null),
+      (status: 200, body: child(1), headers: {...normal,'cache-control':['no-store, max-age=0']}, raw: null),
+      (status: 200, body: child(1), headers: {...normal,'content-type':['text/plain']}, raw: null),
+      (status: 200, body: null, headers: normal, raw: '{"studentId":"${child(1)['studentId']}","displayName":"One","displayName":"Two"}'),
+      (status: 200, body: null, headers: normal, raw: ' ' * 4097),
+    ];
+    for (final variant in variants) {
+      final adapter = _CertificateAdapter(
+        (r) => r.path == point ? (variant.status, variant.body) : _standard(r),
+        headers: (r) => r.path == point ? variant.headers : normal,
+        raw: (r) => r.path == point ? variant.raw : null,
+      );
+      dio.httpClientAdapter = adapter;
+      await expectLater(
+        directory.memberCertificateDetail(school, access, listed, child: linked),
+        throwsA(isA<DirectoryFailure>()),
+      );
+      expect(adapter.requests.map((r) => r.path), [
+        _cap, childrenPath, exact, _cap, point,
+      ]);
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+    }
+  });
+
+  test('held exact child point cancels only its owned transport on bearer rotation', () async {
+    auth.onRefresh = (_) => issued('rotated', expires: 600);
+    final entered = Completer<void>(), finish = Completer<void>();
+    final point = _childPoint(1);
+    final adapter = _CertificateAdapter((r) async {
+      if (r.path == point) {
+        entered.complete();
+        await finish.future;
+        return (200, child(1));
+      }
+      return _standard(r);
+    });
+    dio.httpClientAdapter = adapter;
+    await signIn();
+    final access = await directory.certificateAccess(school);
+    final linked = (await directory.certificateChildren(school, access)).children.first;
+    final listed = (await directory.memberCertificates(school, access, child: linked)).certificates.single;
+    final lease = await session.access(), caller = CancelToken();
+    final pending = directory.memberCertificateDetail(
+      school, access, listed, child: linked, cancel: caller,
+    );
+    final rejected = expectLater(pending, throwsA(isA<DirectoryFailure>()));
+    await entered.future;
+    final request = adapter.requests.singleWhere((r) => r.path == point);
+    final count = adapter.requests.length;
+    try {
+      await session.access(rejected: lease);
+      await rejected.timeout(const Duration(seconds: 2));
+      expect(request.cancelToken?.isCancelled, isTrue);
+      expect(caller.isCancelled, isFalse);
+    } finally {
+      finish.complete();
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(adapter.requests, hasLength(count));
+    expect(caller.isCancelled, isFalse);
+  });
+
+  testWidgets('lock during exact child point never reveals captured certificate', (tester) async {
+    final pending = Completer<(int, Object?)>();
+    final point = _childPoint(1);
+    final adapter = _CertificateAdapter((r) => r.path == point ? pending.future : _standard(r));
+    await open(tester, adapter);
+    await tapList(tester, 'Linked child’s certificates');
+    await tapList(tester, 'Linked child 1');
+    await tapList(tester, 'Bonafide · BONA-2028/1', settle: false);
+    for (var i = 0; i < 40 && !adapter.requests.any((r) => r.path == point); i++) {
+      await tester.pump(const Duration(milliseconds: 25));
+    }
+    final request = adapter.requests.singleWhere((r) => r.path == point);
+    expect(find.text('Captured school name'), findsNothing);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pumpAndSettle();
+    expect(request.cancelToken?.isCancelled, isTrue);
+    pending.complete((200, child(1)));
+    await tester.pumpAndSettle();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.text('Captured school name'), findsNothing);
+    expect(find.textContaining('Verified captured learner'), findsNothing);
+    expect(adapter.requests.where((r) => r.path == point), hasLength(1));
+    expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+  });
+
 }

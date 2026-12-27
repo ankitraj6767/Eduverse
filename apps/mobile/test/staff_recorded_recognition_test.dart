@@ -15,7 +15,7 @@ import 'package:material_ui/material_ui.dart'
 import 'class_roster_test.dart' show studentAt;
 import 'my_children_test.dart' show activeMember, membershipPath, otherMember;
 import 'workspace_directory_test.dart' show schoolId;
-import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now;
+import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now, issued;
 
 const _views = 'View recorded recognition';
 const _root = '/api/v1/schools/$schoolId';
@@ -28,6 +28,11 @@ const _title = 'Synthetic school service';
 const _day = '2028-02-29';
 String _id(int i) => '10274131-70d2-43c0-9c66-${i.toString().padLeft(12, '0')}';
 final _exact = '$_list/${_id(1)}';
+final _draftContext='$_list/draft-context';
+const _draftGrant='recognition.draft';
+const _checkPlacement='Check current recognition draft placement';
+Map<String,Object?> _currentPlacement(int n)=>{'academicYearId':_id(n),'academicYearLabel':'Fictional year $n',
+  'classLabel':'Fictional current class $n','section':'A'};
 
 Map<String, Object?> _record(
   int n, {
@@ -58,7 +63,12 @@ class _Fixture implements HttpClientAdapter {
   bool range = false;
   bool routeMismatch = false;
   int listStatus = 200;
-  Future<void> Function()? pending;
+  Future<void> Function()? pending,contextPending;
+  bool denyDraft=false,contextNoStore=true,peerDraftGrant=false;
+  int contextStatus=200;
+  String schoolToday=_day;
+  Object? contextPayload={'placements':[_currentPlacement(80)]};
+  String? contextRaw;
 
   @override
   Future<ResponseBody> fetch(
@@ -69,12 +79,17 @@ class _Fixture implements HttpClientAdapter {
     requests.add(request);
     final path = request.path;
     final isRecord = path.startsWith('$_list/');
-    if (isRecord) await pending?.call();
+    if(path==_draftContext){
+      await contextPending?.call();
+    }else if (isRecord){
+      await pending?.call();
+    }
     final (code, payload) = switch (path) {
       membershipPath => (
         200,
         [
           {...activeMember, 'permissions': grants},
+          if(peerDraftGrant){...otherMember,'permissions':[..._grants,_draftGrant]},
         ],
       ),
       _students => (200, [studentAt(1)]),
@@ -82,10 +97,10 @@ class _Fixture implements HttpClientAdapter {
         200,
         {
           'canRead': !denyRead,
-          'canDraft': false,
+          'canDraft': !denyDraft&&grants.contains(_draftGrant),
           'canReview': false,
           'canPublish': false,
-          'schoolToday': _day,
+          'schoolToday': schoolToday,
           'titleGuidance': 'Use one positive title.',
         },
       ),
@@ -93,6 +108,7 @@ class _Fixture implements HttpClientAdapter {
         listStatus,
         request.queryParameters.containsKey('after') ? laterRows : rows,
       ),
+      _ when path==_draftContext => (contextStatus,contextPayload),
       _ when isRecord => (
         200,
         routeMismatch ? {...exact, 'id': _id(2)} : exact,
@@ -100,11 +116,11 @@ class _Fixture implements HttpClientAdapter {
       _ => (404, null),
     };
     return ResponseBody.fromString(
-      jsonEncode(payload),
+      path==_draftContext&&contextRaw!=null?contextRaw!:jsonEncode(payload),
       code,
       headers: {
         Headers.contentTypeHeader: ['application/json'],
-        'cache-control': ['no-store'],
+        if(path!=_draftContext||contextNoStore)'cache-control': ['no-store'],
         if (isRecord && range) 'Content-Range': ['bytes 0-9/500'],
       },
     );
@@ -123,7 +139,7 @@ void main() {
     'permissions': _grants,
   });
   setUp(() {
-    session = WorkspaceSession(FakeAuth(), MemoryVault(), now: () => now);
+    session = WorkspaceSession(FakeAuth()..onRefresh=(_)=>issued('rotated',expires:600), MemoryVault(), now: () => now);
     dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'));
     directory = SchoolDirectory(dio, session);
   });
@@ -376,4 +392,175 @@ void main() {
     expect(find.text('Service · Approved'), findsNothing);
     expect(fixture.requests.where((r) => r.path == _exact), hasLength(1));
   });
+
+  final drafter=SchoolMembership.fromJson({...activeMember,'permissions':[..._grants,_draftGrant]});
+  Future<StaffRecognitionStudent> contextStudent(SchoolMembership member)async=>
+    (await directory.currentStudentDirectory(member,cancel:CancelToken())).students.single.recognitionStudent!;
+
+  test('draft placement context checks only the known student and returns bounded minimized rows',()async{
+    final fixture=_Fixture()..grants=[..._grants,_draftGrant];
+    await start(fixture);
+    final selected=await contextStudent(drafter),lease=await session.access();
+    Future<RecognitionDraftPlacementReview> read()=>directory.readRecognitionDraftPlacement(drafter,selected,lease,cancel:CancelToken());
+    final first=await read();
+    expect(first.schoolToday.toIso8601String().split('T').first,_day);
+    expect(first.placements,[(year:'Fictional year 80',classLabel:'Fictional current class 80',section:'A')]);
+    fixture.contextPayload={'placements':[]};
+    expect((await read()).placements,isEmpty);
+    fixture.contextPayload={'placements':[for(var i=1;i<=20;i++)_currentPlacement(i)]};
+    expect((await read()).placements,hasLength(20));
+    expect(fixture.requests.where((r)=>r.path==_draftContext),hasLength(3));
+    expect(fixture.requests.where((r)=>r.path==_list),isEmpty);
+    for(final r in fixture.requests.where((r)=>r.path==_draftContext)){
+      expect(r.queryParameters,isEmpty);expect(r.method,'GET');
+      expect(r.headers['Authorization'],'Bearer access-initial');expect(r.headers['Cache-Control'],'no-store');
+      expect(r.followRedirects,isFalse);expect(r.data,isNull);
+    }
+    expect(fixture.requests.every((r)=>r.method=='GET'),isTrue);
+  });
+
+  test('draft context refuses ungranted original scope, peer grant and lost capability before dispatch',()async{
+    final fixture=_Fixture()..grants=[..._grants,_draftGrant];
+    await start(fixture);
+    fixture.grants=_grants;
+    final staleSelection=await contextStudent(school);
+    fixture.grants=[..._grants,_draftGrant];
+    final selected=await contextStudent(drafter),lease=await session.access();
+    final before=fixture.requests.length;
+    await expectLater(directory.readRecognitionDraftPlacement(drafter,staleSelection,lease,cancel:CancelToken()),throwsA(isA<DirectoryFailure>()));
+    await expectLater(directory.readRecognitionDraftPlacement(school,selected,lease,cancel:CancelToken()),throwsA(isA<DirectoryFailure>()));
+    await expectLater(directory.readRecognitionDraftPlacement(
+      SchoolMembership.fromJson({...otherMember,'permissions':[..._grants,_draftGrant]}),
+      selected,lease,cancel:CancelToken()),throwsA(isA<DirectoryFailure>()));
+    expect(fixture.requests,hasLength(before));
+    fixture.grants=_grants;fixture.peerDraftGrant=true;
+    await expectLater(directory.readRecognitionDraftPlacement(drafter,selected,lease,cancel:CancelToken()),throwsA(isA<DirectoryFailure>()));
+    fixture.grants=[..._grants,_draftGrant];fixture.peerDraftGrant=false;fixture.denyDraft=true;
+    await expectLater(directory.readRecognitionDraftPlacement(drafter,selected,lease,cancel:CancelToken()),throwsA(isA<DirectoryFailure>()));
+    expect(fixture.requests.where((r)=>r.path==_draftContext),isEmpty);
+  });
+
+  test('draft context rejects nonprivate partial malformed oversized and duplicate rows',()async{
+    final fixture=_Fixture()..grants=[..._grants,_draftGrant];
+    await start(fixture);
+    final selected=await contextStudent(drafter),lease=await session.access();
+    Future<RecognitionDraftPlacementReview> read()=>directory.readRecognitionDraftPlacement(drafter,selected,lease,cancel:CancelToken());
+    fixture.contextNoStore=false;
+    await expectLater(read(),throwsA(isA<DirectoryFailure>()));
+    fixture.contextNoStore=true;fixture.contextStatus=206;
+    await expectLater(read(),throwsA(isA<DirectoryFailure>()));
+    fixture.contextStatus=200;fixture.range=true;
+    await expectLater(read(),throwsA(isA<DirectoryFailure>()));
+    fixture.range=false;
+    for(final payload in <Object>[
+      {'placements':[_currentPlacement(1),_currentPlacement(1)]},
+      {'placements':[for(var i=1;i<=21;i++)_currentPlacement(i)]},
+      {'placements':[{'academicYearId':_id(1),'academicYearLabel':'Year','classLabel':'Class'}]},
+      {'placements':[_currentPlacement(1)],'unexpected':'private marker'},
+      {'placements':[...[_currentPlacement(1)],{..._currentPlacement(2),'academicYearLabel':'Bad\u0000label'}]},
+    ]){
+      fixture.contextPayload=payload;
+      await expectLater(read(),throwsA(isA<DirectoryFailure>()));
+    }
+    fixture.contextRaw='{"placements":[],"placements":[]}';
+    await expectLater(read(),throwsA(isA<DirectoryFailure>()));
+    fixture.contextRaw=' '* (32*1024+1);
+    await expectLater(read(),throwsA(isA<DirectoryFailure>()));
+    expect(fixture.requests.every((r)=>r.method=='GET'),isTrue);
+  });
+
+  for(final loss in ['grant','day']){
+    test('held draft placement context loses $loss before return',()async{
+      final fixture=_Fixture()..grants=[..._grants,_draftGrant];
+      await start(fixture);
+      final selected=await contextStudent(drafter),lease=await session.access();
+      final entered=Completer<void>(),finish=Completer<void>();
+      fixture.contextPending=()async{entered.complete();await finish.future;};
+      final pending=directory.readRecognitionDraftPlacement(drafter,selected,lease,cancel:CancelToken());
+      final rejected=expectLater(pending,throwsA(isA<DirectoryFailure>()));
+      await entered.future;
+      if(loss=='grant'){fixture.grants=_grants;}
+      else{fixture.schoolToday='2028-03-01';}
+      finish.complete();
+      await rejected;
+      expect(fixture.requests.where((r)=>r.path==_draftContext),hasLength(1));
+    });
+  }
+
+  test('direct held draft context cancels its owned transport on bearer rotation before headers',()async{
+    final fixture=_Fixture()..grants=[..._grants,_draftGrant];
+    await start(fixture);
+    final selected=await contextStudent(drafter),lease=await session.access();
+    final entered=Completer<void>(),finish=Completer<void>(),caller=CancelToken();
+    fixture.contextPending=()async{entered.complete();await finish.future;};
+    final pending=directory.readRecognitionDraftPlacement(drafter,selected,lease,cancel:caller);
+    final rejected=expectLater(pending,throwsA(isA<DirectoryFailure>()));
+    await entered.future;
+    final request=fixture.requests.singleWhere((r)=>r.path==_draftContext),count=fixture.requests.length;
+    try{
+      expect(identical(request.cancelToken,caller),isFalse);
+      await session.access(rejected:lease);
+      await rejected.timeout(const Duration(seconds:2));
+      expect(request.cancelToken?.isCancelled,isTrue);
+      expect(caller.isCancelled,isFalse);
+      expect(fixture.requests.length,count);
+    }finally{finish.complete();}
+    await Future<void>.delayed(const Duration(milliseconds:50));
+    expect(fixture.requests.length,count);
+    expect(caller.isCancelled,isFalse);
+  });
+
+  testWidgets('staff draft placement check is explicit, minimized and read-only',(tester)async{
+    final fixture=_Fixture()..grants=[..._grants,_draftGrant];
+    await open(tester,fixture);
+    await tap(tester,_views);
+    expect(fixture.requests.where((r)=>r.path==_draftContext),isEmpty);
+    await tap(tester,_checkPlacement);
+    expect(find.text('School date checked: $_day'),findsOneWidget);
+    expect(find.text('Fictional year 80'),findsOneWidget);
+    expect(find.text('Fictional current class 80 · Section A'),findsOneWidget);
+    expect(find.textContaining(_id(80)),findsNothing);
+    expect(find.textContaining('Use one positive title.'),findsNothing);
+    expect(find.textContaining('permission to write'),findsOneWidget);
+    fixture.contextPayload={'placements':[for(var i=1;i<=20;i++)_currentPlacement(i)]};
+    await tap(tester,'Recheck exact draft placement');
+    await tester.scrollUntilVisible(find.text('Only 20 returned placements were checked. More may exist.'),130,
+      maxScrolls:100,scrollable:find.byType(Scrollable).first);
+    expect(find.text('Only 20 returned placements were checked. More may exist.'),findsOneWidget);
+    expect(fixture.requests.where((r)=>r.path==_draftContext),hasLength(2));
+    expect(fixture.requests.every((r)=>r.method=='GET'),isTrue);
+    await tester.tap(find.byTooltip('Back'));await tester.pumpAndSettle();
+    expect(find.text('Fictional year 80'),findsNothing);
+  });
+
+  testWidgets('read-only recognition staff cannot open draft context',(tester)async{
+    final fixture=_Fixture();
+    await open(tester,fixture);await tap(tester,_views);
+    expect(find.text(_checkPlacement),findsNothing);
+    fixture.grants=[..._grants,_draftGrant];
+    await tap(tester,'Refresh recorded recognition');
+    expect(find.text(_checkPlacement),findsNothing);
+    expect(fixture.requests.where((r)=>r.path==_draftContext),isEmpty);
+  });
+
+  for(final loss in ['grant','rotation','raw lock']){
+    testWidgets('held draft context cannot render after $loss',(tester)async{
+      final fixture=_Fixture()..grants=[..._grants,_draftGrant];
+      await open(tester,fixture);await tap(tester,_views);
+      final entered=Completer<void>(),finish=Completer<void>();
+      fixture.contextPending=()async{entered.complete();await finish.future;};
+      await tap(tester,_checkPlacement,settle:false);
+      for(var i=0;i<40&&!entered.isCompleted;i++){await tester.pump(const Duration(milliseconds:25));}
+      expect(entered.isCompleted,isTrue);
+      if(loss=='grant'){fixture.grants=_grants;}
+      else if(loss=='rotation'){final lease=await session.access();await session.access(rejected:lease);}
+      else{session.suspendProtectedReads();}
+      finish.complete();await tester.pumpAndSettle();
+      expect(find.text('Fictional year 80'),findsNothing);
+      expect(find.text('Fictional current class 80 · Section A'),findsNothing);
+      expect(find.text('School date checked: $_day'),findsNothing);
+      expect(fixture.requests.where((r)=>r.path==_draftContext),hasLength(1));
+      expect(fixture.requests.every((r)=>r.method=='GET'),isTrue);
+    });
+  }
 }

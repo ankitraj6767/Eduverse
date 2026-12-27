@@ -21,9 +21,16 @@ class _StaffRecordedRecognitionViewState
   StaffRecognitionRecord? _selected;
   StaffRecognitionRecord? _decision;
   final _decisionKey=GlobalKey<_RecognitionDecisionPaneState>();
+  bool _draftPlacement=false;
+  final _draftPlacementKey=GlobalKey<_RecognitionDraftPlacementPaneState>();
   ({StaffRecognitionCursor after, int page})? _returnPage;
 
   bool _back() {
+    if(_draftPlacement){
+      _draftPlacementKey.currentState?._retire();
+      setState(()=>_draftPlacement=false);
+      return true;
+    }
     if(_decision!=null){
       _decisionKey.currentState?._retire();
       setState((){_decision=null;_selected=null;});
@@ -45,7 +52,12 @@ class _StaffRecordedRecognitionViewState
     final student = widget.student;
     if (!school.canReadStaffRecognition){
       _decisionKey.currentState?._retire();
+      _draftPlacementKey.currentState?._retire();
       return const SizedBox.shrink();
+    }
+    if(_draftPlacement){
+      return _RecognitionDraftPlacementPane(key:_draftPlacementKey,school:school,student:student,runtime:runtime,
+        onBack:(){_draftPlacementKey.currentState?._retire();if(mounted)setState(()=>_draftPlacement=false);});
     }
     final decision=_decision;
     if(decision!=null){
@@ -93,6 +105,8 @@ class _StaffRecordedRecognitionViewState
         },
       );
     }
+    final canCheckDraftPlacement=runtime.directory.canReadRecognitionDraftPlacement(school,student);
+    final extra=canCheckDraftPlacement?1:0;
     return _WorkspacePager<StaffRecognitionPage, StaffRecognitionCursor>(
       initialPosition: _returnPage,
       load: (after, cancel) => runtime.directory.staffRecognitionPage(
@@ -104,7 +118,7 @@ class _StaffRecordedRecognitionViewState
       signOut: runtime.session.signOut,
       errorTitle: 'Recorded recognition could not be verified',
       content: (data, page, first, next) => _List(
-        count: data.records.length + 3,
+        count: data.records.length + 3 + extra,
         item: (_, i) {
           if (i == 0) {
             return _Heading(
@@ -122,7 +136,11 @@ class _StaffRecordedRecognitionViewState
               label: 'Refresh recorded recognition',
             );
           }
-          if (i == data.records.length + 2) {
+          if(canCheckDraftPlacement&&i==2){
+            return OutlinedButton(onPressed:()=>setState(()=>_draftPlacement=true),
+              child:const Text('Check current recognition draft placement'));
+          }
+          if (i == data.records.length + 2 + extra) {
             final cursor = data.next;
             return _WorkspacePageEnd(
               page: page,
@@ -137,7 +155,7 @@ class _StaffRecordedRecognitionViewState
                     },
             );
           }
-          final record = data.records[i - 2];
+          final record = data.records[i - 2 - extra];
           return Card(
             child: ListTile(
               title: Text(record.title),
@@ -151,6 +169,100 @@ class _StaffRecordedRecognitionViewState
         },
       ),
     );
+  }
+}
+
+
+class _RecognitionDraftPlacementPane extends StatefulWidget{
+  const _RecognitionDraftPlacementPane({super.key,required this.school,required this.student,
+    required this.runtime,required this.onBack});
+  final SchoolMembership school;
+  final StaffRecognitionStudent student;
+  final WorkspaceRuntime runtime;
+  final VoidCallback onBack;
+  @override
+  State<_RecognitionDraftPlacementPane> createState()=>_RecognitionDraftPlacementPaneState();
+}
+class _RecognitionDraftPlacementPaneState extends State<_RecognitionDraftPlacementPane>{
+  late final _school=widget.school,_student=widget.student,_runtime=widget.runtime;
+  late final _session=_runtime.session;
+  late final _generation=_session.generation,_epoch=_session.protectedReadEpoch;
+  AccessLease? _lease;
+  CancelToken? _request;
+  VoidCallback? _cleanup;
+  Timer? _expiry;
+  RecognitionDraftPlacementReview? _review;
+  bool _retired=false,_failed=false;
+  bool get _scope=>mounted&&!_retired&&identical(widget.school,_school)&&identical(widget.student,_student)&&
+    identical(widget.runtime,_runtime)&&_session.generation==_generation&&_session.protectedReadEpoch==_epoch&&
+    _runtime.directory.canReadRecognitionDraftPlacement(_school,_student);
+  bool get _current=>_scope&&_lease!=null&&_session.isCurrentBearer(_lease!);
+  bool _owns(CancelToken request)=>_current&&identical(_request,request)&&!request.isCancelled;
+  void _retire(){
+    if(_retired)return;
+    _retired=true;_request?.cancel();_request=null;_review=null;_failed=false;
+    _expiry?.cancel();_expiry=null;_cleanup?.call();_cleanup=null;_lease=null;
+  }
+  void _changed(){if(mounted&&!_retired&&(!_scope||(_lease!=null&&!_current)))setState(_retire);}
+  @override
+  void initState(){
+    super.initState();_session.addListener(_changed);
+    WidgetsBinding.instance.addPostFrameCallback((_)=>_open());
+  }
+  @override
+  void didUpdateWidget(covariant _RecognitionDraftPlacementPane oldWidget){
+    super.didUpdateWidget(oldWidget);if(!_scope){_retire();}
+  }
+  @override
+  void dispose(){_session.removeListener(_changed);_retire();super.dispose();}
+  void _close(){_retire();widget.onBack();}
+  Future<void> _open()async{
+    if(!_scope||_request!=null)return;
+    final request=CancelToken();setState((){_request=request;_review=null;_failed=false;});
+    try{
+      final lease=_lease??await _session.access();
+      if(!_scope||!identical(_request,request)||!_session.isCurrentBearer(lease))throw const NoWorkspaceSession();
+      if(_lease==null){
+        _lease=lease;
+        _cleanup=_session.registerAccessCleanup(lease,(){if(mounted&&!_retired)setState(_retire);});
+        _expiry=Timer.periodic(const Duration(milliseconds:250),(_)=>_changed());
+      }
+      final review=await _runtime.directory.readRecognitionDraftPlacement(_school,_student,lease,cancel:request);
+      if(!_owns(request))return;
+      setState((){_review=review;_request=null;});
+    }catch(_){
+      if(!_scope||!identical(_request,request))return;
+      if(!_current){setState(_retire);return;}
+      setState((){_request=null;_review=null;_failed=true;});
+    }
+  }
+  @override
+  Widget build(BuildContext context){
+    if(_lease!=null&&!_current){_retire();}
+    if(_retired){
+      return ListView(padding:const EdgeInsets.all(16),children:[
+        const _Heading('Recognition placement check closed','Return for a fresh exact student selection.'),
+        TextButton(onPressed:_close,child:const Text('Return to recorded recognition')),
+      ]);
+    }
+    final review=_review;
+    return ListView(padding:const EdgeInsets.all(16),children:[
+      const _Heading('Private recognition draft placement','Current recorded context only'),
+      const Text('This checks only the selected student and school. It neither reserves a placement nor creates, approves, publishes or releases recognition.'),
+      if(_request!=null)const LinearProgressIndicator(semanticsLabel:'Checking exact draft placement authority'),
+      if(_failed)const Text('The current draft placement context could not be verified. No placement status was inferred.'),
+      if(review!=null)...[
+        Text('School date checked: ${review.schoolToday.toIso8601String().split('T').first}'),
+        if(review.placements.isEmpty)const Text('No current placements were returned for this check.'),
+        for(final row in review.placements)
+          Card(child:ListTile(title:Text(row.year),subtitle:Text('${row.classLabel}${row.section.isEmpty?'':' · Section ${row.section}'}'))),
+        if(review.placements.length==20)
+          const Text('Only 20 returned placements were checked. More may exist.'),
+        const Text('The returned placement context is not a draft, an enrollment decision or permission to write.'),
+      ],
+      OutlinedButton(onPressed:_request==null?_open:null,child:const Text('Recheck exact draft placement')),
+      TextButton(onPressed:_close,child:const Text('Return to recorded recognition')),
+    ]);
   }
 }
 

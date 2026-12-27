@@ -14,7 +14,8 @@ const _root='/api/v1/schools/$schoolId',_membership='/api/v1/me/schools';
 const _year='c33f0baa-5d2d-4430-861a-e864231b1a95',_class='b12efd11-35a6-41ff-9cd0-123456789123';
 const _years='$_root/academic-years',_brand='$_root/branding',_modules='$_root/modules',
   _home='$_root/website/homepage',_campus='$_root/campuses',
-  _fees='$_root/fee-plans',_grading='$_root/exam-grading-scales',_profile='$_root/institution-profile';
+  _fees='$_root/fee-plans',_grading='$_root/exam-grading-scales',_profile='$_root/institution-profile',
+  _programs='$_root/website/pages/academic-programs/draft';
 const _yearRow={'id':_year,'label':'Review year','startsOn':'2028-01-01','endsOn':'2028-12-31'};
 final _grants=['academics.manage','academics.read','schools.brand.configure','schools.modules.manage',
   'campuses.directory.manage','campuses.directory.read','website.homepage.draft'];
@@ -28,12 +29,19 @@ void main(){
   bool failedBrand=false,duplicateYear=false,loseCampus=false;
   Completer<(int,Object?)>? heldBrand,heldModules,heldSubjects,heldGrading,heldProfile;
   late Map<String,Object?> profile;
-  late bool profileEnabled;
+  late bool profileEnabled,programsEnabled,programsNoStore,programsPeerGrant;
+  late Map<String,Object?> programs;
+  Completer<(int,Object?)>? heldPrograms;
   late List<Map<String,Object?>> feeRows,gradeRows,moduleRows;
   Completer<void>? laterStarted;
   setUp(()async{
     clock=now;grants=[..._grants];failedBrand=false;duplicateYear=false;loseCampus=false;heldBrand=null;heldModules=null;heldSubjects=null;laterStarted=null;
     heldGrading=null;heldProfile=null;profileEnabled=true;
+    heldPrograms=null;programsEnabled=true;programsNoStore=true;programsPeerGrant=false;
+    programs={'revision':7,'draft':{'title':'Fictional private program review','blocks':[
+      {'kind':'OVERVIEW','heading':'Private overview','body':'Fictional school overview'},
+      {'kind':'PROGRAMS','heading':'Private programs','items':[{'title':'B.Tech','summary':'Fictional private program summary'}]},
+    ]}};
     profile={'schoolId':schoolId,'revision':1,'institutionCategory':'K12','curriculumFramework':'CBSE'};
     feeRows=[{'id':_class,'yearId':_year,'classId':null,'label':'Private fee label',
       'currency':'INR','currencyMinorDigits':2,'published':false,'revision':0}];
@@ -43,7 +51,12 @@ void main(){
     dio=Dio(BaseOptions(baseUrl:'https://api.example.test'));
     api=DirectoryAdapter((r){
       expect(r.method,'GET');
-      if(r.path==_membership)return (200,[{...allowedSchool,'permissions':grants}]);
+      if(r.path==_membership){
+        return (200,[{...allowedSchool,'permissions':grants},
+          if(programsPeerGrant){...allowedSchool,'id':'f90a0000-0000-4000-8000-000000000001',
+            'slug':'peer-fictional-school','displayName':'Peer fictional school','permissions':['website.pages.draft']},
+        ]);
+      }
       if(r.path==_years)return (200,[_yearRow,if(duplicateYear)_yearRow]);
       if(r.path==_brand){
         if(heldBrand!=null)return heldBrand!.future;
@@ -68,6 +81,12 @@ void main(){
         if(heldProfile!=null){laterStarted?.complete();return heldProfile!.future;}
         return profileEnabled?(200,profile):(403,null);
       }
+      if(r.path==_programs){
+        expect(r.queryParameters,isEmpty);expect(r.headers['Cache-Control'],'no-store');
+        expect(r.followRedirects,isFalse);
+        if(heldPrograms!=null){laterStarted?.complete();return heldPrograms!.future;}
+        return programsEnabled?(200,programs):(403,null);
+      }
       if(r.path==_fees){
         expect(r.queryParameters,{'limit':25});
         return (200,feeRows);
@@ -86,7 +105,10 @@ void main(){
       throw StateError('Unexpected setup route');
     });
     dio.httpClientAdapter=api;
-    dio.interceptors.add(InterceptorsWrapper(onResponse:(r,h){r.headers.set('Cache-Control','no-store');h.next(r);}));
+    dio.interceptors.add(InterceptorsWrapper(onResponse:(r,h){
+      if(r.requestOptions.path!=_programs||programsNoStore)r.headers.set('Cache-Control','no-store');
+      h.next(r);
+    }));
     directory=SchoolDirectory(dio,session);
     await session.restore();await session.signIn();
   });
@@ -293,6 +315,90 @@ void main(){
     expect(api.requests.where((r)=>r.path==_profile),hasLength(2));
   });
 
+  test('Programs review uses private exact metadata without extending setup entry authority',()async{
+    grants=['website.pages.draft'];
+    final only=school();
+    expect(only.canOpenSchoolSetupReview,isFalse);
+    await expectLater(read(only),failure(DirectoryFailureKind.signInRequired));
+    grants=['academics.manage','website.pages.publish'];
+    expect((await read(school())).academicPrograms.state,SetupReviewState.noGrant);
+    final old=school();
+    grants.add('website.pages.draft');
+    expect((await read(old)).academicPrograms.state,SetupReviewState.noGrant);
+    expect(api.requests.where((r)=>r.path==_programs),isEmpty);
+    final member=school();
+    grants.remove('website.pages.draft');programsPeerGrant=true;
+    expect((await read(member)).academicPrograms.state,SetupReviewState.denied);
+    expect(api.requests.where((r)=>r.path==_programs),isEmpty);
+    grants.add('website.pages.draft');programsPeerGrant=false;
+    expect((await read(member)).academicPrograms.value,(revision:7,blockCount:2));
+    programs={'revision':0,'draft':null};
+    expect((await read(member)).academicPrograms.value,(revision:0,blockCount:0));
+    expect(api.requests.where((r)=>r.path==_programs),hasLength(2));
+    expect(api.requests.every((r)=>r.method=='GET'),isTrue);
+  });
+
+  test('Programs review fails neutral on denied, nonprivate and malformed native evidence',()async{
+    grants=['academics.manage','website.pages.draft','schools.brand.configure'];
+    final member=school();
+    programsEnabled=false;
+    final denied=await read(member);
+    expect(denied.academicPrograms.state,SetupReviewState.denied);
+    expect(denied.academicPrograms.value,isNull);
+    programsEnabled=true;programsNoStore=false;
+    final unverified=await read(member);
+    expect(unverified.academicPrograms.state,SetupReviewState.unavailable);
+    expect(unverified.academicPrograms.value,isNull);
+    expect(unverified.brand.state,SetupReviewState.verified);
+    programsNoStore=true;
+    final original=programs;
+    for(final malformed in <Map<String,Object?>>[
+      {'revision':0,'draft':original['draft']},
+      {'revision':7,'draft':null},
+      {...original,'unexpected':'private'},
+      {'revision':7,'draft':{'title':'Fictional draft','blocks':[
+        {'kind':'PROGRAMS','heading':'One','items':[{'title':'B.Tech','summary':'Private summary'}]},
+        {'kind':'PROGRAMS','heading':'Two','items':[{'title':'B.Sc','summary':'Private summary'}]},
+      ]}},
+    ]){
+      programs=malformed;
+      final result=await read(member);
+      expect(result.academicPrograms.state,SetupReviewState.unavailable);
+      expect(result.academicPrograms.value,isNull);
+      expect(result.brand.state,SetupReviewState.verified);
+    }
+  });
+
+  test('held Programs read reproves original exact grant and scrubs earlier evidence',()async{
+    grants=['academics.manage','website.pages.draft','schools.brand.configure'];
+    heldPrograms=Completer<(int,Object?)>();laterStarted=Completer<void>();
+    final pending=read(school());
+    await laterStarted!.future;
+    grants.remove('website.pages.draft');grants.remove('schools.brand.configure');
+    grants.add('website.pages.publish');
+    heldPrograms!.complete((200,programs));
+    final result=await pending;
+    expect(result.academicPrograms.state,SetupReviewState.denied);
+    expect(result.academicPrograms.value,isNull);
+    expect(result.brand.state,SetupReviewState.denied);
+    expect(api.requests.where((r)=>r.path==_programs),hasLength(1));
+  });
+
+  test('Programs destination rechecks native module and original exact grant before opening',()async{
+    grants=['academics.manage','website.pages.draft'];
+    final member=school(),lease=await session.access();
+    await directory.verifySchoolSetupDestination(member,lease,SchoolSetupDestination.academicPrograms,cancel:CancelToken());
+    expect(api.requests.where((r)=>r.path==_programs),hasLength(1));
+    programsEnabled=false;
+    await expectLater(directory.verifySchoolSetupDestination(member,lease,SchoolSetupDestination.academicPrograms,cancel:CancelToken()),
+      failure(DirectoryFailureKind.forbidden));
+    grants.remove('website.pages.draft');grants.add('website.pages.publish');
+    await expectLater(directory.verifySchoolSetupDestination(member,lease,SchoolSetupDestination.academicPrograms,cancel:CancelToken()),
+      failure(DirectoryFailureKind.forbidden));
+    expect(api.requests.where((r)=>r.path==_programs),hasLength(2));
+    expect(api.requests.every((r)=>r.method=='GET'),isTrue);
+  });
+
   Future<void> tap(WidgetTester tester,String label)async{
     final target=find.text(label).hitTestable();
     await tester.scrollUntilVisible(target,150,scrollable:find.byType(Scrollable).first,maxScrolls:150);
@@ -412,7 +518,76 @@ void main(){
     expect(api.requests.every((r)=>r.method=='GET'),isTrue);
     });
   }
-  for(final loss in ['rotation','raw lock','idle expiry']){
+  testWidgets('Programs setup displays only saved draft metadata and opens existing private editor',(tester)async{
+    grants=['academics.manage','website.pages.draft'];
+    await openReview(tester);
+    await tester.scrollUntilVisible(find.text('Academic Programs draft revision 7 · 2 saved sections.'),150,
+      scrollable:find.byType(Scrollable).first,maxScrolls:150);
+    expect(find.text('Academic Programs draft revision 7 · 2 saved sections.'),findsOneWidget);
+    expect(find.text('Fictional private program review'),findsNothing);
+    expect(find.text('Private programs'),findsNothing);
+    expect(find.text('B.Tech'),findsNothing);
+    await tap(tester,'Open private Academic Programs draft');
+    expect(find.text('Review school setup'),findsNothing);
+    expect(find.text('Load saved draft'),findsOneWidget);
+    expect(api.requests.where((r)=>r.path==_programs),hasLength(2));
+    expect(api.requests.every((r)=>r.method=='GET'),isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for(final loss in ['grant','module','revision']){
+    testWidgets('held year details retire Programs evidence on $loss',(tester)async{
+      grants=['academics.manage','academics.read','website.pages.draft'];
+      await openReview(tester);
+      await tester.scrollUntilVisible(find.text('Open private Academic Programs draft'),150,
+        scrollable:find.byType(Scrollable).first,maxScrolls:150);
+      expect(find.text('Academic Programs draft revision 7 · 2 saved sections.'),findsOneWidget);
+      final year=find.text('Review year · 2028-01-01 to 2028-12-31').hitTestable();
+      await tester.scrollUntilVisible(year,-150,scrollable:find.byType(Scrollable).first,maxScrolls:150);
+      heldSubjects=Completer<(int,Object?)>();laterStarted=Completer<void>();
+      await tester.tap(year);
+      for(var i=0;i<100&&!laterStarted!.isCompleted;i++){await tester.pump(const Duration(milliseconds:10));}
+      expect(laterStarted!.isCompleted,isTrue);
+      expect(find.text('Academic Programs draft revision 7 · 2 saved sections.'),findsNothing);
+      expect(find.text('Open private Academic Programs draft'),findsNothing);
+      if(loss=='grant'){grants.remove('website.pages.draft');}
+      else if(loss=='module'){programsEnabled=false;}
+      else{programs={...programs,'revision':8};}
+      heldSubjects!.complete((200,[{'id':_class,'code':'SCI','label':'Private subject'}]));
+      await tester.pumpAndSettle();
+      expect(find.text('School setup review unavailable'),findsOneWidget);
+      expect(find.text('Academic Programs draft revision 7 · 2 saved sections.'),findsNothing);
+      expect(find.text('Open private Academic Programs draft'),findsNothing);
+      expect(api.requests.where((r)=>r.path==_programs),hasLength(loss=='grant'?1:2));
+      expect(api.requests.every((r)=>r.method=='GET'),isTrue);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+  for(final loss in ['rotation','raw lock']){
+    testWidgets('held Programs response never revives setup after $loss',(tester)async{
+      grants=['academics.manage','website.pages.draft'];
+      heldPrograms=Completer<(int,Object?)>();laterStarted=Completer<void>();
+      await tester.pumpWidget(ProviderScope(overrides:[workspaceProvider.overrideWithValue(WorkspaceRuntime(session,directory))],
+        child:const EduverseApp(initialLocation:'/workspace')));
+      await tester.pumpAndSettle();await tap(tester,'Oak Grove');
+      final target=find.text('Review school setup').hitTestable();
+      await tester.scrollUntilVisible(target,150,scrollable:find.byType(Scrollable).first,maxScrolls:150);
+      await tester.tap(target);
+      for(var i=0;i<100&&!laterStarted!.isCompleted;i++){await tester.pump(const Duration(milliseconds:10));}
+      expect(laterStarted!.isCompleted,isTrue);
+      if(loss=='rotation'){final lease=await session.access();await session.access(rejected:lease);}
+      else{session.suspendProtectedReads();}
+      heldPrograms!.complete((200,programs));
+      await tester.pumpAndSettle();
+      expect(find.text('Academic Programs draft revision 7 · 2 saved sections.'),findsNothing);
+      expect(find.text('Open private Academic Programs draft'),findsNothing);
+      expect(find.text('Fictional private program review'),findsNothing);
+      expect(api.requests.where((r)=>r.path==_programs),hasLength(1));
+      expect(api.requests.every((r)=>r.method=='GET'),isTrue);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+    for(final loss in ['rotation','raw lock','idle expiry']){
     testWidgets('setup review clears current private evidence on $loss',(tester)async{
       await openReview(tester);
       expect(find.text('Review year · 2028-01-01 to 2028-12-31'),findsOneWidget);

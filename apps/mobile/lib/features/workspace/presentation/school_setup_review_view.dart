@@ -22,7 +22,7 @@ class _SchoolSetupReviewState extends State<_SchoolSetupReviewView>{
   AcademicYear? _year;
   SetupYearReview? _yearReview;
   CancelToken? _pending;
-  bool _retired=false,_loading=true;
+  bool _retired=false,_loading=true,_checkingProgramsDestination=false;
 
   bool get _scope=>mounted&&!_retired&&!_life.isCancelled&&identical(widget.school,_school)&&
     identical(widget.runtime,_runtime)&&_school.canOpenSchoolSetupReview&&
@@ -70,7 +70,8 @@ class _SchoolSetupReviewState extends State<_SchoolSetupReviewView>{
     setState((){_year=year;_yearReview=null;_pending=request;});
     try{
       final review=await _runtime.directory.readSchoolSetupYear(_school,_lease!,year,cancel:request,
-        expectedInstitutionProfile:_snapshot?.institutionProfile.value);
+        expectedInstitutionProfile:_snapshot?.institutionProfile.value,
+        expectedAcademicPrograms:_snapshot?.academicPrograms.value);
       if(!_owns(request))return;
       setState((){_yearReview=review;_pending=null;});
     }catch(_){if(_owns(request))setState(_retire);}
@@ -78,7 +79,7 @@ class _SchoolSetupReviewState extends State<_SchoolSetupReviewView>{
   Future<void> _open(SchoolSetupDestination destination)async{
     if(!_current||_pending!=null||!_runtime.directory.canOpenSchoolSetupDestination(_school,destination))return;
     final request=CancelToken();
-    setState(()=>_pending=request);
+    setState((){_pending=request;_checkingProgramsDestination=destination==SchoolSetupDestination.academicPrograms;});
     try{
       await _runtime.directory.verifySchoolSetupDestination(_school,_lease!,destination,cancel:request);
       if(!_owns(request))return;
@@ -111,7 +112,7 @@ class _SchoolSetupReviewState extends State<_SchoolSetupReviewView>{
     if(_retired)return const _Notice('School setup review unavailable','Return to school tools for a fresh current review. No readiness status was inferred.');
     // The selected-year read must reprove the retained snapshot before any
     // earlier private evidence or editor link can become visible again.
-    if(_loading||(_year!=null&&_yearReview==null&&_pending!=null))return const _Busy();
+    if(_loading||_checkingProgramsDestination||(_year!=null&&_yearReview==null&&_pending!=null))return const _Busy();
     final snapshot=_snapshot!,year=_year,review=_yearReview;
     final busy=_pending!=null;
     bool allowed(SchoolSetupDestination destination)=>_runtime.directory.canOpenSchoolSetupDestination(_school,destination);
@@ -189,6 +190,15 @@ class _SchoolSetupReviewState extends State<_SchoolSetupReviewView>{
         if(snapshot.institutionProfile.state==SetupReviewState.verified)
           _link(SchoolSetupDestination.institutionProfile,'Open institution profile review'),
         const Text('This does not verify affiliation, compliance, curriculum or public settings.'),
+      ],
+      if(allowed(SchoolSetupDestination.academicPrograms))...[
+        const _Heading('Academic Programs draft','Private saved status only'),
+        _state(snapshot.academicPrograms,(programs)=>Text(programs.revision==0?
+          'No saved Academic Programs draft.':
+          'Academic Programs draft revision ${programs.revision} · ${programs.blockCount} saved sections.')),
+        if(snapshot.academicPrograms.state==SetupReviewState.verified)
+          _link(SchoolSetupDestination.academicPrograms,'Open private Academic Programs draft'),
+        const Text('Saved draft metadata does not verify public listing, accreditation, curriculum or delivery.'),
       ],
       const Text('Not verified here: workflow configuration, communications or delivery, data imports, domain activation or overall readiness.'),
     ]);

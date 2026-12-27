@@ -16,7 +16,7 @@ import 'academic_browse_test.dart' show firstId, secondId;
 import 'class_roster_test.dart' show firstClassId, member, studentAt;
 import 'my_children_test.dart' show membershipPath;
 import 'workspace_directory_test.dart' show DirectoryAdapter, failure, schoolId;
-import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now;
+import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now, issued;
 
 const _grant = 'placement_lifecycle.preview';
 const _all = ['academics.read', 'academics.manage', 'students.read', _grant];
@@ -81,7 +81,8 @@ class _TransitionEnvelopeAdapter extends DirectoryAdapter {
 
   String? cacheControl = 'no-store';
   String media = 'application/json';
-  bool ranged = false;
+  bool ranged = false,privateMembership=true,rangedMembership=false;
+  String? exactAge,exactLength,exactEncoding;
 
   @override
   Future<ResponseBody> fetch(
@@ -90,6 +91,11 @@ class _TransitionEnvelopeAdapter extends DirectoryAdapter {
     Future<void>? cancel,
   ) async {
     final response = await super.fetch(options, data, cancel);
+    if(options.path==membershipPath){
+      if(privateMembership)response.headers['cache-control']=['no-store'];
+      if(rangedMembership)response.headers['content-range']=['bytes 0-10/99'];
+      return response;
+    }
     if (options.path != _exact && options.path != _laterExact) {
       return response;
     }
@@ -98,6 +104,9 @@ class _TransitionEnvelopeAdapter extends DirectoryAdapter {
       response.headers['cache-control'] = [value];
     }
     if (ranged) response.headers['content-range'] = ['bytes 0-80/200'];
+    if(exactAge case final age?)response.headers['age']=[age];
+    if(exactLength case final length?)response.headers['content-length']=[length];
+    if(exactEncoding case final encoding?)response.headers['content-encoding']=[encoding];
     return response;
   }
 }
@@ -106,6 +115,7 @@ class _RawTransitionAdapter extends DirectoryAdapter {
   _RawTransitionAdapter() : super(_standard);
 
   List<Uint8List> chunks = const [];
+  Stream<Uint8List>? heldBody;
 
   @override
   Future<ResponseBody> fetch(
@@ -113,10 +123,14 @@ class _RawTransitionAdapter extends DirectoryAdapter {
     Stream<Uint8List>? data,
     Future<void>? cancel,
   ) async {
-    if (options.path != _exact) return super.fetch(options, data, cancel);
+    if(options.path!=_exact){
+      final response=await super.fetch(options,data,cancel);
+      if(options.path==membershipPath)response.headers['cache-control']=['no-store'];
+      return response;
+    }
     requests.add(options);
     return ResponseBody(
-      Stream.fromIterable(chunks),
+      heldBody??Stream.fromIterable(chunks),
       200,
       headers: {
         Headers.contentTypeHeader: ['application/json'],
@@ -139,13 +153,15 @@ void main() {
   late WorkspaceSession session;
   late Dio dio;
   late SchoolDirectory directory;
+  late DateTime clock;
   final school = SchoolMembership.fromJson(_member());
   final forbidden = failure(DirectoryFailureKind.forbidden);
   final invalid = failure(DirectoryFailureKind.invalidResponse);
   final signedOut = failure(DirectoryFailureKind.signInRequired);
 
   setUp(() {
-    session = WorkspaceSession(FakeAuth(), MemoryVault(), now: () => now);
+    clock=now;
+    session = WorkspaceSession(FakeAuth()..onRefresh=(_)=>issued('rotated',expires:600), MemoryVault(), now: () => clock);
     dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'));
     directory = SchoolDirectory(dio, session);
   });
@@ -431,7 +447,10 @@ void main() {
       final cancel = CancelToken();
       final before = adapter.requests.length;
       await expectLater(read(selection, cancel: cancel), invalid);
-      expect(cancel.isCancelled, isTrue);
+      expect(cancel.isCancelled, isFalse);
+      final owned=adapter.requests.last.cancelToken;
+      expect(identical(owned,cancel),isFalse);
+      expect(owned?.isCancelled,isTrue);
       expect(adapter.requests.skip(before).map((r) => r.path), [
         membershipPath,
         _exact,
@@ -442,6 +461,108 @@ void main() {
       await expectLater(read(selection), invalid);
     },
   );
+
+
+  test('exact bearer proof rejects duplicate, mismatched, nonprivate or incomplete membership before context',()async{
+    Object? members=[_member()];
+    final adapter=_TransitionEnvelopeAdapter((r)=>r.path==membershipPath?(200,members):_standard(r));
+    await signIn(adapter);
+    final selection=await choose();
+    for(final malformed in <Object>[
+      [_member(),_member()],
+      [_member([..._all,_grant])],
+    ]){
+      members=malformed;
+      await expectLater(read(selection),invalid);
+    }
+    for(final changed in <Object>[
+      [{..._member(),'slug':'changed-school'}],
+      [{..._member(),'displayName':'Changed school'}],
+    ]){
+      members=changed;
+      await expectLater(read(selection),forbidden);
+    }
+    members=[_member()];
+    adapter.privateMembership=false;
+    await expectLater(read(selection),invalid);
+    adapter.privateMembership=true;adapter.rangedMembership=true;
+    await expectLater(read(selection),invalid);
+    expect(adapter.requests.where((r)=>r.path==_exact),isEmpty);
+  });
+
+  test('private context rejects duplicate cache directives age length and unsupported coding without final proof',()async{
+    final adapter=_TransitionEnvelopeAdapter(_standard);
+    await signIn(adapter);
+    final selection=await choose();
+    for(final bad in ['cache','age','length','coding']){
+      adapter.cacheControl=bad=='cache'?'no-store, no-store':'no-store';
+      adapter.exactAge=bad=='age'?'1':null;
+      adapter.exactLength=bad=='length'?'1':null;
+      adapter.exactEncoding=bad=='coding'?'br':null;
+      final before=adapter.requests.length;
+      await expectLater(read(selection),invalid);
+      expect(adapter.requests.skip(before).map((r)=>r.path),[membershipPath,_exact]);
+      expect(adapter.requests.last.cancelToken?.isCancelled,isTrue);
+    }
+  });
+
+  for(final held in ['headers','final membership']){
+    test('rotation during held $held cancels only owned read and does not issue late suffix',()async{
+      final entered=Completer<void>(),finish=Completer<(int,Object?)>();
+      var exactRan=false;
+      final adapter=_TransitionEnvelopeAdapter((r){
+        if(r.path==_exact){
+          exactRan=true;
+          if(held=='headers'){entered.complete();return finish.future;}
+        }
+        if(held=='final membership'&&exactRan&&r.path==membershipPath){entered.complete();return finish.future;}
+        return _standard(r);
+      });
+      await signIn(adapter);
+      final selection=await choose(),lease=await session.access(),caller=CancelToken();
+      final pending=read(selection,cancel:caller),rejected=expectLater(pending,signedOut);
+      await entered.future;
+      final owned=adapter.requests.last.cancelToken,count=adapter.requests.length;
+      try{
+        expect(identical(owned,caller),isFalse);
+        await session.access(rejected:lease);
+        await rejected.timeout(const Duration(seconds:2));
+        expect(owned?.isCancelled,isTrue);expect(caller.isCancelled,isFalse);
+        expect(adapter.requests.length,count);
+      }finally{finish.complete(held=='headers'?(200,_record()):(200,[_member()]));}
+      await Future<void>.delayed(const Duration(milliseconds:50));
+      expect(adapter.requests.length,count);
+      expect(caller.isCancelled,isFalse);
+      expect(adapter.requests.where((r)=>r.path==_exact),hasLength(1));
+    });
+  }
+
+  test('rotation interrupts held partial body before a late suffix and preserves caller token',()async{
+    final adapter=_RawTransitionAdapter();
+    final listened=Completer<void>(),body=StreamController<Uint8List>(onListen:()=>listened.complete());
+    adapter.heldBody=body.stream;
+    await signIn(adapter);
+    final selection=await choose(),lease=await session.access(),caller=CancelToken();
+    final pending=read(selection,cancel:caller),rejected=expectLater(pending,signedOut);
+    await listened.future;
+    final bytes=utf8.encode(jsonEncode(_record())),split=bytes.length~/2;
+    body.add(Uint8List.fromList(bytes.sublist(0,split)));
+    await Future<void>.delayed(Duration.zero);
+    final count=adapter.requests.length,owned=adapter.requests.last.cancelToken;
+    try{
+      await session.access(rejected:lease);
+      await rejected.timeout(const Duration(seconds:2));
+      expect(owned?.isCancelled,isTrue);expect(caller.isCancelled,isFalse);
+      expect(adapter.requests.length,count);
+    }finally{
+      body.add(Uint8List.fromList(bytes.sublist(split)));
+      unawaited(body.close());
+    }
+    await Future<void>.delayed(const Duration(milliseconds:50));
+    expect(adapter.requests.length,count);
+    expect(adapter.requests.where((r)=>r.path==_exact),hasLength(1));
+    expect(caller.isCancelled,isFalse);
+  });
 
   testWidgets(
     'explicit exact row only; large text shows facts without names, actions, or target',
@@ -589,6 +710,23 @@ void main() {
     },
   );
 
+  testWidgets('initial preview grant loss before the first context load settles without facts or automatic reload',(tester)async{
+    var gone=false;
+    final adapter=_TransitionEnvelopeAdapter((r)=>gone&&r.path==membershipPath
+      ?(200,[_member(['academics.read','students.read','academics.manage'])]):_standard(r));
+    await open(tester,adapter);
+    gone=true;
+    final before=adapter.requests.length;
+    await tap(tester,_action);
+    expect(find.text('Access no longer available'),findsOneWidget);
+    expect(find.text(_heading),findsNothing);
+    expect(find.textContaining('Asia/Kathmandu'),findsNothing);
+    expect(adapter.requests.skip(before).map((r)=>r.path),[membershipPath]);
+    final count=adapter.requests.length;
+    await tester.pump(const Duration(milliseconds:600));
+    expect(adapter.requests.length,count);
+  });
+
   testWidgets(
     'revoked effective preview on refresh removes prior facts with no body request',
     (tester) async {
@@ -655,4 +793,22 @@ void main() {
       );
     },
   );
+
+  for(final loss in ['rotation','idle expiry']){
+    testWidgets('retained placement context scrubs on $loss without automatic reload',(tester)async{
+      final adapter=_TransitionEnvelopeAdapter(_standard);
+      await open(tester,adapter);await tap(tester,_action);
+      expect(find.text(_heading),findsOneWidget);
+      expect(find.textContaining('Asia/Kathmandu'),findsOneWidget);
+      final count=adapter.requests.length;
+      if(loss=='rotation'){final lease=await session.access();await session.access(rejected:lease);}
+      else{clock=now.add(const Duration(days:1));await tester.pump(const Duration(milliseconds:300));}
+      await tester.pumpAndSettle();
+      expect(find.text(_heading),findsNothing);
+      expect(find.textContaining('Asia/Kathmandu'),findsNothing);
+      expect(find.text('Outgoing promotion recorded for this placement'),findsNothing);
+      expect(find.text(_refresh),findsNothing);
+      expect(adapter.requests.length,count);
+    });
+  }
 }

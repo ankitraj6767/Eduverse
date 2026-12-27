@@ -3,6 +3,32 @@ part of 'school_directory.dart';
 const _auditFieldName = 'audit.events.read';
 const staffAuditPageLimit = 24;
 
+enum StaffAuditWindow {
+  day(1, 'Last 24 hours'),
+  week(7, 'Last 7 days'),
+  month(31, 'Last 31 days');
+
+  const StaffAuditWindow(this.days, this.label);
+  final int days;
+  final String label;
+}
+
+enum StaffAuditCategory {
+  all(null, 'All action categories'),
+  academics('academic.', 'Academics and classroom activity'),
+  admissions('admissions.', 'Admissions'),
+  calendar('calendar.', 'Calendar'),
+  exams('exams.', 'Exams'),
+  fees('fees.', 'Fees'),
+  reports('reports.cards.', 'Report cards'),
+  school('school.', 'School access and configuration'),
+  modules('school.module.', 'School module setting changes');
+
+  const StaffAuditCategory(this.prefix, this.label);
+  final String? prefix;
+  final String label;
+}
+
 typedef StaffAuditEvent = ({String action, DateTime occurredAt});
 
 extension StaffAuditAccess on SchoolMembership {
@@ -14,6 +40,8 @@ extension StaffAuditTimelineDirectory on SchoolDirectory {
     SchoolMembership school, {
     required DateTime now,
     required CancelToken cancel,
+    StaffAuditWindow window = StaffAuditWindow.week,
+    StaffAuditCategory category = StaffAuditCategory.all,
   }) async {
     if (!school.canReadSchoolAudit) throw _forbidden;
     final account = _session.generation;
@@ -46,7 +74,8 @@ extension StaffAuditTimelineDirectory on SchoolDirectory {
     }
 
     final until = now.toUtc();
-    final from = until.subtract(const Duration(days: 7));
+    final from = until.subtract(Duration(days: window.days));
+    final prefix = category.prefix;
     await requireMembership();
     final result = await _read<List<StaffAuditEvent>>(
       '/api/v1/schools/${school.id}/audit-events',
@@ -54,6 +83,7 @@ extension StaffAuditTimelineDirectory on SchoolDirectory {
         'from': from.toIso8601String(),
         'to': until.toIso8601String(),
         'limit': staffAuditPageLimit,
+        'prefix': ?prefix,
       },
       cancel: cancel,
       retryUnauthorized: false,
@@ -64,7 +94,7 @@ extension StaffAuditTimelineDirectory on SchoolDirectory {
       parse: (wire) {
         requireCurrent();
         if (wire is! String) throw _invalid;
-        return _StaffAuditRows(wire).parse(from, until);
+        return _StaffAuditRows(wire).parse(from, until, prefix);
       },
     );
     // Discard the entire snapshot if the current exact membership no longer
@@ -114,7 +144,7 @@ final class _StaffAuditRows {
     if (!_take(token)) throw _invalid;
   }
 
-  List<StaffAuditEvent> parse(DateTime from, DateTime until) {
+  List<StaffAuditEvent> parse(DateTime from, DateTime until, String? prefix) {
     _expect('[');
     final rows = <StaffAuditEvent>[];
     final seenCursors = <String>{};
@@ -147,6 +177,7 @@ final class _StaffAuditRows {
         if (!_cursor.hasMatch(cursor) ||
             !seenCursors.add(cursor) ||
             !validAction ||
+            (prefix != null && !action.startsWith(prefix)) ||
             instant == null ||
             date != stamp.substring(0, 10) ||
             instant.isBefore(from) ||

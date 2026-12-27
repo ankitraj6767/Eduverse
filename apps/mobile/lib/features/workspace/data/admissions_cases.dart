@@ -770,3 +770,209 @@ extension ReviewedAdmissionMoveDirectory on SchoolDirectory {
     }
   }
 }
+
+
+/// One already submitted option, in the original form's question order.
+/// Repeated labels are retained; no applicant account or form identifier.
+typedef AdmissionSubmittedChoice = ({String label, String selected});
+
+extension AdmissionSubmittedChoicesDirectory on SchoolDirectory {
+  Future<List<AdmissionSubmittedChoice>> readAdmissionSubmittedChoices(
+    SchoolMembership school,
+    AdmissionCase selected,
+    AccessLease lease, {
+    required CancelToken cancel,
+  }) async {
+    if (cancel.isCancelled || !_session.isCurrentBearer(lease)) throw _signedOut;
+    if (selected.link._scope != _admissionScope(school)) throw _forbidden;
+    return _withStaffFollowupTransport(cancel, (request) async {
+      final reader = _AdmissionSubmittedChoicesReader(
+        this, school, selected, lease, request,
+      );
+      void Function()? unregister;
+      Future<List<AdmissionSubmittedChoice>> observe() async {
+        await reader.membership();
+        await reader.exactCase();
+        final result = await reader.choices();
+        await reader.exactCase();
+        await reader.membership();
+        reader.current();
+        return result;
+      }
+      try {
+        unregister = _session.registerAccessCleanup(lease, request.cancel);
+        final result = await Future.any<List<AdmissionSubmittedChoice>>([
+          observe(),
+          request.whenCancel.then<List<AdmissionSubmittedChoice>>(
+            (_) => throw (_session.isCurrentBearer(lease) ? _unavailable : _signedOut),
+          ),
+        ]).timeout(const Duration(seconds: 30), onTimeout: () {
+          request.cancel();
+          throw _unavailable;
+        });
+        reader.current();
+        return result;
+      } on FormatException {
+        // Bounded UTF-8 and strict JSON parsing can reject malformed input.
+        throw _invalid;
+      } on NoWorkspaceSession {
+        throw _signedOut;
+      } finally {
+        unregister?.call();
+        if (!request.isCancelled) request.cancel();
+      }
+    });
+  }
+}
+
+class _AdmissionSubmittedChoicesReader {
+  _AdmissionSubmittedChoicesReader(
+    this.directory, this.school, this.selected, this.lease, this.request,
+  );
+  final SchoolDirectory directory;
+  final SchoolMembership school;
+  final AdmissionCase selected;
+  final AccessLease lease;
+  final CancelToken request;
+
+  void current() {
+    if (request.isCancelled || !directory._session.isCurrentBearer(lease)) {
+      throw _signedOut;
+    }
+    if (selected.link._scope != directory._admissionScope(school) ||
+        directory._session.phase != SessionPhase.signedIn ||
+        directory._session.protectedReadsSuspended) {
+      throw _forbidden;
+    }
+  }
+
+  // All reads use the same bearer, no automatic replay or route fallback.
+  Future<String> read(String path, int bound, {bool bareNoStore = false}) async {
+    ResponseBody? remaining;
+    try {
+      current();
+      final reply = await directory._dio.get<ResponseBody>(
+        path,
+        cancelToken: request,
+        options: Options(
+          responseType: ResponseType.stream,
+          followRedirects: false,
+          receiveDataWhenStatusError: false,
+          validateStatus: (status) => status == 200,
+          headers: {
+            'Authorization': 'Bearer ${lease.token}',
+            'Accept': 'application/json',
+            'Cache-Control': 'no-store',
+          },
+        ),
+      );
+      remaining = reply.data;
+      current();
+      final envelope = _classCreationEnvelope(reply.headers, bound);
+      if (bareNoStore) {
+        final cache = reply.headers.map.entries
+            .where((entry) => entry.key.toLowerCase() == 'cache-control')
+            .expand((entry) => entry.value)
+            .toList(growable: false);
+        if (cache.length != 1 || cache.single.trim().toLowerCase() != 'no-store') {
+          throw _invalid;
+        }
+      }
+      final body = remaining;
+      if (body == null || reply.statusCode != 200) throw _invalid;
+      remaining = null;
+      final raw = await readBoundedUtf8Body(
+        body.stream, maxBytes: bound, ensureCurrent: current,
+        abort: request.cancel, cancellation: request.whenCancel,
+      );
+      if (envelope.identity && envelope.length != null &&
+          utf8.encode(raw).length != envelope.length) {
+        throw _invalid;
+      }
+      current();
+      return raw;
+    } on DioException catch (error) {
+      current();
+      throw switch (error.response?.statusCode) {
+        401 => _signedOut,
+        403 || 404 => _forbidden,
+        _ => _unavailable,
+      };
+    } finally {
+      if (remaining case final body?) {
+        if (!request.isCancelled) request.cancel();
+        unawaited(_detachClassNoticeCreationBody(body));
+      }
+    }
+  }
+
+  Future<void> membership() async {
+    final wire = _StaffCategoryWire(await read('/api/v1/me/schools', 1024 * 1024));
+    final members = <SchoolMembership>[];
+    wire._require(0x5b);
+    if (!wire._take(0x5d)) {
+      do {
+        if (members.length >= 400) throw _invalid;
+        final row = wire._object(4, (key) => switch (key) {
+          'id' || 'slug' || 'displayName' => wire._string(),
+          'permissions' => (() {
+            final grants = <String>{};
+            wire._require(0x5b);
+            if (!wire._take(0x5d)) {
+              do {
+                if (grants.length >= 512 || !grants.add(wire._string())) throw _invalid;
+              } while (wire._take(0x2c));
+              wire._require(0x5d);
+            }
+            return grants.toList();
+          })(),
+          _ => throw _invalid,
+        });
+        members.add(SchoolMembership.fromJson(row));
+      } while (wire._take(0x2c));
+      wire._require(0x5d);
+    }
+    wire._end();
+    final exact = members.where((row) => row.id == school.id);
+    if (members.map((row) => _comparisonId(row.id)).toSet().length != members.length ||
+        exact.length != 1 || !exact.single.canReadAdmissions ||
+        exact.single.slug.value != school.slug.value ||
+        exact.single.displayName != school.displayName) {
+      throw _forbidden;
+    }
+    current();
+  }
+
+  Future<void> exactCase() async {
+    final currentCase = _readAdmissionMoveCase(
+      await read(directory._admissionCasePath(school, selected.link), 8192),
+      selected.link,
+    );
+    if (!_sameAdmissionMoveBasis(selected, currentCase)) throw _forbidden;
+    current();
+  }
+
+  Future<List<AdmissionSubmittedChoice>> choices() async {
+    final wire = _StaffCategoryWire(await read(
+      '${directory._admissionCasePath(school, selected.link)}/form-answers',
+      16 * 1024,
+      bareNoStore: true,
+    ));
+    final rows = <AdmissionSubmittedChoice>[];
+    wire._require(0x5b);
+    if (!wire._take(0x5d)) {
+      do {
+        if (rows.length >= 8) throw _invalid;
+        final row = wire._object(2, (key) => switch (key) {
+          'label' || 'selected' => wire._string(),
+          _ => throw _invalid,
+        });
+        rows.add((label: _field(row, 'label', 100), selected: _field(row, 'selected', 60)));
+      } while (wire._take(0x2c));
+      wire._require(0x5d);
+    }
+    wire._end();
+    current();
+    return List.unmodifiable(rows);
+  }
+}

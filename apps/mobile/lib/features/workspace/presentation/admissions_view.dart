@@ -173,6 +173,13 @@ class _AdmissionDetailViewState extends State<_AdmissionDetailView> {
                           runtime: runtime,
                           selection: detail.link,
                         ),
+                      if (school.canReadAdmissions)
+                        _AdmissionSubmittedChoicesCheck(
+                          key: ValueKey(('submitted-choices', detail.link)),
+                          school: school,
+                          runtime: runtime,
+                          selected: detail,
+                        ),
                     ],
                   ),
                 ),
@@ -1107,6 +1114,181 @@ class _AdmissionDocumentStatusCheckState
             ],
           ),
         ],
+      ],
+    );
+  }
+}
+
+
+class _AdmissionSubmittedChoicesCheck extends StatefulWidget {
+  const _AdmissionSubmittedChoicesCheck({
+    super.key,
+    required this.school,
+    required this.runtime,
+    required this.selected,
+  });
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+  final AdmissionCase selected;
+
+  @override
+  State<_AdmissionSubmittedChoicesCheck> createState() =>
+      _AdmissionSubmittedChoicesCheckState();
+}
+
+class _AdmissionSubmittedChoicesCheckState
+    extends State<_AdmissionSubmittedChoicesCheck> {
+  late final _school = widget.school;
+  late final _runtime = widget.runtime;
+  late final _selected = widget.selected;
+  late final _session = _runtime.session;
+  late final _generation = _session.generation;
+  late final _epoch = _session.protectedReadEpoch;
+  AccessLease? _lease;
+  CancelToken? _request;
+  VoidCallback? _cleanup;
+  Timer? _expiry;
+  List<AdmissionSubmittedChoice>? _result;
+  bool _retired = false, _unverified = false;
+
+  bool get _scope =>
+      mounted && !_retired &&
+      identical(_school, widget.school) &&
+      identical(_runtime, widget.runtime) &&
+      identical(_selected, widget.selected) &&
+      _school.canReadAdmissions &&
+      _session.phase == SessionPhase.signedIn &&
+      !_session.protectedReadsSuspended &&
+      _session.generation == _generation &&
+      _session.protectedReadEpoch == _epoch;
+
+  bool get _current => _scope && _lease != null &&
+      _session.isCurrentBearer(_lease!);
+
+  void _clear() {
+    _request?.cancel();
+    _request = null;
+    _result = null;
+    _unverified = false;
+  }
+
+  void _retire() {
+    if (_retired) return;
+    _retired = true;
+    _clear();
+    _expiry?.cancel();
+    _expiry = null;
+    _cleanup?.call();
+    _cleanup = null;
+    _lease = null;
+  }
+
+  void _changed() {
+    if (mounted && !_retired && (!_scope || (_lease != null && !_current))) {
+      setState(_retire);
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _session.addListener(_changed);
+  }
+
+  @override
+  void didUpdateWidget(covariant _AdmissionSubmittedChoicesCheck oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_scope) _retire();
+  }
+
+  @override
+  void dispose() {
+    _session.removeListener(_changed);
+    _retire();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    if (!_scope || _request != null) return;
+    final request = CancelToken();
+    setState(() {
+      _clear();
+      _request = request;
+    });
+    try {
+      final lease = _lease ?? await _session.access();
+      if (!_scope || !identical(_request, request) ||
+          request.isCancelled || !_session.isCurrentBearer(lease)) {
+        throw const NoWorkspaceSession();
+      }
+      if (_lease == null) {
+        _lease = lease;
+        _cleanup = _session.registerAccessCleanup(lease, () {
+          if (mounted && !_retired) setState(_retire);
+        });
+        _expiry = Timer.periodic(const Duration(milliseconds: 250), (_) => _changed());
+      }
+      final result = await _runtime.directory.readAdmissionSubmittedChoices(
+        _school, _selected, lease, cancel: request,
+      );
+      if (!_current || !identical(_request, request) || request.isCancelled) return;
+      setState(() {
+        _request = null;
+        _result = result;
+      });
+    } catch (_) {
+      if (!_scope || !identical(_request, request)) return;
+      if (_lease != null && !_current) {
+        setState(_retire);
+        return;
+      }
+      setState(() {
+        _request = null;
+        _result = null;
+        _unverified = true;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_retired && (!_scope || (_lease != null && !_current))) _retire();
+    if (_retired) return const SizedBox.shrink();
+    final result = _result;
+    return Column(
+      spacing: 8,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (_request != null)
+          const LinearProgressIndicator(semanticsLabel: 'Checking submitted form choices'),
+        if (_unverified)
+          const Text('Submitted form choices are unavailable for this exact case. No answer status was inferred.'),
+        if (result != null) ...[
+          const Text('Recorded submitted form choices · Read only'),
+          if (result.isEmpty)
+            const Text('A recorded submission contains no selected choices.')
+          else
+            for (var index = 0; index < result.length; index++)
+              Card(
+                child: ListTile(
+                  title: Text('${index + 1}. ${result[index].label}'),
+                  subtitle: Text(result[index].selected),
+                ),
+              ),
+          const Text('These choices are not an admission decision, document approval or enrollment confirmation.'),
+        ],
+        if (_request == null)
+          OutlinedButton(
+            onPressed: _load,
+            child: Text(result == null && !_unverified
+                ? 'Check submitted form choices'
+                : 'Recheck submitted form choices'),
+          ),
+        if (_request != null || result != null || _unverified)
+          TextButton(
+            onPressed: () => setState(_clear),
+            child: const Text('Hide submitted form choices'),
+          ),
       ],
     );
   }

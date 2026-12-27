@@ -745,6 +745,11 @@ class SchoolDirectory {
       try { nameLease = await _session.access(); }
       on NoWorkspaceSession { throw _signedOut; }
     }
+    AccessLease? recognitionDraftLease;
+    if (school.canReadStaffRecognition&&school.permissions.contains('recognition.draft')) {
+      try { recognitionDraftLease=await _session.access(); }
+      on NoWorkspaceSession { throw _signedOut; }
+    }
     void ensureCurrent() {
       if (_session.generation != generation ||
           _session.protectedReadEpoch != epoch) {
@@ -786,6 +791,11 @@ class SchoolDirectory {
         school.canReadStaffRecognition &&
         before.canReadStaffRecognition &&
         current.canReadStaffRecognition;
+    final draftPlacementLease=recognitionDraftLease;
+    final allowDraftPlacement=draftPlacementLease!=null&&_session.isCurrentBearer(draftPlacementLease)&&
+      before.permissions.contains('recognition.draft')&&current.permissions.contains('recognition.draft')&&
+      before.slug.value==school.slug.value&&current.slug.value==school.slug.value&&
+      before.displayName==school.displayName&&current.displayName==school.displayName;
     final keepPlacements = current.canReadPlacements;
     StudentPage attachNameSelection(StudentPage result) {
       final lease = nameLease;
@@ -819,7 +829,7 @@ class SchoolDirectory {
                 ? StaffTransportLearner._(transportScope, row.id)
                 : null,
             addRecognition
-                ? StaffRecognitionStudent._(recognitionScope, row.id)
+                ? StaffRecognitionStudent._(recognitionScope,row.id,allowDraftPlacement?draftPlacementLease:null)
                 : null,
           ),
         ),
