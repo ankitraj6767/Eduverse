@@ -60,7 +60,12 @@ export default async function ClassActivityLog({params,searchParams}:{
       <p>School timezone: {result.timezone}</p>
       <p><a className="text-link" href={base+'/activity-history/'+row.yearId+'/'+row.classId}>View historical group activity log</a></p>
       {result.categories.length?<ul aria-label="Recorded group activities">
-        {result.categories.map(category=><li key={category}>{activityLabels[category]}</li>)}
+        {result.categories.map(category=><li key={category}>{activityLabels[category]}
+          {day===today&&school.permissions.includes('students.read')&&school.permissions.includes('class_activity_participation.read')&&
+            <> <a className="text-link" href={route+'/participation?'+new URLSearchParams({
+              year:row.yearId,class:row.classId,date:day,category,
+            })}>View exact {activityLabels[category]} participation</a></>}
+        </li>)}
       </ul>:<p>No group activity categories are recorded for this date.</p>}
       {candidate.success&&<p role="status">{result.categories.includes(candidate.data)
         ?activityLabels[candidate.data]+' is recorded for this date.':'The category could not be confirmed. Review the current list before trying again.'}</p>}
