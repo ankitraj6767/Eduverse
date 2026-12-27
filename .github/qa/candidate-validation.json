@@ -1,24 +1,12 @@
 {
   "version": 1,
-  "lane": "web",
-  "base": "49e3678ab85c93328a3a9694a94b99dd6ed13eec",
-  "candidate": "457890bf6787ca0c7231eb44e3cbc04eac118db2",
-  "tree": "c9e1a3879ce6956217b425e327c213b2e1127adf",
+  "lane": "api",
+  "base": "7ad7a31383e5fce0e958132c18386ff58c23f5a7",
+  "candidate": "ace758ce2979ac888b49a9731cf01b5abccc9b60",
+  "tree": "469b57f5c7ac744eb5eb1d33836bc18ac9a528e6",
   "paths": [
-    "apps/web/app/workspace/[schoolId]/my-classes/conference-schedule/page.tsx",
-    "apps/web/app/workspace/[schoolId]/my-classes/conference-schedule/retained-guard.tsx",
-    "apps/web/app/workspace/[schoolId]/my-classes/page.tsx",
-    "apps/web/app/workspace/[schoolId]/my-operational-follow-ups/page.tsx",
-    "apps/web/app/workspace/[schoolId]/setup-review/page.tsx",
-    "apps/web/lib/operational-follow-ups-api.ts",
-    "apps/web/lib/operational-follow-ups-read.ts",
-    "apps/web/lib/own-assigned-conference-api.ts",
-    "apps/web/lib/own-assigned-conference-contracts.ts",
-    "apps/web/lib/school-setup-review-api.ts",
-    "apps/web/test/attendance-policy-degrade.test.ts",
-    "apps/web/test/operational-follow-up-return.test.ts",
-    "apps/web/test/operational-follow-ups-read.test.ts",
-    "apps/web/test/own-assigned-conference.test.ts",
-    "apps/web/test/school-setup-review.test.ts"
+    "apps/api/src/main/java/com/eduverse/SchoolLibraryLoans.java",
+    "apps/api/src/test/java/com/eduverse/MemberLibraryLoanPageCurrentAuthorityTest.java",
+    "contracts/openapi/school-directory.yaml"
   ]
 }
