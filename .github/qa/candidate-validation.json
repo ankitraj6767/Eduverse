@@ -1,12 +1,15 @@
 {
   "version": 1,
-  "lane": "flutter",
-  "base": "e3af13b0d2995928778418a7a6c35f3f3229426c",
-  "candidate": "7ba060ca7698b8d82c48bb5e47bcc799aba2b9df",
-  "tree": "9521952a8e303699e1d1911706a42cc82b798613",
+  "lane": "web",
+  "base": "c8fb3c1eb7bd161d0245712c4956ed18dd3f97f5",
+  "candidate": "6fa7d80df4238464cf3a12c1e1c056b5acbdac89",
+  "tree": "674ec332f1d1cf1472bd11478f4d28212bdecc3d",
   "paths": [
-    "apps/mobile/lib/features/workspace/data/reviewed_class_notice_creation.dart",
-    "apps/mobile/lib/features/workspace/presentation/staff_class_announcements_view.dart",
-    "apps/mobile/test/staff_class_announcements_test.dart"
+    "apps/web/app/workspace/[schoolId]/my-classes/activity-log/page.tsx",
+    "apps/web/app/workspace/[schoolId]/my-classes/activity-log/participation/page.tsx",
+    "apps/web/lib/class-participation-api.ts",
+    "apps/web/lib/class-participation-contracts.ts",
+    "apps/web/lib/class-participation-ticket.ts",
+    "apps/web/test/class-participation.test.ts"
   ]
 }
