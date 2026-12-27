@@ -30,6 +30,8 @@ const _studentProof = '/api/v1/schools/$schoolId/my-student';
 const _loans = '$_library/loans';
 String _ownPoint(int number) => '$_loans/${_loan(number)['cursor']}';
 String _linked(int number) => '$_loans/children/${child(number)['studentId']}';
+String _linkedPoint(int childNumber, int loanNumber) =>
+    '${_linked(childNumber)}/${_loan(loanNumber)['cursor']}';
 
 Map<String, Object?> _loan(int index) => {
   'cursor': 'af4dc7a0-8904-4e49-b30a-${index.toString().padLeft(12, '0')}',
@@ -72,6 +74,7 @@ class _LoanPointAdapter extends DirectoryAdapter {
 
   bool noStore = true;
   bool contentRange = false;
+  List<String>? cacheControl;
 
   @override
   Future<ResponseBody> fetch(
@@ -81,9 +84,11 @@ class _LoanPointAdapter extends DirectoryAdapter {
   ) async {
     final response = await super.fetch(options, data, cancel);
     if (options.path == _ownPoint(2) ||
-        (options.path.startsWith(_loans) &&
-            options.queryParameters['limit'] == 1)) {
+        options.path == _linkedPoint(1, 2)) {
       if (noStore) response.headers['cache-control'] = ['no-store'];
+      if (cacheControl case final values?) {
+        response.headers['cache-control'] = values;
+      }
       if (contentRange) response.headers['content-range'] = ['items 0-0/2'];
     }
     return response;
@@ -605,21 +610,16 @@ void main() {
       var revoked = false;
       final adapter = _LoanPointAdapter((r) {
         if (r.path == childrenPath && revoked) return (200, [child(2)]);
-        if (r.path != _linked(1)) return _standard(r);
-        if (r.queryParameters['limit'] == 1) {
+        if (r.path == _linkedPoint(1, 2)) {
           if (++pointReads == 1) return pending.future;
           if (pointReads == 3) {
             revoked = true;
-            return (
-              200,
-              [
-                {..._loan(2), 'returnedOn': '2028-03-01'},
-              ],
-            );
+            return (200, {..._loan(2), 'returnedOn': '2028-03-01'});
           }
-          return (200, [_loan(2)]);
+          return (200, _loan(2));
         }
-        return (200, [_loan(2)]);
+        if (r.path == _linked(1)) return (200, [_loan(2)]);
+        return _standard(r);
       });
       await openLibrary(tester, adapter);
       await tapList(tester, 'Linked library loans');
@@ -629,12 +629,7 @@ void main() {
       await tester.pump();
       expect(find.text('Status: On loan'), findsNothing);
       expect(find.text('Synthetic loan 2'), findsNothing);
-      pending.complete((
-        200,
-        [
-          {..._loan(2), 'returnedOn': '2028-03-01'},
-        ],
-      ));
+      pending.complete((200, {..._loan(2), 'returnedOn': '2028-03-01'}));
       await tester.pumpAndSettle();
       expect(find.textContaining('Return recorded:'), findsOneWidget);
       expect(find.text('Recorded status: On loan'), findsNothing);
@@ -649,12 +644,145 @@ void main() {
       expect(find.text('Recorded status: On loan'), findsNothing);
       expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
       expect(
-        adapter.requests.where((r) => r.queryParameters['limit'] == 1).map(
-          (r) => (r.path, r.queryParameters['after']),
+        adapter.requests.where((r) => r.path.startsWith(_loans)).map(
+          (r) => r.path,
         ),
-        List.filled(3, (_linked(1), _loan(1)['cursor'])),
+        [_linked(1), ...List.filled(3, _linkedPoint(1, 2))],
+      );
+      expect(
+        adapter.requests.where((r) => r.path == _linkedPoint(1, 2)).every(
+          (r) => r.queryParameters.isEmpty && !r.followRedirects,
+        ),
+        isTrue,
       );
       expect(find.text('Back to loan history'), findsOneWidget);
+    },
+  );
+
+  test(
+    'linked exact loan point accepts only the selected private six-field record',
+    () async {
+      Object? wire = {..._loan(2), 'returnedOn': '2028-03-01'};
+      var code = 200;
+      final adapter = _LoanPointAdapter((r) {
+        if (r.path == _linkedPoint(1, 2)) return (code, wire);
+        if (r.path == _linked(1)) return (200, [_loan(2)]);
+        return _standard(r);
+      });
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final access = await directory.libraryCatalogAccess(school);
+      final chosen = (await directory.libraryLoanChildren(school, access))
+          .children
+          .first;
+      final ledger = await directory.memberLibraryLoans(
+        school, access, child: chosen,
+      );
+      final selected = ledger.loans.single;
+
+      Future<MemberLibraryLoan?> read(MemberLibraryLoan row) =>
+          directory.recheckMemberLibraryLoan(
+            school,
+            access,
+            row,
+            child: chosen,
+            cancel: CancelToken(),
+          );
+      final before = adapter.requests.length;
+      final verified = await read(selected);
+      expect(verified?.returnedOn, DateTime.utc(2028, 3, 1));
+      expect(adapter.requests.skip(before).map((r) => r.path), [
+        _capability,
+        childrenPath,
+        _linkedPoint(1, 2),
+        _capability,
+        childrenPath,
+      ]);
+      final point = adapter.requests[before + 2];
+      expect(point.queryParameters, isEmpty);
+      expect(point.followRedirects, isFalse);
+      final invalid = failure(DirectoryFailureKind.invalidResponse);
+      adapter.noStore = false;
+      await expectLater(read(selected), invalid);
+      adapter.noStore = true;
+      adapter.cacheControl = ['no-store, max-age=0'];
+      await expectLater(read(selected), invalid);
+      adapter.cacheControl = null;
+      code = 206;
+      await expectLater(read(selected), invalid);
+      code = 200;
+      adapter.contentRange = true;
+      await expectLater(read(selected), invalid);
+      adapter.contentRange = false;
+      for (final invalidWire in [
+        [_loan(2)],
+        <Object?>[],
+        _loan(3),
+        _loan(2)..remove('returnedOn'),
+        _loan(2)..remove('author'),
+        {..._loan(2), 'accessionCode': 'Unexpected field'},
+        {..._loan(2), 'issuedOn': '2028-02-27'},
+        {..._loan(2), 'dueOn': '2028-03-05'},
+      ]) {
+        wire = invalidWire;
+        await expectLater(read(selected), invalid);
+      }
+      wire = _loan(2);
+      await expectLater(read(verified!), invalid);
+      expect(adapter.requests.where((r) => r.path == _linked(1)), hasLength(1));
+      expect(
+        adapter.requests.where((r) => r.path == _linkedPoint(1, 2)).every(
+          (r) => r.queryParameters.isEmpty && !r.followRedirects,
+        ),
+        isTrue,
+      );
+    },
+  );
+
+  testWidgets(
+    'linked exact loan 404 is neutral and only deliberate retry uses its point',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(800, 850));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      var pointReads = 0;
+      final adapter = _LoanPointAdapter((r) {
+        if (r.path == _linkedPoint(1, 2)) {
+          if (++pointReads == 1) return (404, null);
+          return (200, {..._loan(2), 'returnedOn': '2028-03-01'});
+        }
+        if (r.path == _linked(1)) return (200, [_loan(2)]);
+        return _standard(r);
+      });
+      await openLibrary(tester, adapter);
+      await tapList(tester, 'Linked library loans');
+      await tapList(tester, 'Linked child 1');
+      expect(find.text('Status: On loan'), findsOneWidget);
+      await tapList(tester, 'Check this loan');
+      expect(pointReads, 1);
+      expect(find.text('Try again'), findsOneWidget);
+      expect(find.text('Synthetic loan 2'), findsNothing);
+      expect(find.text('No library loans are listed.'), findsNothing);
+      expect(find.text('This exact loan could not be verified.'), findsNothing);
+      expect(adapter.requests.where((r) => r.path == _linked(1)), hasLength(1));
+
+      await tester.tap(find.text('Try again'));
+      await tester.pumpAndSettle();
+      expect(pointReads, 2);
+      expect(find.textContaining('Return recorded:'), findsOneWidget);
+      expect(find.text('Recorded status: On loan'), findsNothing);
+      expect(
+        adapter.requests.where((r) => r.path.startsWith(_loans)).map(
+          (r) => r.path,
+        ),
+        [_linked(1), _linkedPoint(1, 2), _linkedPoint(1, 2)],
+      );
+      expect(
+        adapter.requests.where((r) => r.path == _linkedPoint(1, 2)).every(
+          (r) => r.queryParameters.isEmpty && !r.followRedirects,
+        ),
+        isTrue,
+      );
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
     },
   );
 

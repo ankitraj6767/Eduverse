@@ -39,10 +39,12 @@ class _StaffSurveyDraftEditorState extends State<_StaffSurveyDraftEditorView> {
   StaffSurveyDraftEditReview? _review, _readback;
   String? _status;
   bool _showClosure = false;
+  bool _showClosedDefinitions = false;
+  int _draftListGeneration = 0;
   bool _creating = false;
   final _creationChild = GlobalKey<_StaffSurveyCreationPaneState>();
 
-  bool get _current =>
+  bool get _scopeCurrent =>
       mounted &&
       identical(widget.runtime.session, _session) &&
       widget.school.canEditStaffSurveyDrafts &&
@@ -50,6 +52,8 @@ class _StaffSurveyDraftEditorState extends State<_StaffSurveyDraftEditorView> {
       !_session.protectedReadsSuspended &&
       _session.generation == _generation &&
       _session.protectedReadEpoch == _epoch;
+
+  bool get _current => _scopeCurrent && !_showClosedDefinitions;
 
   bool _accept(CancelToken request) => _current && identical(request, _request);
 
@@ -68,6 +72,7 @@ class _StaffSurveyDraftEditorState extends State<_StaffSurveyDraftEditorView> {
   }
 
   void _forget() {
+    _draftListGeneration++;
     _creationChild.currentState?._erase();
     _creating = false;
     _request?.cancel();
@@ -76,16 +81,17 @@ class _StaffSurveyDraftEditorState extends State<_StaffSurveyDraftEditorView> {
     _hideDraft();
     _status = null;
     _showClosure = false;
+    _showClosedDefinitions = false;
   }
 
   void _stateChanged() {
-    if (mounted && !_current) setState(_forget);
+    if (mounted && !_scopeCurrent) setState(_forget);
   }
 
   @override
   void didUpdateWidget(covariant _StaffSurveyDraftEditorView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!_current ||
+    if (!_scopeCurrent ||
         !identical(oldWidget.school, widget.school) ||
         !identical(oldWidget.runtime, widget.runtime)) {
       _forget();
@@ -100,9 +106,13 @@ class _StaffSurveyDraftEditorState extends State<_StaffSurveyDraftEditorView> {
   }
 
   Future<void> _load([StaffSurveyDraftList? next]) async {
-    if (!_current || _creating || _request != null) return;
+    if (!_current || _creating || _showClosure || _request != null ||
+        (next != null && !identical(next, _list))) {
+      return;
+    }
     final request = CancelToken();
     setState(() {
+      _draftListGeneration++;
       _request = request;
       _list = null;
       _hideDraft();
@@ -130,12 +140,13 @@ class _StaffSurveyDraftEditorState extends State<_StaffSurveyDraftEditorView> {
 
   Future<void> _select(StaffSurveyDraftListEntry entry) async {
     if (!_current ||
-        _creating || _request != null ||
+        _creating || _showClosure || _request != null ||
         !(_list?.drafts.contains(entry) ?? false)) {
       return;
     }
     final request = CancelToken();
     setState(() {
+      _draftListGeneration++;
       _request = request;
       _list = null;
       _status = null;
@@ -167,9 +178,7 @@ class _StaffSurveyDraftEditorState extends State<_StaffSurveyDraftEditorView> {
   }
 
   void _prepare(StaffSurveyDraftDefinition definition) {
-    if (!_current || _request != null || !identical(_definition, definition)) {
-      return;
-    }
+    if (!_editing(definition)) return;
     try {
       final review = widget.runtime.directory.reviewStaffSurveyDraftEdit(
         widget.school,
@@ -249,50 +258,93 @@ class _StaffSurveyDraftEditorState extends State<_StaffSurveyDraftEditorView> {
     });
   }
 
+  bool _editing(StaffSurveyDraftDefinition definition) =>
+      _current && !_creating && !_showClosure && _request == null &&
+      _review == null && _readback == null && identical(_definition, definition);
+
+  bool _ownsQuestion(StaffSurveyDraftDefinition definition,
+      _DraftSurveyQuestionFields question) =>
+      _editing(definition) && _questions.any((row) => identical(row, question));
+
+  bool _ownsQuestionAt(StaffSurveyDraftDefinition definition,
+      _DraftSurveyQuestionFields question, int index) =>
+      _ownsQuestion(definition, question) && index >= 0 &&
+      index < _questions.length && identical(_questions[index], question);
+
+  bool _ownsChoiceAt(StaffSurveyDraftDefinition definition,
+      _DraftSurveyQuestionFields question, _DraftSurveyField choice, int index) =>
+      _ownsQuestion(definition, question) && index >= 0 &&
+      index < question.choices.length && identical(question.choices[index], choice);
+
+  bool _ownsField(StaffSurveyDraftDefinition definition, _DraftSurveyField field) =>
+      _editing(definition) && (identical(_title, field) ||
+        _questions.any((question) => identical(question.prompt, field) ||
+          question.choices.any((choice) => identical(choice, field))));
+
   void _move<T>(List<T> fields, int index, int by) {
-    if (index + by < 0 || index + by >= fields.length) return;
+    if (index < 0 || index >= fields.length ||
+        index + by < 0 || index + by >= fields.length) {
+      return;
+    }
     setState(() => fields.insert(index + by, fields.removeAt(index)));
   }
 
-  Widget _field(_DraftSurveyField field, String label, int max) =>
+  Widget _field(StaffSurveyDraftDefinition definition,
+      _DraftSurveyField field, String label, int max) =>
       TextFormField(
         key: ObjectKey(field),
         initialValue: field.value,
         maxLength: max,
         decoration: InputDecoration(labelText: label),
-        onChanged: (value) => field.value = value,
+        onChanged: (value) {
+          if (_ownsField(definition, field)) field.value = value;
+        },
       );
 
-  Widget _editableQuestion(_DraftSurveyQuestionFields q, int index) => Card(
+  Widget _editableQuestion(StaffSurveyDraftDefinition definition,
+      _DraftSurveyQuestionFields q, int index) => Card(
     key: ObjectKey(q),
     child: Padding(
       padding: const EdgeInsets.all(12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _field(q.prompt, 'Question ${index + 1}', 200),
+          _field(definition, q.prompt, 'Question ${index + 1}', 200),
           for (final (i, choice) in q.choices.indexed)
             Column(
               key: ObjectKey(choice),
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                _field(choice, 'Question ${index + 1}, choice ${i + 1}', 80),
+                _field(definition, choice, 'Question ${index + 1}, choice ${i + 1}', 80),
                 Wrap(
                   children: [
                     TextButton(
-                      onPressed: i == 0 ? null : () => _move(q.choices, i, -1),
+                      onPressed: i == 0 ? null : () {
+                        if (_ownsChoiceAt(definition, q, choice, i)) {
+                          _move(q.choices, i, -1);
+                        }
+                      },
                       child: Text('Move choice ${i + 1} up'),
                     ),
                     TextButton(
                       onPressed: i == q.choices.length - 1
                           ? null
-                          : () => _move(q.choices, i, 1),
+                          : () {
+                            if (_ownsChoiceAt(definition, q, choice, i)) {
+                              _move(q.choices, i, 1);
+                            }
+                          },
                       child: Text('Move choice ${i + 1} down'),
                     ),
                     TextButton(
                       onPressed: q.choices.length <= 2
                           ? null
-                          : () => setState(() => q.choices.removeAt(i)),
+                          : () {
+                            if (_ownsChoiceAt(definition, q, choice, i) &&
+                                q.choices.length > 2) {
+                              setState(() => q.choices.removeAt(i));
+                            }
+                          },
                       child: Text('Remove choice ${i + 1}'),
                     ),
                   ],
@@ -304,26 +356,43 @@ class _StaffSurveyDraftEditorState extends State<_StaffSurveyDraftEditorView> {
               TextButton(
                 onPressed: q.choices.length >= 5
                     ? null
-                    : () =>
-                          setState(() => q.choices.add(_DraftSurveyField(''))),
+                    : () {
+                      if (_ownsQuestionAt(definition, q, index) &&
+                          q.choices.length < 5) {
+                        setState(() => q.choices.add(_DraftSurveyField('')));
+                      }
+                    },
                 child: Text('Add choice to question ${index + 1}'),
               ),
               TextButton(
                 onPressed: index == 0
                     ? null
-                    : () => _move(_questions, index, -1),
+                    : () {
+                      if (_ownsQuestionAt(definition, q, index)) {
+                        _move(_questions, index, -1);
+                      }
+                    },
                 child: Text('Move question ${index + 1} up'),
               ),
               TextButton(
                 onPressed: index == _questions.length - 1
                     ? null
-                    : () => _move(_questions, index, 1),
+                    : () {
+                      if (_ownsQuestionAt(definition, q, index)) {
+                        _move(_questions, index, 1);
+                      }
+                    },
                 child: Text('Move question ${index + 1} down'),
               ),
               TextButton(
                 onPressed: _questions.length <= 1
                     ? null
-                    : () => setState(() => _questions.removeAt(index)),
+                    : () {
+                      if (_ownsQuestionAt(definition, q, index) &&
+                          _questions.length > 1) {
+                        setState(() => _questions.removeAt(index));
+                      }
+                    },
                 child: Text('Remove question ${index + 1}'),
               ),
             ],
@@ -335,7 +404,16 @@ class _StaffSurveyDraftEditorState extends State<_StaffSurveyDraftEditorView> {
 
   @override
   Widget build(BuildContext context) {
-    if (!_current) return const SizedBox.shrink();
+    if (!_scopeCurrent) return const SizedBox.shrink();
+    if (_showClosedDefinitions) {
+      return _ClosedStaffSurveyPane(
+        school: widget.school,
+        runtime: widget.runtime,
+        exit: () {
+          if (mounted && _showClosedDefinitions) setState(_forget);
+        },
+      );
+    }
     if (_creating) {
       return _StaffSurveyCreationPane(
         key: _creationChild, school: widget.school, runtime: widget.runtime,
@@ -349,7 +427,7 @@ class _StaffSurveyDraftEditorState extends State<_StaffSurveyDraftEditorView> {
         exit: () => setState(() => _showClosure = false),
       );
     }
-    final list = _list, definition = _definition;
+    final list = _list, definition = _definition, listIssued = _draftListGeneration;
     final review = _review, readback = _readback;
     return ListView(
       padding: const EdgeInsets.all(16),
@@ -383,21 +461,27 @@ class _StaffSurveyDraftEditorState extends State<_StaffSurveyDraftEditorView> {
             child: const Text('Confirm exact draft edit'),
           ),
           TextButton(
-            onPressed: () => setState(() => _review = null),
+            onPressed: () {
+              if (_current && identical(_review, review)) {
+                setState(() => _review = null);
+              }
+            },
             child: const Text('Return to draft edits'),
           ),
         ] else if (definition != null) ...[
           Text(definition.guidance),
-          _field(_title!, 'Draft title', 120),
-          for (final (i, q) in _questions.indexed) _editableQuestion(q, i),
+          _field(definition, _title!, 'Draft title', 120),
+          for (final (i, q) in _questions.indexed) _editableQuestion(definition, q, i),
           OutlinedButton(
             onPressed: _questions.length >= 8
                 ? null
-                : () => setState(
-                    () => _questions.add(
+                : () {
+                  if (_editing(definition) && _questions.length < 8) {
+                    setState(() => _questions.add(
                       _DraftSurveyQuestionFields('', ['', '']),
-                    ),
-                  ),
+                    ));
+                  }
+                },
             child: const Text('Add question'),
           ),
           FilledButton(
@@ -405,21 +489,50 @@ class _StaffSurveyDraftEditorState extends State<_StaffSurveyDraftEditorView> {
             child: const Text('Review draft edits'),
           ),
           TextButton(
-            onPressed: () => _load(),
+            onPressed: () {
+              if (_editing(definition)) _load();
+            },
             child: const Text('Discard edits and return to draft list'),
           ),
         ] else ...[
           if (widget.runtime.directory.canReviewStaffSurveyCreation(widget.school))
             OutlinedButton(onPressed: () {
-              if (!_current || _creating || _request != null || _definition != null || _review != null || _readback != null) return;
+              if (!_current || listIssued != _draftListGeneration || _creating ||
+                  _request != null || _definition != null || _review != null || _readback != null) {
+                return;
+              }
               setState(() { _forget(); _creating = true; });
             }, child: const Text('Review new private staff survey')),
           TextButton(
-            onPressed: () => setState(() => _showClosure = true),
+            onPressed: () {
+              if (_current && listIssued == _draftListGeneration &&
+                  _request == null && !_creating) {
+                setState(() => _showClosure = true);
+              }
+            },
             child: const Text('Manage open staff surveys'),
           ),
           OutlinedButton(
-            onPressed: () => _load(),
+            onPressed: () {
+              if (!_current || listIssued != _draftListGeneration || _request != null ||
+                  _creating || _showClosure || _definition != null || _review != null || _readback != null) {
+                return;
+              }
+              setState(() {
+                _forget();
+                _showClosedDefinitions = true;
+              });
+            },
+            child: const Text('View closed survey definitions'),
+          ),
+          OutlinedButton(
+            onPressed: () {
+              if (_current && listIssued == _draftListGeneration &&
+                  identical(_list, list) && _definition == null &&
+                  _review == null && _readback == null) {
+                _load();
+              }
+            },
             child: Text(
               list == null ? 'Load private drafts' : 'Refresh private drafts',
             ),
@@ -436,7 +549,11 @@ class _StaffSurveyDraftEditorState extends State<_StaffSurveyDraftEditorView> {
               ),
             if (list.hasNext)
               OutlinedButton(
-                onPressed: () => _load(list),
+                onPressed: () {
+                  if (_current && listIssued == _draftListGeneration && identical(_list, list)) {
+                    _load(list);
+                  }
+                },
                 child: const Text('Next staff survey drafts'),
               ),
           ],
@@ -683,5 +800,230 @@ class _StaffSurveyCreationPaneState extends State<_StaffSurveyCreationPane> {
           OutlinedButton(onPressed: () => _finish(check: true), child: const Text('Check exact known survey draft only')),
       ],
     ]);
+  }
+}
+
+
+/// Read-only isolated archive; no draft, closure or results action is present.
+class _ClosedStaffSurveyPane extends StatefulWidget {
+  const _ClosedStaffSurveyPane({
+    required this.school, required this.runtime, required this.exit,
+  });
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+  final VoidCallback exit;
+
+  @override
+  State<_ClosedStaffSurveyPane> createState() => _ClosedStaffSurveyPaneState();
+}
+
+class _ClosedStaffSurveyPaneState extends State<_ClosedStaffSurveyPane> {
+  late final _school = widget.school;
+  late final _runtime = widget.runtime;
+  late final _session = _runtime.session;
+  late final _generation = _session.generation, _epoch = _session.protectedReadEpoch;
+  AccessLease? _lease;
+  VoidCallback? _cleanup;
+  Timer? _expiry;
+  CancelToken? _request;
+  ClosedStaffSurveyPage? _page;
+  ClosedStaffSurveyDefinition? _definition;
+  bool _retired = false, _unavailable = false;
+  int _controlGeneration = 0;
+
+  bool get _scope => mounted && !_retired &&
+      identical(_school, widget.school) && identical(_runtime, widget.runtime) &&
+      _school.canEditStaffSurveyDrafts &&
+      _session.phase == SessionPhase.signedIn && !_session.protectedReadsSuspended &&
+      _session.generation == _generation && _session.protectedReadEpoch == _epoch;
+  bool get _current => _scope && _lease != null && _session.isCurrentBearer(_lease!);
+
+  void _clear() {
+    _controlGeneration++;
+    _request?.cancel();
+    _request = null;
+    _page = null;
+    _definition = null;
+    _unavailable = false;
+  }
+  void _retire() {
+    if (_retired) return;
+    _retired = true;
+    _clear();
+    _cleanup?.call();
+    _cleanup = null;
+    _expiry?.cancel();
+    _expiry = null;
+    _lease = null;
+  }
+  void _changed() {
+    if (mounted && !_retired && (!_scope || (_lease != null && !_current))) {
+      setState(_retire);
+    }
+  }
+  @override
+  void initState() {
+    super.initState();
+    _session.addListener(_changed);
+  }
+  @override
+  void didUpdateWidget(covariant _ClosedStaffSurveyPane oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_scope) _retire();
+  }
+  @override
+  void dispose() {
+    _session.removeListener(_changed);
+    _retire();
+    super.dispose();
+  }
+
+  bool _accept(CancelToken request) =>
+      _current && identical(request, _request) && !request.isCancelled;
+
+  Future<AccessLease> _openLease(CancelToken request) async {
+    final existing = _lease;
+    if (existing != null) {
+      if (!_accept(request)) throw const NoWorkspaceSession();
+      return existing;
+    }
+    final lease = await _session.access();
+    if (!_scope || !identical(request, _request) || request.isCancelled ||
+        !_session.isCurrentBearer(lease)) {
+      throw const NoWorkspaceSession();
+    }
+    _lease = lease;
+    _cleanup = _session.registerAccessCleanup(lease, () {
+      if (mounted && !_retired) setState(_retire);
+    });
+    _expiry = Timer.periodic(const Duration(milliseconds: 250), (_) => _changed());
+    return lease;
+  }
+
+  void _fail(CancelToken request) {
+    if (!mounted || !identical(request, _request)) return;
+    if (!_scope || (_lease != null && !_current)) {
+      setState(_retire);
+      return;
+    }
+    setState(() {
+      _clear();
+      _unavailable = true;
+    });
+  }
+
+  Future<void> _load({required int issued, ClosedStaffSurveyPage? expected, bool next = false}) async {
+    if (!_scope || issued != _controlGeneration || _request != null || _definition != null ||
+        !identical(expected, _page) || (next && !(expected?.hasNext ?? false))) {
+      return;
+    }
+    final request = CancelToken();
+    setState(() {
+      _clear();
+      _request = request;
+    });
+    try {
+      final lease = await _openLease(request);
+      final page = await _runtime.directory.readClosedStaffSurveyPage(
+        _school, lease, after: next ? expected : null, cancel: request,
+      );
+      if (!_accept(request)) return;
+      setState(() {
+        _request = null;
+        _page = page;
+      });
+    } catch (_) {
+      _fail(request);
+    }
+  }
+
+  Future<void> _select(int issued, ClosedStaffSurveyPage page, ClosedStaffSurveyChoice row) async {
+    if (!_current || issued != _controlGeneration || _request != null || !identical(page, _page) ||
+        !page.surveys.any((choice) => identical(choice, row))) {
+      return;
+    }
+    final request = CancelToken();
+    final lease = _lease!;
+    setState(() {
+      _clear();
+      _request = request;
+    });
+    try {
+      final found = await _runtime.directory.readExactClosedStaffSurvey(
+        _school, page, row, lease, cancel: request,
+      );
+      if (!_accept(request)) return;
+      setState(() {
+        _request = null;
+        _definition = found;
+      });
+    } catch (_) {
+      _fail(request);
+    }
+  }
+
+  void _exit() {
+    if (!mounted) return;
+    _retire();
+    widget.exit();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_retired && (!_scope || (_lease != null && !_current))) _retire();
+    final page = _page, definition = _definition, issued = _controlGeneration;
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        const _Heading('Closed survey definitions', 'Read only'),
+        const Text('These are the recorded questions and choices, not responses, turnout or aggregate results.'),
+        if (_retired)
+          const Text('The exact survey view is no longer available. Return for a fresh selection.')
+        else if (_request != null)
+          const LinearProgressIndicator(semanticsLabel: 'Checking private survey definition')
+        else if (definition != null) ...[
+          Text(definition.title),
+          Text('Closed · Revision ${definition.revision}'),
+          for (final (index, question) in definition.questions.indexed) ...[
+            Text('${index + 1}. ${question.prompt}'),
+            for (final (option, label) in question.choices.indexed)
+              Text('${option + 1}. $label'),
+          ],
+          OutlinedButton(
+            onPressed: () {
+              if (!_current || issued != _controlGeneration ||
+                  !identical(definition, _definition)) {
+                return;
+              }
+              setState(_clear);
+            },
+            child: const Text('Back to closed definitions'),
+          ),
+        ] else ...[
+          if (_unavailable)
+            Semantics(liveRegion: true,
+              child: const Text('This private survey observation could not be verified. No status was inferred.')),
+          OutlinedButton(
+            onPressed: () => _load(issued: issued, expected: page),
+            child: Text(page == null ? 'Load closed definitions' : 'Refresh closed definitions'),
+          ),
+          if (page != null) ...[
+            if (page.surveys.isEmpty)
+              const Text('No closed definitions on this page.'),
+            for (final row in page.surveys)
+              OutlinedButton(
+                onPressed: () => _select(issued, page, row),
+                child: Text('View closed definition: ${row.title} · Revision ${row.revision}'),
+              ),
+            if (page.hasNext)
+              OutlinedButton(
+                onPressed: () => _load(issued: issued, expected: page, next: true),
+                child: const Text('Next closed definitions page'),
+              ),
+          ],
+        ],
+        TextButton(onPressed: _exit, child: const Text('Return to survey drafts')),
+      ],
+    );
   }
 }

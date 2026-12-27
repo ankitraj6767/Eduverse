@@ -107,7 +107,7 @@ extension LinkedChildrenDirectory on SchoolDirectory {
     }
     if (children.length > SchoolDirectory.pageSize) throw _invalid;
     return LinkedChildPage._(
-      children,
+      List.unmodifiable(children),
       children.length == SchoolDirectory.pageSize
           ? LinkedChildCursor._(
               _childrenAuthority,
@@ -120,5 +120,135 @@ extension LinkedChildrenDirectory on SchoolDirectory {
       children.isEmpty ? null : FamilyAccess._(familyScope),
       after,
     );
+  }
+
+  /// Confirm only an already displayed exact child. The original list is
+  /// navigation, not authority; this point independently rechecks membership
+  /// and the current relationship. No page probe, retry or new entitlement.
+  Future<String> confirmLinkedChild(
+    SchoolMembership school,
+    LinkedChildPage page,
+    LinkedChild selected,
+    AccessLease lease, {
+    required CancelToken cancel,
+  }) async {
+    final scope = _familyScope(school);
+    if (page.familyAccess?._scope != scope ||
+        !page.children.any((row) => identical(row, selected))) {
+      throw _forbidden;
+    }
+    if (cancel.isCancelled || !_session.isCurrentBearer(lease)) {
+      throw _signedOut;
+    }
+    return _withStaffFollowupTransport(cancel, (request) async {
+      void current() {
+        if (scope != _familyScope(school) ||
+            !_session.isCurrentBearer(lease)) {
+          throw _signedOut;
+        }
+        if (request.isCancelled || cancel.isCancelled) throw _unavailable;
+      }
+
+      Future<String> observe() async {
+        current();
+        final response = await _dio.get<ResponseBody>(
+          '/api/v1/schools/${school.id}/my-children/${selected._studentId}',
+          cancelToken: request,
+          options: Options(
+            followRedirects: false,
+            responseType: ResponseType.stream,
+            receiveDataWhenStatusError: false,
+            validateStatus: (status) => status == 200,
+            headers: {
+              'Authorization': 'Bearer ${lease.token}',
+              'Accept': 'application/json',
+              'Cache-Control': 'no-store',
+            },
+          ),
+        );
+        current();
+        final body = response.data;
+        Iterable<String> values(String name) => response.headers.map.entries
+            .where((field) => field.key.toLowerCase() == name)
+            .expand((field) => field.value);
+        final media = values('content-type').toList();
+        final cache = values('cache-control').toList();
+        if (response.statusCode != 200 || body == null ||
+            response.headers.map.keys.any(
+              (name) => name.toLowerCase() == 'content-range',
+            ) ||
+            media.length != 1 ||
+            !_exactUtf8JsonMedia.hasMatch(media.single.trim()) ||
+            cache.length != 1 ||
+            cache.single.trim().toLowerCase() != 'no-store') {
+          throw _invalid;
+        }
+        final raw = await readBoundedUtf8Body(
+          body.stream,
+          maxBytes: 2048,
+          ensureCurrent: current,
+          abort: request.cancel,
+          cancellation: request.whenCancel,
+        );
+        current();
+        final lengths = values('content-length').toList();
+        if (lengths.isNotEmpty && values('content-encoding').isEmpty &&
+            (lengths.length != 1 ||
+                int.tryParse(lengths.single) != utf8.encode(raw).length)) {
+          throw _invalid;
+        }
+        final reader = _StaffCategoryWire(raw);
+        final fields = reader._object(2, (name) => switch (name) {
+          'studentId' || 'displayName' => reader._string(),
+          _ => throw _invalid,
+        });
+        reader._end();
+        final checked = LinkedChild._parse(fields);
+        if (checked._studentId != selected._studentId ||
+            checked.displayName.runes.any(
+              (unit) => unit < 0x20 || (unit >= 0x7f && unit <= 0x9f),
+            )) {
+          throw _invalid;
+        }
+        current();
+        return checked.displayName;
+      }
+
+      void Function()? unregister;
+      StreamSubscription<int>? expiry;
+      try {
+        current();
+        unregister = _session.registerAccessCleanup(lease, request.cancel);
+        expiry = Stream<int>.periodic(
+          const Duration(milliseconds: 250), (tick) => tick,
+        ).listen((_) {
+          if (!_session.isCurrentBearer(lease)) request.cancel();
+        });
+        final name = await Future.any<String>([
+          observe(),
+          request.whenCancel.then<String>(
+            (_) => throw (_session.isCurrentBearer(lease) ? _unavailable : _signedOut),
+          ),
+        ]).timeout(const Duration(seconds: 30), onTimeout: () {
+          request.cancel();
+          throw _unavailable;
+        });
+        current();
+        return name;
+      } on DioException catch (error) {
+        current();
+        if (error.response?.statusCode == 401) throw _signedOut;
+        // A neutral miss is unavailable, not evidence of a revoked link.
+        throw _unavailable;
+      } on FormatException {
+        throw _invalid;
+      } on NoWorkspaceSession {
+        throw _signedOut;
+      } finally {
+        unregister?.call();
+        await expiry?.cancel();
+        if (!request.isCancelled) request.cancel();
+      }
+    });
   }
 }

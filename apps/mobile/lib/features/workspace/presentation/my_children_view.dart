@@ -30,6 +30,129 @@ class _MyChildrenViewState extends State<_MyChildrenView> {
   Object? _error;
   CancelToken? _request;
   int _page = 1;
+  bool _pointMode = false, _pointUnavailable = false;
+  CancelToken? _pointRequest;
+  AccessLease? _pointLease;
+  VoidCallback? _pointCleanup;
+  Timer? _pointExpiry;
+  String? _pointName;
+
+  void _clearPoint({bool unavailable = false}) {
+    _pointRequest?.cancel();
+    _pointRequest = null;
+    _pointCleanup?.call();
+    _pointCleanup = null;
+    _pointExpiry?.cancel();
+    _pointExpiry = null;
+    _pointLease = null;
+    _pointName = null;
+    _pointUnavailable = unavailable;
+    _pointMode = unavailable;
+  }
+
+  void _pointRetired() {
+    if (mounted && _pointMode) {
+      setState(() => _clearPoint(unavailable: true));
+    }
+  }
+
+  Future<void> _checkLink(LinkedChildPage page, LinkedChild child) async {
+    if (!_isCurrentPage(page) || _pointMode) return;
+    final runtime = widget.runtime;
+    final school = widget.school;
+    final session = runtime.session;
+    if (session.phase != SessionPhase.signedIn ||
+        session.protectedReadsSuspended) {
+      return;
+    }
+    final generation = session.generation, epoch = session.protectedReadEpoch;
+    final request = CancelToken();
+    setState(() {
+      _clearPoint();
+      // Do not show stale page names or family controls during the point check.
+      _linked = null;
+      _pointMode = true;
+      _pointRequest = request;
+    });
+
+    bool current() =>
+        mounted && _pointMode &&
+        identical(runtime, widget.runtime) &&
+        identical(school, widget.school) &&
+        identical(request, _pointRequest) &&
+        !request.isCancelled &&
+        session.phase == SessionPhase.signedIn &&
+        session.generation == generation &&
+        session.protectedReadEpoch == epoch &&
+        !session.protectedReadsSuspended;
+
+    try {
+      final lease = await session.access();
+      if (!current() || !session.isCurrentBearer(lease)) {
+        if (mounted && identical(request, _pointRequest)) _pointRetired();
+        return;
+      }
+      _pointLease = lease;
+      _pointCleanup = session.registerAccessCleanup(lease, _pointRetired);
+      _pointExpiry = Timer.periodic(const Duration(milliseconds: 250), (_) {
+        if (!session.isCurrentBearer(lease) ||
+            !identical(runtime, widget.runtime) ||
+            !identical(school, widget.school)) {
+          _pointRetired();
+        }
+      });
+      final name = await runtime.directory.confirmLinkedChild(
+        school, page, child, lease, cancel: request,
+      );
+      if (!current() || !session.isCurrentBearer(lease)) {
+        if (mounted && identical(request, _pointRequest)) _pointRetired();
+        return;
+      }
+      setState(() {
+        _pointRequest = null;
+        _pointName = name;
+      });
+    } catch (_) {
+      if (mounted && identical(request, _pointRequest)) _pointRetired();
+    }
+  }
+
+  void _backToLinkedChildren() {
+    if (!_pointMode) return;
+    final after = _requestedAfter, page = _page;
+    setState(_clearPoint);
+    // A deliberate return refreshes the original list; never reuse hidden names
+    // or automatically scan for the selected child after an unavailable point.
+    unawaited(_load(after, page));
+  }
+
+  Widget _pointContent() {
+    final lease = _pointLease;
+    if (lease != null && !widget.runtime.session.isCurrentBearer(lease)) {
+      _clearPoint(unavailable: true);
+    }
+    final name = _pointName;
+    return ListView(
+      padding: const EdgeInsets.all(20),
+      children: [
+        _Heading('Current linked child', '${widget.school.displayName} · Read only'),
+        if (_pointRequest != null) const _Busy(),
+        if (_pointUnavailable)
+          Semantics(
+            liveRegion: true,
+            child: const Text('This exact link could not be verified. No link status was inferred.'),
+          ),
+        if (name != null) ...[
+          Text(name),
+          const Text('Current link confirmed by the school. This is a read-only check, not a change to your access.'),
+        ],
+        OutlinedButton(
+          onPressed: _backToLinkedChildren,
+          child: const Text('Back to linked children'),
+        ),
+      ],
+    );
+  }
 
   @override
   void initState() {
@@ -38,6 +161,7 @@ class _MyChildrenViewState extends State<_MyChildrenView> {
   }
 
   void _clearScope() {
+    _clearPoint();
     _request?.cancel();
     _linked = null;
     _requestedAfter = null;
@@ -50,13 +174,24 @@ class _MyChildrenViewState extends State<_MyChildrenView> {
   }
 
   @override
+  void didUpdateWidget(covariant _MyChildrenView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_pointMode && (!identical(oldWidget.school, widget.school) ||
+        !identical(oldWidget.runtime, widget.runtime))) {
+      _clearPoint(unavailable: true);
+      _requestedAfter = null;
+      _page = 1;
+    }
+  }
+
+  @override
   void dispose() {
     _clearScope();
     super.dispose();
   }
 
   Future<void> _load(LinkedChildCursor? after, int page) async {
-    if (_request != null) return;
+    if (_request != null || _pointMode) return;
     final request = CancelToken();
     final session = widget.runtime.session;
     final generation = session.generation;
@@ -101,7 +236,7 @@ class _MyChildrenViewState extends State<_MyChildrenView> {
     }
   }
 
-  bool _isCurrentPage(LinkedChildPage page) => canUseLinkedChildrenShortcut(
+  bool _isCurrentPage(LinkedChildPage page) => !_pointMode && canUseLinkedChildrenShortcut(
     mounted: mounted,
     requestInFlight: _request != null,
     issuedPage: page,
@@ -137,6 +272,7 @@ class _MyChildrenViewState extends State<_MyChildrenView> {
   );
 
   Widget _content() {
+    if (_pointMode) return _pointContent();
     if (_request != null) return const _Busy();
     final error = _error;
     if (error != null) {
@@ -171,7 +307,9 @@ class _MyChildrenViewState extends State<_MyChildrenView> {
             return Align(
               alignment: AlignmentDirectional.centerStart,
               child: OutlinedButton(
-                onPressed: () => _load(null, 1),
+                onPressed: () {
+                  if (_isCurrentPage(page)) _load(null, 1);
+                },
                 child: Text(
                   _page == 1 ? 'Refresh children' : 'Return to first page',
                 ),
@@ -214,21 +352,27 @@ class _MyChildrenViewState extends State<_MyChildrenView> {
               child: ListTile(
                 leading: const Icon(Icons.person_outline),
                 title: Text(child.displayName),
-                subtitle: Align(
-                  alignment: AlignmentDirectional.centerStart,
-                  child: TextButton(
-                    onPressed: () {
-                      if (!_isCurrentPage(page)) return;
-                      final reportChild = widget.runtime.directory
-                          .reportCardChildFromLinkedPage(
-                            widget.school,
-                            page,
-                            child,
-                          );
-                      if (reportChild != null) widget.openReports(reportChild);
-                    },
-                    child: const Text('View released report cards'),
-                  ),
+                subtitle: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    TextButton(
+                      onPressed: () {
+                        if (!_isCurrentPage(page)) return;
+                        final reportChild = widget.runtime.directory
+                            .reportCardChildFromLinkedPage(
+                              widget.school,
+                              page,
+                              child,
+                            );
+                        if (reportChild != null) widget.openReports(reportChild);
+                      },
+                      child: const Text('View released report cards'),
+                    ),
+                    TextButton(
+                      onPressed: () => _checkLink(page, child),
+                      child: const Text('Check this link'),
+                    ),
+                  ],
                 ),
               ),
             );
@@ -248,7 +392,9 @@ class _MyChildrenViewState extends State<_MyChildrenView> {
               ),
               if (next != null)
                 FilledButton(
-                  onPressed: () => _load(next, _page + 1),
+                  onPressed: () {
+                    if (_isCurrentPage(page)) _load(next, _page + 1);
+                  },
                   child: const Text('Next page'),
                 ),
             ],
