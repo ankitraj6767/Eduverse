@@ -15,6 +15,7 @@ import { ownRegularTimetablePath } from '../lib/own-regular-timetable.ts';
 import { cursorSchema, schoolIdSchema } from '../lib/contracts.ts';
 import * as contracts from '../lib/contracts.ts';
 import * as members from '../lib/member-contracts.ts';
+import * as ownConference from '../lib/own-assigned-conference-contracts.ts';
 
 const external = createRequire(import.meta.url);
 function load<T>(path: string, dependencies: Record<string, unknown>, fetchResponse?: typeof fetch) {
@@ -159,6 +160,7 @@ function fixture(route: Route, options: Options = {}) {
     '../../../../lib/assigned-class-api': assignedApi,
     '../../../../lib/homework-contracts': homework,
     '../../../../lib/own-regular-timetable': {ownRegularTimetablePath},
+    '../../../../lib/own-assigned-conference-contracts': ownConference,
     '../../../../lib/class-activity-contracts': activity,
     '../../../../lib/class-activity-api': {
       readActivityDay: async (session: string, scope: activity.ActivityScope, day: string) => {

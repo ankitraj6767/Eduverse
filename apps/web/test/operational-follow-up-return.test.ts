@@ -37,7 +37,7 @@ function fixture({permission=true,actor=token,due}:{permission?:boolean;actor?:s
       permissions:permission?['staff_followups.own']:[]}]);
     if(url.pathname===api+'/capabilities')return Response.json({
       schoolToday:due?.today??'2026-11-27',timezone:due?.timezone??record.timezone,latestDueOn:due?.latest??'2027-02-25',
-    });
+    },{headers:{'Cache-Control':'no-store'}});
     if(url.pathname===api+'/mine'){
       if(due){
         const {state,limit,afterDueOn,afterId}=Object.fromEntries(url.searchParams);
@@ -45,14 +45,14 @@ function fixture({permission=true,actor=token,due}:{permission?:boolean;actor?:s
         assert.equal(limit,'31');
         assert.equal(Boolean(afterDueOn),Boolean(afterId));
         const rows=due.rows.filter(row=>!afterDueOn||row.dueOn+'|'+row.id>afterDueOn+'|'+afterId).slice(0,31);
-        return Response.json(rows,{status:due.listStatus??200});
+        return Response.json(rows,{status:due.listStatus??200,headers:{'Cache-Control':'no-store'}});
       }
       assert.deepEqual(Object.fromEntries(url.searchParams),{state:'COMPLETED',limit:'31',afterDueOn:date,afterId:anchor});
-      return Response.json([record]);
+      return Response.json([record],{headers:{'Cache-Control':'no-store'}});
     }
     assert.equal(url.search,'');
     assert.equal(url.pathname,api+'/mine/'+(due?.exact?.id??item));
-    return Response.json(due?.exact??record);
+    return Response.json(due?.exact??record,{headers:{'Cache-Control':'no-store'}});
   };
   function load(file:string):Record<string,unknown>{
     const cached=modules.get(file);if(cached)return cached;
@@ -102,7 +102,8 @@ test('same staff member can return from an exact follow-up to the original filte
   assert.equal(await openOwnFollowUp(key,'different-synthetic-account',school,returnToken),null);
   assert.match(await f.render(returnToken),/Review supply level/);
   const cap=api+'/capabilities',paginated=api+'/mine?state=COMPLETED&limit=31&afterDueOn='+date+'&afterId='+anchor;
-  assert.deepEqual(f.calls,[member,cap,paginated,member,cap,api+'/mine/'+item,member,cap,paginated]);
+  assert.deepEqual(f.calls,[member,cap,paginated,member,cap,
+    member,cap,api+'/mine/'+item,member,cap,member,cap,paginated,member,cap]);
 
   const noGrant=fixture({permission:false});
   await assert.rejects(noGrant.render(returnToken),denied);
@@ -117,7 +118,7 @@ test('pre-existing direct own detail has no invented list context',async()=>{
   const html=await f.render(legacy);
   assert.match(html,/Exact follow-up/);
   assert.doesNotMatch(html,/Back to this follow-up list/);
-  assert.deepEqual(f.calls,[member,api+'/capabilities',api+'/mine/'+item]);
+  assert.deepEqual(f.calls,[member,api+'/capabilities',api+'/mine/'+item,member,api+'/capabilities']);
 });
 
 const schoolClock={today:'2026-11-27',latest:'2027-02-25',timezone:'Asia/Kolkata'};
@@ -147,13 +148,13 @@ test('due view only paginates when the complete ordered native page has a due lo
   assert.match(detail,/Exact follow-up/);
   assert.match(detail,/Marked complete/);
   assert.deepEqual(await openOwnFollowUp(key,token,school,selection(detail,'Back to this follow-up list')),{...dueView,after});
-  assert.deepEqual(f.calls,[member,cap,current,member,cap,current,member,cap,
-    current+'&afterDueOn='+after.afterDueOn+'&afterId='+after.afterId,member,cap,api+'/mine/'+onToday.id]);
+  assert.deepEqual(f.calls,[member,cap,current,member,cap,member,cap,current,member,cap,member,cap,
+    current+'&afterDueOn='+after.afterDueOn+'&afterId='+after.afterId,member,cap,member,cap,api+'/mine/'+onToday.id,member,cap]);
 
   const onlyFutureLookahead=fixture({due:{...schoolClock,rows:[...raw,later]}});
   const last=await onlyFutureLookahead.render(dueToken);
   assert.doesNotMatch(last,/Check resource return|Next page/);
-  assert.deepEqual(onlyFutureLookahead.calls,[member,cap,current]);
+  assert.deepEqual(onlyFutureLookahead.calls,[member,cap,current,member,cap]);
 
   const partial=fixture({due:{...schoolClock,rows:[...raw,later],listStatus:206}});
   await assert.rejects(partial.render(dueToken),/Incomplete own follow-up read/);
@@ -168,7 +169,7 @@ test('past school-clock cursor restarts the due view and invented non-OPEN due v
   const html=await f.render(await sealOwnFollowUp(key,token,school,state));
   assert.match(html,/Check resource return/);
   assert.doesNotMatch(html,/First page/);
-  assert.deepEqual(f.calls,[member,cap,current]);
+  assert.deepEqual(f.calls,[member,cap,current,member,cap]);
   const impossible=fixture({due:{...schoolClock,rows:[]}});
   await assert.rejects(impossible.render(await sealOwnFollowUp(key,token,school,{...dueView,state:'DISMISSED'})),denied);
   assert.deepEqual(impossible.calls,[member,cap]);

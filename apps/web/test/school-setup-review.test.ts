@@ -31,10 +31,10 @@ const defaults:Record<string,unknown>={
   [urls.terms]:[{id:id(30),label:'Private term label',startsOn:'2092-01-01',endsOn:'2092-03-30'}],
   [urls.subjects]:[{id:id(40),label:'Private subject label',code:'CODE'}],
 };
-function fixture({grants=manage,childGrants=['schools.brand.configure'],authenticated=true,overrides={},laterGrants,laterAt=3,laterMembership}:{
-  grants?:string[];childGrants?:string[];authenticated?:boolean;overrides?:Record<string,unknown>;laterGrants?:string[];laterAt?:number;laterMembership?:Response;
+function fixture({grants=manage,childGrants=['schools.brand.configure'],authenticated=true,overrides={},laterGrants,laterAt=3,laterMembership,rotatedAt}:{
+  grants?:string[];childGrants?:string[];authenticated?:boolean;overrides?:Record<string,unknown>;laterGrants?:string[];laterAt?:number;laterMembership?:Response;rotatedAt?:number;
 }={}){
-  let membershipReads=0;const calls:string[]=[]; const cache=new Map<string,Record<string,unknown>>();
+  let membershipReads=0,sessionReads=0;const calls:string[]=[]; const cache=new Map<string,Record<string,unknown>>();
   const fetchFixture:typeof fetch=async(url,options)=>{
     assert.ok(url instanceof URL);assert.equal(url.origin,origin);
     assert.equal(options?.method,'GET');assert.equal(options.body,undefined);assert.equal(options.cache,'no-store');
@@ -66,7 +66,7 @@ function fixture({grants=manage,childGrants=['schools.brand.configure'],authenti
       if(name==='next/link')return ({children,href}:{children:ReactNode;href:string})=>createElement('a',{href},children);
       if(!name.startsWith('.'))return external(name);
       const path=resolve(dirname(file),name);
-      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>authenticated?token:null};
+      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>authenticated?(++sessionReads>=(rotatedAt??Infinity)?'rotated-session':token):null};
       return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
     };
     compileFunction(outputText,['require','module','exports','fetch','process'],{filename:file})(
@@ -312,4 +312,218 @@ test('unavailable, wrong school, malformed or nonprivate profile and late grant 
     assert.equal(f.calls.at(-1),started[0]);
     if(laterAt===2)assert.ok(!f.calls.includes(suffix+profileUrl));
   }
+});
+
+const admissionsGrant='admissions.configure',pipelinesUrl='/admission-pipelines',formsUrl='/admission-forms';
+const pipelineDefinition={id:id(400),label:'Hidden pipeline definition',createdAt:'2091-12-31T08:00:00Z'};
+const formDefinition={id:id(401),pipelineId:pipelineDefinition.id,formKey:'hidden-form',title:'Hidden form title',
+  guidance:'Hidden guidance',questions:[{key:'hidden-question',label:'Hidden question label',required:true,options:['Hidden choice A','Hidden choice B']}],
+  enabled:true,revision:1};
+const onboarding=['schools.brand.configure',admissionsGrant];
+test('school onboarding verifies only private bounded admissions configuration counts and links to the exact editor',async()=>{
+  const f=fixture({grants:onboarding,overrides:{[pipelinesUrl]:[pipelineDefinition],
+    [formsUrl]:[formDefinition,{...formDefinition,id:id(402),formKey:'hidden-second',enabled:false,revision:0}]}});
+  const html=await f.render();
+  assert.match(html,/1 admissions pipeline recorded on the checked page/);
+  assert.match(html,/2 configured admissions forms recorded on the checked page/);
+  assert.match(html,/Intake enabled on 1 of the 2 returned forms/);
+  assert.match(html,/Saved intake settings do not verify public listing, application eligibility, or applicant records/);
+  assert.ok(html.includes('/workspace/'+school+'/admissions/forms'));
+  assert.doesNotMatch(html,/Hidden pipeline definition|Hidden form title|Hidden guidance|Hidden question label|hidden-form|Hidden choice/);
+  assert.deepEqual(f.calls,[started[0],suffix+urls.brand,started[0],suffix+pipelinesUrl,suffix+formsUrl,started[0]]);
+  assert.ok(!f.calls.some(path=>/admission-cases|\/public\/|students|form-answers/.test(path)));
+});
+test('admissions configuration alone does not open setup; read-only, newly gained or peer authority cannot expose counts',async()=>{
+  const alone=fixture({grants:[admissionsGrant]});
+  await assert.rejects(alone.render(),missing);
+  for(const f of [
+    fixture({grants:['schools.brand.configure','admissions.read']}),
+    fixture({grants:['schools.brand.configure'],laterAt:2,laterGrants:onboarding}),
+    fixture({grants:['schools.brand.configure'],childGrants:onboarding}),
+  ]){
+    assert.doesNotMatch(await f.render(),/Open admissions form configuration|Intake enabled on/);
+    assert.ok(!f.calls.some(path=>path.endsWith(pipelinesUrl)||path.endsWith(formsUrl)));
+  }
+  const peer=fixture({grants:onboarding,childGrants:onboarding,overrides:{
+    [schoolB+pipelinesUrl]:[],[schoolB+formsUrl]:[],
+  }});
+  const html=await peer.render({},second);
+  assert.match(html,/No admissions pipelines were returned on the checked page/);
+  assert.match(html,/No configured admissions forms were returned on the checked page/);
+  assert.ok(html.includes('/workspace/'+second+'/admissions/forms'));
+  assert.ok(!peer.calls.some(path=>path.startsWith(suffix)));
+});
+test('admissions cap does not claim totals, missing definitions, or public reachability',async()=>{
+  const f=fixture({grants:onboarding,overrides:{
+    [pipelinesUrl]:Array.from({length:100},(_,i)=>({...pipelineDefinition,id:id(600+i)})),
+    [formsUrl]:Array.from({length:100},(_,i)=>({...formDefinition,id:id(800+i),formKey:'form-'+i,enabled:i===0})),
+  }});
+  const html=await f.render();
+  assert.match(html,/At least 100 admissions pipelines recorded on the checked page/);
+  assert.match(html,/At least 100 configured admissions forms recorded on the checked page/);
+  assert.match(html,/Intake enabled on 1 of the 100 returned forms/);
+  assert.match(html,/Only the returned records were checked. More records may exist/);
+  assert.doesNotMatch(html,/Hidden form title|Hidden pipeline definition|form-99/);
+});
+test('admissions summary treats malformed, duplicate, partial, oversize, or denied evidence as unverified',async()=>{
+  for(const [path,value] of [
+    [pipelinesUrl,[pipelineDefinition,pipelineDefinition]],
+    [pipelinesUrl,[{...pipelineDefinition,createdAt:'bad'}]],
+    [formsUrl,[formDefinition,{...formDefinition,id:id(403)}]],
+    [formsUrl,[{...formDefinition,questions:[{...formDefinition.questions[0],extraneous:'private'}]}]],
+    [formsUrl,[{...formDefinition,enabled:'true'}]],
+    [formsUrl,Response.json([formDefinition])],
+    [formsUrl,Response.json([formDefinition],{status:206,headers:{'Cache-Control':'no-store'}})],
+    [formsUrl,new Response(null,{status:403})],
+    [formsUrl,new Response(null,{status:404})],
+    [formsUrl,new Response(' '.repeat(128*1024+1),{headers:{'Cache-Control':'no-store','Content-Type':'application/json'}})],
+  ] as const){
+    const f=fixture({grants:onboarding,overrides:{
+      [pipelinesUrl]:[pipelineDefinition],[formsUrl]:[formDefinition],[path]:value,
+    }});
+    const html=await f.render();
+    assert.doesNotMatch(html,/admissions pipeline recorded|configured admissions form recorded|Intake enabled on|Open admissions form configuration|Hidden form title/);
+    assert.match(html,/No status was inferred/);
+  }
+});
+test('admissions summary suppresses stale grant and rotated session before dispatch and after private reads',async()=>{
+  for(const laterAt of [2,3]){
+    const f=fixture({grants:onboarding,laterGrants:['schools.brand.configure'],laterAt,overrides:{[pipelinesUrl]:[pipelineDefinition],[formsUrl]:[formDefinition]}});
+    assert.doesNotMatch(await f.render(),/Open admissions form configuration|Intake enabled on|Hidden form title/);
+    assert.equal(f.calls.at(-1),started[0]);
+    if(laterAt===2)assert.ok(!f.calls.includes(suffix+pipelinesUrl));
+  }
+  for(const rotatedAt of [2,3,4,5]){
+    const f=fixture({grants:onboarding,rotatedAt,overrides:{[pipelinesUrl]:[pipelineDefinition],[formsUrl]:[formDefinition]}});
+    assert.doesNotMatch(await f.render(),/Open admissions form configuration|Intake enabled on|Hidden form title/);
+    if(rotatedAt<=3)assert.ok(!f.calls.includes(suffix+pipelinesUrl));
+  }
+});
+
+const programsGrant='website.pages.draft',programsUrl='/website/pages/academic-programs/draft';
+const programsDraft={revision:7,draft:{title:'Private programs title',blocks:[
+  {kind:'PROGRAMS',heading:'Hidden programs heading',items:[{title:'Private programme name',summary:'Private programme summary'}]},
+  {kind:'OVERVIEW',heading:'Hidden overview',body:'Private overview body'},
+]}};
+const programsGrants=['schools.brand.configure',programsGrant];
+
+test('setup shows exact private Academic Programs revision and count only, with an authorized destination',async()=>{
+  const f=fixture({grants:programsGrants,overrides:{[programsUrl]:programsDraft}});
+  const html=await f.render();
+  assert.match(html,/Academic Programs draft revision 7 · 2 saved sections/);
+  assert.match(html,new RegExp('href="/workspace/'+school+'/academic-programs-draft">Open private Academic Programs draft'));
+  assert.doesNotMatch(html,/Private programs title|Hidden programs heading|Private programme name|Private programme summary|Hidden overview|Private overview body/);
+  assert.deepEqual(f.calls,[started[0],suffix+urls.brand,started[0],suffix+programsUrl,started[0]]);
+});
+test('only the explicit zero/null draft shows no saved Academic Programs draft',async()=>{
+  const f=fixture({grants:programsGrants,overrides:{[programsUrl]:{revision:0,draft:null}}});
+  const html=await f.render();assert.match(html,/No saved Academic Programs draft/);
+  assert.match(html,/Open private Academic Programs draft/);
+  assert.equal(f.calls.filter(path=>path===suffix+programsUrl).length,1);
+});
+test('programs draft grant does not open setup and absent, publish-only or late gained draft grant never reads it',async()=>{
+  const no=fixture({grants:[programsGrant],overrides:{[programsUrl]:programsDraft}});
+  await assert.rejects(no.render(),missing);assert.deepEqual(no.calls,[started[0]]);
+  for(const grants of [['schools.brand.configure'],['schools.brand.configure','website.pages.publish']]){
+    const f=fixture({grants,overrides:{[programsUrl]:programsDraft}});
+    assert.doesNotMatch(await f.render(),/Academic Programs draft/);assert.ok(!f.calls.includes(suffix+programsUrl));
+  }
+  const gained=fixture({grants:['schools.brand.configure'],laterGrants:programsGrants,laterAt:2,overrides:{[programsUrl]:programsDraft}});
+  assert.doesNotMatch(await gained.render(),/Academic Programs draft/);assert.ok(!gained.calls.includes(suffix+programsUrl));
+});
+test('denied or malformed private Programs response never becomes saved or empty evidence',async()=>{
+  const headers={'Cache-Control':'no-store','Content-Type':'application/json'};
+  for(const bad of [
+    new Response(null,{status:403}),new Response(null,{status:404}),new Response(null,{status:503}),
+    Response.json(programsDraft),Response.json(programsDraft,{headers:{'Cache-Control':'public, no-store'}}),
+    new Response(JSON.stringify(programsDraft).replace('"revision":7','"revision":7,"revision":0'),{headers}),
+    Response.json({revision:0,draft:programsDraft.draft},{headers}),
+    Response.json({revision:7,draft:null},{headers}),
+    Response.json({...programsDraft,unexpected:'Private extra'},{headers}),
+    Response.json({...programsDraft,draft:{...programsDraft.draft,blocks:[]}},{headers}),
+    new Response(' '.repeat(48*1024+1),{headers}),
+  ]){
+    const f=fixture({grants:programsGrants,overrides:{[programsUrl]:bad}});
+    const html=await f.render();
+    assert.match(html,/Academic Programs draft/);
+    assert.doesNotMatch(html,/No saved Academic Programs draft|Academic Programs draft revision|Open private Academic Programs draft|Private extra|Private programs title/);
+    assert.equal(f.calls.at(-1),started[0]);
+  }
+});
+test('Programs evidence disappears on original grant loss or session replacement before or after GET',async()=>{
+  for(const laterAt of [2,3]){
+    const f=fixture({grants:programsGrants,laterGrants:['schools.brand.configure'],laterAt,overrides:{[programsUrl]:programsDraft}});
+    assert.doesNotMatch(await f.render(),/Academic Programs draft/);
+    assert.equal(f.calls.includes(suffix+programsUrl),laterAt===3);
+  }
+  for(const rotatedAt of [2,3,4]){
+    const f=fixture({grants:programsGrants,rotatedAt,overrides:{[programsUrl]:programsDraft}});
+    assert.doesNotMatch(await f.render(),/Academic Programs draft/);
+    assert.equal(f.calls.includes(suffix+programsUrl),rotatedAt===4);
+  }
+  const lost=fixture({grants:programsGrants,laterAt:3,laterMembership:Response.json([
+    {id:second,slug:'second-school',displayName:'Sample Second School',permissions:programsGrants},
+  ],{headers:{'Cache-Control':'no-store'}}),overrides:{[programsUrl]:programsDraft}});
+  await assert.rejects(lost.render(),missing);
+});
+test('Programs setup reads only the selected school and each exact authorized membership',async()=>{
+  const first=fixture({grants:programsGrants,overrides:{[suffix+programsUrl]:programsDraft}});
+  const secondHtml=await first.render({},second);
+  assert.doesNotMatch(secondHtml,/Academic Programs draft/);assert.ok(!first.calls.some(path=>path.endsWith(programsUrl)));
+  const secondOnly=fixture({grants:['schools.brand.configure'],childGrants:programsGrants,
+    overrides:{[schoolB+programsUrl]:{revision:3,draft:{...programsDraft.draft,blocks:[programsDraft.draft.blocks[0]]}}}});
+  const html=await secondOnly.render({},second);
+  assert.match(html,/Academic Programs draft revision 3 · 1 saved section/);
+  assert.match(html,new RegExp('href="/workspace/'+second+'/academic-programs-draft">Open private Academic Programs draft'));
+  assert.doesNotMatch(html,/Private programs title|Private programme name/);
+  assert.deepEqual(secondOnly.calls,[started[0],schoolB+urls.brand,started[0],schoolB+programsUrl,started[0]]);
+});
+
+test('combined configuration uses one final session proof for every earlier private section and keeps literal school grants separate',async()=>{
+  const both=['schools.brand.configure',admissionsGrant,programsGrant];
+  const data={[pipelinesUrl]:[pipelineDefinition],[formsUrl]:[formDefinition],[programsUrl]:programsDraft};
+  const ordered=[started[0],suffix+urls.brand,started[0],suffix+pipelinesUrl,suffix+formsUrl,started[0],suffix+programsUrl,started[0]];
+  const all=fixture({grants:both,overrides:data});
+  const html=await all.render();
+  assert.match(html,/1 admissions pipeline recorded on the checked page/);
+  assert.match(html,/Intake enabled on 1 of the 1 returned forms/);
+  assert.match(html,/Academic Programs draft revision 7 · 2 saved sections/);
+  assert.doesNotMatch(html,/Hidden pipeline definition|Hidden form title|Private programs title|Private programme name/);
+  assert.deepEqual(all.calls,ordered);
+
+  // The first two reads have completed under the original token. Replacing
+  // that token at the final observation must suppress both and prior branding.
+  const replaced=fixture({grants:both,rotatedAt:7,overrides:data});
+  const neutral=await replaced.render();
+  assert.match(neutral,/The current session changed/);
+  assert.doesNotMatch(neutral,/Sample School|Open admissions form configuration|Intake enabled on|Academic Programs draft|private Academic Programs|href="\/workspace\//);
+  assert.deepEqual(replaced.calls,ordered);
+
+  for(const keep of [admissionsGrant,programsGrant]){
+    const lost=fixture({grants:both,laterAt:4,laterGrants:['schools.brand.configure',keep],overrides:data});
+    const reviewed=await lost.render();
+    if(keep===admissionsGrant){
+      assert.match(reviewed,/Intake enabled on 1 of the 1 returned forms/);
+      assert.doesNotMatch(reviewed,/Academic Programs draft/);
+    }else{
+      assert.match(reviewed,/Academic Programs draft revision 7 · 2 saved sections/);
+      assert.doesNotMatch(reviewed,/Open admissions form configuration|Intake enabled on/);
+    }
+    assert.deepEqual(lost.calls,ordered);
+  }
+
+  const peerDenied=fixture({grants:both,overrides:data});
+  assert.doesNotMatch(await peerDenied.render({},second),/Open admissions form configuration|Intake enabled on|Academic Programs draft/);
+  assert.ok(!peerDenied.calls.some(path=>path.endsWith(pipelinesUrl)||path.endsWith(formsUrl)||path.endsWith(programsUrl)));
+  const peer=fixture({grants:['schools.brand.configure'],childGrants:both,overrides:{
+    [schoolB+pipelinesUrl]:[],[schoolB+formsUrl]:[],[schoolB+programsUrl]:{revision:0,draft:null},
+  }});
+  const peerHtml=await peer.render({},second);
+  assert.match(peerHtml,/No admissions pipelines were returned on the checked page/);
+  assert.match(peerHtml,/No saved Academic Programs draft/);
+  assert.ok(peerHtml.includes('/workspace/'+second+'/admissions/forms'));
+  assert.ok(peerHtml.includes('/workspace/'+second+'/academic-programs-draft'));
+  assert.ok(!peer.calls.some(path=>path.startsWith(suffix)));
+  assert.deepEqual(peer.calls,[started[0],schoolB+urls.brand,started[0],schoolB+pipelinesUrl,schoolB+formsUrl,
+    started[0],schoolB+programsUrl,started[0]]);
 });

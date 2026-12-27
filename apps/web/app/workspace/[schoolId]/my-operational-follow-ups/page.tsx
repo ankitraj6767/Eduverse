@@ -2,7 +2,9 @@ import {randomUUID} from 'node:crypto';
 import type {Metadata} from 'next';
 import {notFound} from 'next/navigation';
 import {academicView,signedSchool} from '../../../../lib/academic-view';
-import {key} from '../../../../lib/auth';
+import {key,sessionToken} from '../../../../lib/auth';
+import {memberships} from '../../../../lib/api';
+import {proveCurrentOwnFollowUpRead} from '../../../../lib/operational-follow-ups-read';
 import {getOwnFollowUpCapability,listOwnFollowUps,readExactOwnFollowUp} from '../../../../lib/operational-follow-ups-api';
 import {STAFF_FOLLOWUPS_OWN,currentFollowUpListOrigin,followUpLabels,followUpPriorityLabels,followUpQuery,followUpState,followUpStateLabels,
   followUpTerminal,ownFollowUpsPath,selectFollowUpPage,type FollowUpListOrigin,type FollowUpSelection} from '../../../../lib/operational-follow-ups-contracts';
@@ -23,9 +25,9 @@ export default async function MyOperationalFollowUps({params,searchParams}:{
   const {school,token}=await signedSchool((await params).schoolId);
   if(!school.permissions.includes(STAFF_FOLLOWUPS_OWN))notFound();
   const picked:FollowUpSelection|null=query.data.selection?await openOwnFollowUp(key(),token,school.id,query.data.selection):{screen:'list',state:'OPEN'};
-  const dueSelected=picked?.screen==='list'?!!picked.due:picked?.screen==='detail'&&!!picked.fromList?.due;
-  // Keep the existing capability read and validate the complete school-clock response for due views.
-  const capability=await academicView(getOwnFollowUpCapability(token,school.id,dueSelected));
+  const reading=picked?.screen==='list'||picked?.screen==='detail';
+  // Whole, bounded capability for all list and exact detail views.
+  const capability=await academicView(getOwnFollowUpCapability(token,school.id,reading));
   if(!picked||picked.screen==='create-review'||picked.screen==='transition-review')notFound();
   const sign=(choice:FollowUpSelection)=>sealOwnFollowUp(key(),token,school.id,choice);
   const link=async(choice:FollowUpSelection)=>ownFollowUpsPath(school.id,await sign(choice));
@@ -39,19 +41,24 @@ export default async function MyOperationalFollowUps({params,searchParams}:{
   const detailOrigin=picked.screen==='detail'&&picked.fromList?currentFollowUpListOrigin(picked.fromList,capability):null;
   if(picked.screen==='detail'&&picked.fromList&&!detailOrigin)notFound();
   const dueLink=await link({screen:'list',...dueHome});
-  const rows=origin?await academicView(listOwnFollowUps(token,school.id,origin.state,origin.after,!!origin.due)):null;
+  const rows=origin?await academicView(listOwnFollowUps(token,school.id,origin.state,origin.after,true)):null;
   const page=origin&&rows?selectFollowUpPage(rows,origin):null;
   const links=origin&&page?await Promise.all(page.items.map(async(item)=>({
     item,url:await link({screen:'detail',id:item.id,fromList:origin}),
   }))):[];
   const next=origin&&page?.after?await link({screen:'list',...origin,after:page.after}):null;
-  const exact=picked.screen==='detail'?await academicView(readExactOwnFollowUp(token,school.id,picked.id)):null;
+  const exact=picked.screen==='detail'?await academicView(readExactOwnFollowUp(token,school.id,picked.id,true)):null;
   const returnToList=exact&&detailOrigin?await link({screen:'list',...detailOrigin}):null;
   const draft=picked.screen==='new'?await sign({screen:'create-review',operationId:randomUUID(),capability}):null;
   const controls=exact?.state==='OPEN'&&exact.revision===1?await Promise.all(followUpTerminal.options.map(async(state)=>({
     state,ticket:await sign({screen:'transition-review',id:exact.id,change:{expectedRevision:1,state}}),
   }))):[];
   const back=picked.screen==='detail'&&query.data.selection?ownFollowUpsPath(school.id,query.data.selection):root;
+
+  if(reading&&!await proveCurrentOwnFollowUpRead(token,school.id,capability,{
+    session:sessionToken,memberships:current=>memberships(current,{requireCompleteResponse:true}),
+    capability:(current,id)=>getOwnFollowUpCapability(current,id,true),
+  }))notFound();
 
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private staff workspace" title="My operational follow-ups">
     <RevalidatePrivatePage/>

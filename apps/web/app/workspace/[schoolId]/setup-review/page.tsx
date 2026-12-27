@@ -5,7 +5,7 @@ import {ACADEMICS_MANAGE,ACADEMICS_READ,BRAND_PERMISSION} from '../../../../lib/
 import {CAMPUS_DIRECTORY_MANAGE,CAMPUS_DIRECTORY_READ,campusPath} from '../../../../lib/campus-directory-contracts';
 import {canHomepageManage,homepageCmsPath} from '../../../../lib/homepage-cms-contracts';
 import {schoolModuleLabel} from '../../../../lib/school-module-contracts';
-import {setupBrand,setupCampus,setupConfigurationPolicies,setupCurrentMembership,setupHomepage,setupModules,setupYearDetails,setupYears,type ConfigurationReview} from '../../../../lib/school-setup-review-api';
+import {SETUP_ADMISSIONS_CONFIGURE,setupAcademicPrograms,setupAdmissionsConfiguration,setupBrand,setupCampus,setupConfigurationPolicies,setupCurrentMembership,setupHomepage,setupModules,setupYearDetails,setupYears,type ConfigurationReview} from '../../../../lib/school-setup-review-api';
 import {canOpenSchoolSetupReview,schoolSetupReviewPath,schoolSetupReviewQuery,SETUP_MODULES_MANAGE} from '../../../../lib/school-setup-review-contracts';
 import {FEES_MANAGE} from '../../../../lib/fee-plan-contracts';
 import {EXAMS_MANAGE} from '../../../../lib/exam-contracts';
@@ -13,6 +13,7 @@ import {HomeworkFrame} from '../homework/frame';
 import {currentProfile} from '../../../../lib/institution-profile-api';
 import {PROFILE_CONFIGURE,profilePath} from '../../../../lib/institution-profile-contracts';
 import {sessionToken} from '../../../../lib/auth';
+import {ACADEMIC_PROGRAMS_DRAFT} from '../../../../lib/academic-programs-draft-contracts';
 
 export const metadata:Metadata={title:'Review school setup',robots:{index:false,follow:false},referrer:'no-referrer'};
 export const dynamic='force-dynamic';
@@ -28,6 +29,10 @@ function PolicyStatus({review,kind,href}:{review:ConfigurationReview|undefined;k
     (review.data.more?'At least ':'')+review.data.count+' '+(review.data.count===1?(kind==='fee plans'?'fee plan':'grading scale'):kind)+' recorded on the checked page.'}</p>
     <p><a href={href}>Open {kind}</a></p></>;
   return <Unconfirmed kind={review?.kind}/>;
+}
+function admissionsCount(count:number,singular:string,label:string){
+  return count===0?'No '+label+' were returned on the checked page.':
+    (count===100?'At least ':'')+count+' '+(count===1?singular:label)+' recorded on the checked page.';
 }
 function yearCount(count:number,singular:string,label:string,limit:number){
   return count===0?'No '+label+' returned for this year.':
@@ -59,6 +64,8 @@ export default async function SchoolSetupReview({params,searchParams}:{
   if(query.data.year&&years?.kind==='available'&&!selected)notFound();
   let academic=selected?await academicView(setupYearDetails(token,school.id,selected)):undefined;
 
+  let admissions=first(SETUP_ADMISSIONS_CONFIGURE)?await academicView(setupAdmissionsConfiguration(token,school)):undefined;
+
   // Only the original literal grant may request the exact private profile.
   // The native GET itself proves the independent module and grant. Keep
   // only a boolean for discoverability; no profile values reach this page.
@@ -68,12 +75,22 @@ export default async function SchoolSetupReview({params,searchParams}:{
     profileAvailable=!!proof&&proof.member.id===school.id&&proof.member.slug===school.slug&&proof.member.displayName===school.displayName;
   }
 
+  // No new entry grant: this count is only for an original literal draft holder
+  // who is already entitled to open school setup. Native GET checks its module.
+  const programs=first(ACADEMIC_PROGRAMS_DRAFT)&&token===await sessionToken()
+    ? await academicView(setupAcademicPrograms(token,school)):undefined;
+
   // The render can await independent sections and the selected year's reads.
   // Reprove once after ALL reads, preserving only original still-current grants.
   const final=await academicView(setupCurrentMembership(token,school));
   if(final.kind!=='available')notFound();
   const grants=original.filter(grant=>final.data.permissions.includes(grant));
   if(!canOpenSchoolSetupReview(grants))notFound();
+  // One final session observation covers every retained private section.
+  // A replaced session receives no earlier school labels, evidence or links.
+  if(token!==await sessionToken())return <main><h1>Review school setup</h1>
+    <p role="status">The current session changed. Reopen school setup for a fresh review.</p>
+  </main>;
   const has=(grant:string)=>grants.includes(grant);
   const canAcademic=has(ACADEMICS_READ);
   if(query.data.year&&!canAcademic)notFound();
@@ -86,13 +103,16 @@ export default async function SchoolSetupReview({params,searchParams}:{
   if(!campusRead)campus=undefined;
   if(fees?.kind==='disabled'?!modulesAllowed:!has(FEES_MANAGE))fees=undefined;
   if(grading?.kind==='disabled'?!modulesAllowed:!has(EXAMS_MANAGE))grading=undefined;
-  if(profileAvailable)profileAvailable=has(PROFILE_CONFIGURE)&&token===await sessionToken();
+  if(profileAvailable)profileAvailable=has(PROFILE_CONFIGURE);
+  if(admissions&&!has(SETUP_ADMISSIONS_CONFIGURE))admissions=undefined;
+  const showPrograms=programs!==undefined&&has(ACADEMIC_PROGRAMS_DRAFT);
 
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school onboarding" title="Review school setup">
     <p className="lead">Review saved setup for this school, then continue to the authorized editor. This page makes no changes, publishes nothing and is not a launch-readiness checklist.</p>
     <nav className="pagination" aria-label="School setup review sections">
       <a href="#setup-academic">Academic year</a><a href="#setup-website">Website and branding</a>
       <a href="#setup-campus">Campuses</a><a href="#setup-modules">Modules</a><a href="#setup-policies">Fee and grading policies</a>
+      {first(SETUP_ADMISSIONS_CONFIGURE)&&has(SETUP_ADMISSIONS_CONFIGURE)&&<a href="#setup-admissions">Admissions configuration</a>}
     </nav>
     <section className="panel" aria-labelledby="setup-academic">
       <h2 id="setup-academic">Academic year</h2>
@@ -156,10 +176,31 @@ export default async function SchoolSetupReview({params,searchParams}:{
       <h3>Latest grading scale versions</h3><PolicyStatus review={grading} kind="grading scales" href={base+'/grading-scales'}/>
       <p>Recorded scale versions do not establish GPA, assessment results or curriculum compliance.</p>
     </section>
+    {first(SETUP_ADMISSIONS_CONFIGURE)&&has(SETUP_ADMISSIONS_CONFIGURE)&&<section className="panel" aria-labelledby="setup-admissions">
+      <h2 id="setup-admissions">Admissions configuration</h2>
+      {admissions?.kind==='available'?<>
+        <p>{admissionsCount(admissions.data.pipelines,'admissions pipeline','admissions pipelines')}</p>
+        <p>{admissionsCount(admissions.data.forms,'configured admissions form','configured admissions forms')}</p>
+        <p>Intake enabled on {admissions.data.enabledForms} of the {admissions.data.forms} returned forms.</p>
+        {(admissions.data.forms===100||admissions.data.pipelines===100)&&<p>Only the returned records were checked. More records may exist.</p>}
+        <p><a href={base+'/admissions/forms'}>Open admissions form configuration</a></p>
+      </>:<Unconfirmed kind={admissions?.kind}/>}
+      <p>Saved intake settings do not verify public listing, application eligibility, or applicant records.</p>
+    </section>}
+    {showPrograms&&<section className="panel" aria-labelledby="setup-programs">
+      <h2 id="setup-programs">Academic Programs draft</h2>
+      {programs?.kind==='available'?<>
+        <p>{programs.data.revision===0?'No saved Academic Programs draft.':
+          'Academic Programs draft revision '+programs.data.revision+' · '+programs.data.blockCount+
+          (programs.data.blockCount===1?' saved section.':' saved sections.')}</p>
+        <p><a href={base+'/academic-programs-draft'}>Open private Academic Programs draft</a></p>
+      </>:<Unconfirmed kind={programs?.kind}/>}
+      <p>Saved draft metadata does not verify public listing, accreditation, curriculum or delivery.</p>
+    </section>}
     {profileAvailable&&<section className="panel" aria-labelledby="setup-institution-profile">
       <h2 id="setup-institution-profile">Institution profile</h2>
       <p><a href={profilePath(school.id)}>Open private institution profile</a></p>
     </section>}
-    <p className="hint">This review does not verify institution profile details, workflow configuration, communications or delivery, data imports, or domain activation.</p>
+    <p className="hint">This review does not verify institution profile details, admissions workflow definitions, communications or delivery, data imports, or domain activation.</p>
   </HomeworkFrame>;
 }

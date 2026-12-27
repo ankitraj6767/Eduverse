@@ -10,6 +10,10 @@ import {FEES_MANAGE,FEE_PAGE_SIZE,feeSummarySchema} from './fee-plan-contracts';
 import {EXAMS_MANAGE} from './exam-contracts';
 import {SCALE_PAGE,scaleSummarySchema} from './grading-scale-contracts';
 import {parseExactPageJson} from './custom-page-private-wire';
+import {pipelineSummary} from './admission-contracts';
+import {managedFormSchema} from './managed-admission-form-contracts';
+import {sessionToken} from './auth';
+import {ACADEMIC_PROGRAMS_DRAFT,academicProgramsDraft} from './academic-programs-draft-contracts';
 
 type SetupRead<T>={kind:'available';data:T}|{kind:'unavailable'|'forbidden'};
 class InvalidSetupResponse extends Error {}
@@ -77,7 +81,7 @@ type ModuleReview=SetupRead<z.output<typeof moduleSettingSchema>[]>;
 const setupCache=new Set(['no-store','private','no-cache','must-revalidate','max-age=0']);
 const setupEncodings=new Set(['identity','gzip','br','deflate']);
 const setupBytes=128*1024;
-async function privateSetupJson(token:string,path:string):Promise<unknown>{
+async function privateSetupJson(token:string,path:string,limit=setupBytes):Promise<unknown>{
   const result=await response(path,token);
   const h=result.headers,media=h.get('content-type')?.trim()??'';
   const cache=(h.get('cache-control')??'').split(',').map(value=>value.trim().toLowerCase());
@@ -85,7 +89,7 @@ async function privateSetupJson(token:string,path:string):Promise<unknown>{
   if(result.status!==200||result.redirected||h.has('Content-Range')||!cache.includes('no-store')||
       cache.some(v=>!setupCache.has(v))||new Set(cache).size!==cache.length||
       (age!==null&&age!=='0')||(coding!==undefined&&!setupEncodings.has(coding))||
-      (length!==null&&(!/^(?:0|[1-9][0-9]{0,5})$/.test(length)||Number(length)>setupBytes))||
+      (length!==null&&(!/^(?:0|[1-9][0-9]{0,5})$/.test(length)||Number(length)>limit))||
       !/^application\/json(?:[ \t]*;[ \t]*charset[ \t]*=[ \t]*(?:utf-8|"utf-8"))?$/i.test(media)||!result.body){
     void result.body?.cancel().catch(()=>{});throw new InvalidSetupResponse();
   }
@@ -97,11 +101,11 @@ async function privateSetupJson(token:string,path:string):Promise<unknown>{
       const part=await reader.read();
       if(part.done){done=true;break;}
       bytes+=part.value.byteLength;
-      if(bytes>setupBytes)throw new InvalidSetupResponse();
+      if(bytes>limit)throw new InvalidSetupResponse();
       raw+=decoder.decode(part.value,{stream:true});
     }
     if((!coding||coding==='identity')&&length!==null&&bytes!==Number(length))throw new InvalidSetupResponse();
-    return parseExactPageJson(raw+decoder.decode(),setupBytes);
+    return parseExactPageJson(raw+decoder.decode(),limit);
   };
   try{
     return await Promise.race([read(),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new InvalidSetupResponse()),8_000);})]);
@@ -113,8 +117,8 @@ async function privateSetupJson(token:string,path:string):Promise<unknown>{
   }
 }
 
-async function privateReview<T>(token:string,path:string,parse:(json:unknown)=>T):Promise<SetupRead<T>>{
-  try{return {kind:'available',data:parse(await privateSetupJson(token,path))};}
+async function privateReview<T>(token:string,path:string,parse:(json:unknown)=>T,limit=setupBytes):Promise<SetupRead<T>>{
+  try{return {kind:'available',data:parse(await privateSetupJson(token,path,limit))};}
   catch(error){
     if(error instanceof ApiError&&[403,404].includes(error.status))return {kind:'forbidden'};
     if(error instanceof ApiError&&(error.status===429||error.status>=500)||error instanceof InvalidSetupResponse||
@@ -151,6 +155,19 @@ export function setupCurrentMembership(token:string,school:ConfigurationSchool):
   });
 }
 
+// Fixed private draft only. Project saved revision/count; never return draft text.
+export async function setupAcademicPrograms(token:string,school:ConfigurationSchool)
+  :Promise<SetupRead<{revision:number;blockCount:number}>>{
+  if(!school.permissions.includes(ACADEMIC_PROGRAMS_DRAFT))return {kind:'forbidden'};
+  const before=await setupCurrentMembership(token,school);
+  if(before.kind!=='available')return {kind:before.kind};
+  if(!before.data.permissions.includes(ACADEMIC_PROGRAMS_DRAFT)||token!==await sessionToken())return {kind:'forbidden'};
+  return privateReview(token,base(school.id)+'/website/pages/academic-programs/draft',json=>{
+    const {revision,draft}=academicProgramsDraft.parse(json);
+    return {revision,blockCount:draft?.blocks.length??0};
+  },48*1024);
+}
+
 export async function setupConfigurationPolicies(token:string,school:ConfigurationSchool,modules:ModuleReview|undefined)
   :Promise<[ConfigurationReview|undefined,ConfigurationReview|undefined]>{
   const selected=configurationPaths.map(config=>{
@@ -180,4 +197,41 @@ export async function setupConfigurationPolicies(token:string,school:Configurati
     const required=review.kind==='disabled'?'schools.modules.manage':selected[index].config.grant;
     return after.data.permissions.includes(required)?review:{kind:'forbidden'};
   }) as [ConfigurationReview|undefined,ConfigurationReview|undefined];
+}
+
+export const SETUP_ADMISSIONS_CONFIGURE='admissions.configure';
+const ADMISSION_CONFIGURATION_LIMIT=100;
+type AdmissionsConfigurationCount={pipelines:number;forms:number;enabledForms:number};
+
+// The existing catalogue GETs are bounded to 100. Use the private envelope
+// and discard all definition content, not applicant or submission records.
+const setupFormSchema=managedFormSchema.strict().extend({
+  questions:z.array(managedFormSchema.shape.questions.element.strict()).max(8)
+    .refine(questions=>new Set(questions.map(question=>question.key)).size===questions.length),
+});
+function configurationIds<T extends {id:string}>(rows:T[]){
+  if(rows.some(row=>row.id!==row.id.toLowerCase()))throw new InvalidSetupResponse();
+  return unique(rows,row=>row.id);
+}
+export async function setupAdmissionsConfiguration(token:string,school:ConfigurationSchool)
+  :Promise<SetupRead<AdmissionsConfigurationCount>>{
+  if(!school.permissions.includes(SETUP_ADMISSIONS_CONFIGURE)||token!==await sessionToken())return {kind:'forbidden'};
+  const before=await setupCurrentMembership(token,school);
+  if(before.kind!=='available')return {kind:before.kind};
+  if(!before.data.permissions.includes(SETUP_ADMISSIONS_CONFIGURE)||token!==await sessionToken())return {kind:'forbidden'};
+  const [pipelines,forms]=await Promise.all([
+    privateReview(token,base(school.id)+'/admission-pipelines',json=>
+      configurationIds(z.array(pipelineSummary.strict()).max(ADMISSION_CONFIGURATION_LIMIT).parse(json)).length),
+    privateReview(token,base(school.id)+'/admission-forms',json=>{
+      const rows=unique(configurationIds(z.array(setupFormSchema).max(ADMISSION_CONFIGURATION_LIMIT).parse(json)),row=>row.formKey);
+      if(rows.some(row=>row.pipelineId!==row.pipelineId.toLowerCase()))throw new InvalidSetupResponse();
+      return {forms:rows.length,enabledForms:rows.filter(row=>row.enabled).length};
+    }),
+  ]);
+  if(token!==await sessionToken())return {kind:'forbidden'};
+  if(pipelines.kind==='forbidden'||forms.kind==='forbidden')return {kind:'forbidden'};
+  if(pipelines.kind!=='available'||forms.kind!=='available')return {kind:'unavailable'};
+  // A form can reference a valid pipeline outside the capped list. Do not
+  // infer absence or cross-record integrity from the two independently read pages.
+  return {kind:'available',data:{pipelines:pipelines.data,...forms.data}};
 }

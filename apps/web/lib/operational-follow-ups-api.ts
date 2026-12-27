@@ -1,6 +1,7 @@
 import 'server-only';
 
 import {response} from './api';
+import {boundedFollowUpJson} from './operational-follow-ups-read';
 import {exactFollowUpPage,FOLLOWUPS_PAGE,followUpCapability,followUpCreate,followUpCursor,followUpId,followUpPage,followUpReceipt,
   followUpRow,followUpState,followUpTransition,followUpsSchool,type FollowUpCreate,type FollowUpCursor,type FollowUpState,
   type FollowUpTransition} from './operational-follow-ups-contracts';
@@ -8,10 +9,7 @@ import {exactFollowUpPage,FOLLOWUPS_PAGE,followUpCapability,followUpCreate,follo
 const root=(school:string)=>'/api/v1/schools/'+followUpsSchool.parse(school)+'/staff-followups';
 const exact=(school:string,id:string)=>root(school)+'/mine/'+followUpId.parse(id);
 async function followUpRead(res:Response,complete:boolean){
-  if(complete&&(res.status!==200||res.headers.has('Content-Range')||
-    res.headers.get('Content-Type')?.split(';',1)[0]?.trim().toLowerCase()!=='application/json'))
-    throw Error('Incomplete own follow-up read.');
-  return res.json();
+  return complete?boundedFollowUpJson(res):res.json();
 }
 export async function getOwnFollowUpCapability(token:string,school:string,complete=false){
   return followUpCapability.parse(await followUpRead(await response(root(school)+'/capabilities',token),complete));
@@ -22,8 +20,8 @@ export async function listOwnFollowUps(token:string,school:string,state:FollowUp
   if(!exactFollowUpPage(rows,state,after))throw Error('Unexpected own follow-ups cursor scope.');
   return rows;
 }
-export async function readExactOwnFollowUp(token:string,school:string,id:string){
-  const row=followUpRow.parse(await(await response(exact(school,id),token)).json());
+export async function readExactOwnFollowUp(token:string,school:string,id:string,complete=false){
+  const row=followUpRow.parse(await followUpRead(await response(exact(school,id),token),complete));
   if(row.id!==id)throw Error('Unexpected exact own follow-up.');
   return row;
 }

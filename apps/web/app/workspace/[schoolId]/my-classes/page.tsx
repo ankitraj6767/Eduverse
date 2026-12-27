@@ -14,6 +14,7 @@ import { CORRECTIONS_DECIDE, CORRECTIONS_REQUEST, correctionsUrl } from '../../.
 import { attendanceBatchUrl } from '../../../../lib/attendance-batch-contracts';
 import { readAttendanceWriteCapabilities } from '../../../../lib/attendance-batch-api';
 import { ownRegularTimetablePath } from '../../../../lib/own-regular-timetable';
+import { OWN_CONFERENCE_GRANT, ownConferencePath, ownConferenceScope } from '../../../../lib/own-assigned-conference-contracts';
 import { EduverseMark } from '../../../mark';
 import { ACTIVITY_READ, activityPath } from '../../../../lib/class-activity-contracts';
 import { readActivityDay } from '../../../../lib/class-activity-api';
@@ -101,6 +102,9 @@ export default async function MyClasses({ params, searchParams }: {
           <div><strong>{item.label} · {item.section}</strong><p className="hint">{item.yearLabel}</p></div>
           <div className={homeworkStyles.inlineActions}><Link className="button secondary" aria-label={'View ' + item.label + ' section ' + item.section + ' for ' + item.yearLabel}
             href={classUrl(item.yearId, item.classId)} prefetch={false}>View class</Link>
+          {school.permissions.includes(OWN_CONFERENCE_GRANT)&&ownConferenceScope.safeParse({schoolId:school.id,yearId:item.yearId,classId:item.classId}).success&&<Link className="button secondary" prefetch={false}
+            aria-label={'My conference schedule for '+item.label+' section '+item.section+', '+item.yearLabel}
+            href={ownConferencePath({schoolId:school.id,yearId:item.yearId,classId:item.classId})}>My conference schedule</Link>}
           {[HOMEWORK_READ, HOMEWORK_MANAGE].some((key) => school.permissions.includes(key)) &&
             <Link className="button secondary" href={homeworkUrl({ schoolId: school.id, yearId: item.yearId, classId: item.classId })}
               aria-label={'Open homework for ' + item.label + ' section ' + item.section} prefetch={false}>Homework</Link>}</div>
@@ -110,6 +114,8 @@ export default async function MyClasses({ params, searchParams }: {
         href={'/workspace/' + school.id + '/timetable?' + new URLSearchParams({ year: group.yearId, class: group.classId })}>View timetable</Link>
         <Link className="button secondary" prefetch={false}
           href={ownRegularTimetablePath({ schoolId: school.id, yearId: group.yearId, classId: group.classId })}>My regular periods</Link>
+        {school.permissions.includes(OWN_CONFERENCE_GRANT)&&ownConferenceScope.safeParse({schoolId:school.id,yearId:group.yearId,classId:group.classId}).success&&<Link className="button secondary" prefetch={false}
+          href={ownConferencePath({schoolId:school.id,yearId:group.yearId,classId:group.classId})}>My conference schedule</Link>}
         {group.attendanceAvailable&&<a className="button secondary" href={'/workspace/'+school.id+'/attendance-summary/'+group.yearId+'/'+group.classId}>Recorded historical attendance summary</a>}
         {showActivity&&activityScope&&<a className="button secondary" href={activityPath(activityScope)}>Class activity log</a>}
       </nav>}
