@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "base": "4bb24a3c7080a0bd3a18670254355e3eb9b94cd0",
+  "candidate": "3e4b56cf967a702d837d0e68d8261b4c02846a73",
+  "tree": "40abe742c4519a894464d35f336d309d7639f6d3",
+  "paths": [
+    "apps/web/e2e/fixture.mjs",
+    "apps/web/e2e/member-library-loans.spec.ts",
+    "apps/web/lib/member-library-loan-api.ts",
+    "apps/web/lib/member-own-loan-exact.ts",
+    "apps/web/test/linked-library-loan-point.test.ts"
+  ]
+}
