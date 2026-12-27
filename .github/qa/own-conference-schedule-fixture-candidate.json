@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "base": "299462e3eda346c9ffc6f0ed5a5f7efb99869f4d",
+  "candidate": "89e9ff4685fce23e8a4f340aba801979f12b1658",
+  "tree": "b0dec0af0a18a25d8b313f703884e2d30ed6f56f",
+  "paths": [
+    "apps/web/e2e/fixture.mjs",
+    "apps/web/e2e/own-conference-schedule-fixture.mjs",
+    "apps/web/e2e/own-conference-schedule.spec.ts"
+  ]
+}
