@@ -32,7 +32,7 @@ export function createOperationalFollowUpsFixture(){
       if(request.headers.authorization!=='Bearer '+accessToken||!['enabled','paginated'].includes(mode)){json(403,{});return true;}
       const route=path.pathname.slice(base.length);
       if(route==='/capabilities'){
-        json(200,{schoolToday,timezone,latestDueOn});return true;
+        json(200,{schoolToday,timezone,latestDueOn},{'Cache-Control':'no-store'});return true;
       }
       if(route==='/mine'&&request.method==='GET'){
         const state=path.searchParams.get('state'),limit=Number(path.searchParams.get('limit'));
@@ -41,7 +41,7 @@ export function createOperationalFollowUpsFixture(){
         if(!['OPEN','COMPLETED','DISMISSED'].includes(state)||!limit||Boolean(afterDueOn)!==Boolean(afterId)){json(400,{});return true;}
         const key=(item)=>item.dueOn+'|'+item.id;
         const after=afterDueOn?afterDueOn+'|'+afterId:'';
-        json(200,rows.filter((item)=>item.state===state&&key(item)>after).sort((a,b)=>key(a).localeCompare(key(b))).slice(0,limit));
+        json(200,rows.filter((item)=>item.state===state&&key(item)>after).sort((a,b)=>key(a).localeCompare(key(b))).slice(0,limit),{'Cache-Control':'no-store'});
         return true;
       }
       if(route==='/mine'&&request.method==='POST'){
@@ -63,7 +63,7 @@ export function createOperationalFollowUpsFixture(){
       const row=rows.find(({id})=>id===exact[1]);
       if(!row){json(404,{});return true;}
       if(!exact[2]&&request.method==='GET'){
-        events.push({method:'GET',target:'detail'});json(200,row);return true;
+        events.push({method:'GET',target:'detail'});json(200,row,{'Cache-Control':'no-store'});return true;
       }
       if(!exact[2]||request.method!=='PUT'){json(405,{});return true;}
       const body=JSON.parse(await read(request));
