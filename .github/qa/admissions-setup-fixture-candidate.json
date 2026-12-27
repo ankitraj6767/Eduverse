@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "base": "bfdce7de47018957d37c6f590e5f7cca3bf57ae4",
+  "candidate": "773a078ba59f5fe2f3d0699d38afbbde7888fd21",
+  "tree": "ee8b51ff7c61f6ea7d2a8ef8ed48ad7aa4918bac",
+  "paths": [
+    "apps/web/e2e/admissions-setup-fixture.mjs",
+    "apps/web/e2e/admissions-setup.spec.ts",
+    "apps/web/e2e/fixture.mjs"
+  ]
+}
