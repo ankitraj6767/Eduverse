@@ -24,3 +24,24 @@ export async function openParticipationStudent(key:Uint8Array,token:string,scope
     return result.student;
   }catch{return null;}
 }
+
+const recordAudience='eduverse-class-participation-record-v1',observeAudience='eduverse-class-participation-observe-v1';
+const reviewSchema=z.strictObject({scope:participationScope,after:cursorSchema,student:z.uuid(),
+  studentNumber:cursorSchema.min(1),displayName:z.string().min(1).max(160),schoolName:z.string().min(1).max(256),
+  groupLabel:z.string().min(1).max(256),section:z.string().max(256),timezone:z.string().min(1).max(128)});
+const reviewedEnvelope=z.strictObject({actor:z.string().regex(/^[0-9a-f]{64}$/),session:z.string().regex(/^[0-9a-f]{64}$/),review:reviewSchema});
+export async function sealParticipationReview(key:Uint8Array,token:string,session:string,review:import('./class-participation-api').ParticipationReview,observation=false){
+  if(!session||!token)throw Error('Missing exact participation session');
+  return new EncryptJWT(reviewedEnvelope.parse({actor:hash(token),session:hash(session),review}))
+    .setProtectedHeader({alg:'dir',enc:'A256GCM'}).setIssuer(issuer).setAudience(observation?observeAudience:recordAudience)
+    .setIssuedAt().setExpirationTime(ttl).encrypt(key);
+}
+export async function openParticipationReview(key:Uint8Array,token:string,session:string,value:string,observation=false){
+  if(!session||!token||typeof value!=='string'||value.length>4096)return null;
+  try{
+    const {payload}=await jwtDecrypt(value,key,{issuer,audience:observation?observeAudience:recordAudience,keyManagementAlgorithms:['dir'],
+      contentEncryptionAlgorithms:['A256GCM'],requiredClaims:['iat','exp'],maxTokenAge:ttl});
+    const result=reviewedEnvelope.parse({actor:payload.actor,session:payload.session,review:payload.review});
+    return result.actor===hash(token)&&result.session===hash(session)?result.review:null;
+  }catch{return null;}
+}

@@ -38,3 +38,6 @@ export function participationPath(raw:ParticipationScope,after='',selection?:str
     ...(after?{after:cursorSchema.parse(after)}:{}),...(selection?{selection}:{}),
   });
 }
+
+export const PARTICIPATION_RECORD='class_activity_participation.record';
+export function canRecordParticipation(permissions:readonly string[]){return canReadParticipation(permissions)&&permissions.includes(PARTICIPATION_RECORD);}
