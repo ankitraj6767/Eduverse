@@ -3828,6 +3828,29 @@ paths:
         '403': {description: No circulation permission or module disabled}
         '404': {description: Resource or active link not in allowed scope}
         '409': {description: Requested copy is not lendable or operation details conflict}
+  /api/v1/schools/{school}/my-library/loans/children/{child}/{loan}:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: child, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: loan, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: readExactLinkedChildLibraryLoan
+      description: >
+        Read one previously selected loan under the same current linked-child
+        historical circulation authority as the list. No placement requirement,
+        list seek, other record substitution, receipt mutation or new permission.
+      security: [{bearerAuth: []}]
+      responses:
+        '200':
+          description: Exact private no-store historical loan record
+          headers:
+            Cache-Control:
+              schema: {type: string, enum: [no-store]}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MemberLibraryLoan'}
+        '403': {description: Library module disabled}
+        '404': {description: Exact linked child or loan unavailable}
 components:
   requestBodies:
     RoleMembership:

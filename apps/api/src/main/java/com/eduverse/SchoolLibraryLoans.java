@@ -83,6 +83,12 @@ class SchoolLibraryLoans {
         @RequestParam(defaultValue="50") @Min(1) @Max(100) int limit,@RequestParam(required=false) UUID after) {
         return privateBody(loans.member(SchoolDirectory.subject(jwt),school,child,limit,after));
     }
+    @GetMapping("/my-library/loans/children/{child}/{loan}")
+    ResponseEntity<MemberLibraryLoan> childLoan(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+        @PathVariable UUID child,@PathVariable UUID loan) {
+        return loans.linkedChildLoan(SchoolDirectory.subject(jwt),school,child,loan).map(SchoolLibraryLoans::privateBody)
+            .orElseGet(()->ResponseEntity.notFound().cacheControl(CacheControl.noStore()).build());
+    }
     private static <T> ResponseEntity<T> privateBody(T body) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(body);
     }
@@ -375,6 +381,40 @@ class SchoolLibraryLoanService {
         if(child!=null)query.param("child",child);
         if(after!=null)query.param("after",after);
         return query.query(MemberLoanPageRow.class).list();
+    }
+
+    @Transactional(readOnly=true,isolation=Isolation.READ_COMMITTED)
+    Optional<MemberLibraryLoan> linkedChildLoan(String actor,UUID school,UUID child,UUID loan) {
+        schools.scope(school);
+        SchoolModuleService.lock(db,school,"library",true);
+        // Keep the existing linked-child history authority. This is an exact
+        // previously selected loan, not a list seek, current placement check,
+        // new circulation permission or return operation.
+        memberLoanAuthority(actor,school,child);
+        var granted=memberLoanAuthority(actor,school,child);
+        if(!granted.moduleEnabled())throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        if(!child.equals(granted.studentId()))throw notFound();
+        // Retain initial relation locks, then obtain the exact point and its
+        // current authority together in a fresh READ COMMITTED snapshot.
+        memberLoanPoint(actor,school,child,loan);
+        var current=memberLoanPoint(actor,school,child,loan);
+        if(!current.moduleEnabled())throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        if(!child.equals(current.studentId()))throw notFound();
+        if(current.cursor()==null)return Optional.empty();
+        return Optional.of(new MemberLibraryLoan(current.cursor(),current.title(),current.author(),
+            current.issuedOn(),current.dueOn(),current.returnedOn()));
+    }
+    private MemberLoanPageRow memberLoanPoint(String actor,UUID school,UUID child,UUID loan) {
+        return db.sql("with authority as materialized ("+memberLoanAuthoritySql(child)+")"+"""
+            select a.module_enabled,a.student_id,p.cursor,p.title,p.author,p.issued_on,p.due_on,p.returned_on
+            from authority a left join lateral (
+                select l.id as cursor,b.title,b.author,l.issued_on,l.due_on,l.returned_on
+                from library_loan l join library_book b on b.school_id=l.school_id and b.id=l.book_id
+                where a.module_enabled and a.student_id=:child and l.school_id=:school
+                  and l.student_id=a.student_id and l.id=:loan
+            ) p on true
+            """).param("school",school).param("actor",actor).param("child",child).param("loan",loan)
+            .query(MemberLoanPageRow.class).single();
     }
 
     @Transactional(readOnly=true)

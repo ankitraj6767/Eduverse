@@ -143,6 +143,84 @@ class MemberLibraryLoanPageCurrentAuthorityTest {
         }
     }
 
+    @Test void linkedChildPointReturnsExactHistoricalLoanWithOriginalPrivateProjection()throws Exception{
+        var f=fixture(MEMBER,GUARDIAN);var peer=fixture(PEER_MEMBER,PEER_GUARDIAN);
+        var before=stored(f);var peerBefore=stored(peer);
+        var open=point(f.child(CHILD)+"/"+OPEN,GUARDIAN)
+            .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+            .andReturn().getResponse();
+        var rows=json.readTree(open.getContentAsString());
+        assertThat(rows.isObject()).isTrue();
+        assertThat(rows.size()).isEqualTo(6);
+        assertThat(rows.path("cursor").asText()).isEqualTo(OPEN.toString());
+        assertThat(rows.path("title").asText()).isEqualTo("Synthetic open title");
+        assertThat(rows.path("author").asText()).isEqualTo("Synthetic author");
+        assertThat(rows.path("issuedOn").asText()).isEqualTo("2020-05-01");
+        assertThat(rows.path("dueOn").asText()).isEqualTo("2020-05-10");
+        assertThat(rows.path("returnedOn").isNull()).isTrue();
+        var returned=point(f.child(CHILD)+"/"+RETURNED,GUARDIAN)
+            .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+            .andReturn().getResponse();
+        var history=json.readTree(returned.getContentAsString());
+        assertThat(history.size()).isEqualTo(6);
+        assertThat(history.path("cursor").asText()).isEqualTo(RETURNED.toString());
+        assertThat(history.path("title").asText()).isEqualTo("Synthetic archived title");
+        assertThat(history.path("returnedOn").asText()).isEqualTo("2020-05-06");
+        read(f.child(CHILD),GUARDIAN,100,null).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(2));
+        try(var c=db()){assertThat(count(c,"select count(*) from student_placement where school_id=?",f.school())).isZero();}
+        assertThat(stored(f)).isEqualTo(before);assertThat(stored(peer)).isEqualTo(peerBefore);
+    }
+
+    @Test void linkedChildPointDoesNotSubstituteAnotherRecordOrChangeExistingScope()throws Exception{
+        var f=fixture(MEMBER,GUARDIAN);var peer=fixture(PEER_MEMBER,PEER_GUARDIAN);
+        var before=stored(f);var peerBefore=stored(peer);
+        // A missing exact cursor between existing rows does not yield the
+        // next record; the linked empty child's own history also stays empty.
+        point(f.child(CHILD)+"/"+id(10),GUARDIAN).andExpect(status().isNotFound())
+            .andExpect(header().string("Cache-Control","no-store")).andExpect(content().string(""));
+        point(f.child(CHILD)+"/"+FOREIGN,GUARDIAN).andExpect(status().isNotFound());
+        point(f.child(EMPTY)+"/"+OPEN,GUARDIAN).andExpect(status().isNotFound());
+        point(f.child(OTHER)+"/"+FOREIGN,GUARDIAN).andExpect(status().isNotFound());
+        point(f.child(CHILD)+"/"+OPEN,MEMBER).andExpect(status().isNotFound());
+        point(peer.child(CHILD)+"/"+OPEN,GUARDIAN).andExpect(status().isNotFound());
+        point(f.mine()+"/"+OPEN,MEMBER).andExpect(status().isOk()).andExpect(jsonPath("$.cursor").value(OPEN.toString()));
+        try(var c=db()){lose(c,f,true,"link");}
+        point(f.child(CHILD)+"/"+OPEN,GUARDIAN).andExpect(status().isNotFound());
+        try(var c=db()){lose(c,f,true,"module");}
+        point(f.child(EMPTY)+"/"+OPEN,GUARDIAN).andExpect(status().isForbidden());
+        assertThat(stored(f)).isEqualTo(before);assertThat(stored(peer)).isEqualTo(peerBefore);
+    }
+
+    @Test void linkedChildPointObservesRecordedReturnAfterBookRelationWait()throws Exception{
+        var f=fixture(MEMBER,GUARDIAN);var peer=fixture(PEER_MEMBER,PEER_GUARDIAN);
+        var protectedBefore=protectedRows(f);var peerBefore=stored(peer);
+        String path=f.child(CHILD)+"/"+OPEN;
+        try(var blocker=db();var observer=db();var pool=Executors.newSingleThreadExecutor()){
+            blocker.setAutoCommit(false);long pid=count(blocker,"select pg_backend_pid()");
+            exec(blocker,"lock table library_book in access exclusive mode");
+            var pending=pool.submit(()->point(path,GUARDIAN).andReturn().getResponse());
+            try{await(observer,pid,"%join library_book%",pending);
+                exec(blocker,"update library_loan set returned_on=date '2020-05-07',returned_at=timestamptz '2020-05-07 00:00:00+00' where school_id=? and id=?",f.school(),OPEN);
+                blocker.commit();
+            }finally{blocker.rollback();}
+            var response=pending.get(30,TimeUnit.SECONDS);
+            assertThat(response.getStatus()).isEqualTo(200);
+            assertThat(response.getHeader("Cache-Control")).isEqualTo("no-store");
+            var row=json.readTree(response.getContentAsString());
+            assertThat(row.size()).isEqualTo(6);
+            assertThat(row.path("cursor").asText()).isEqualTo(OPEN.toString());
+            assertThat(row.path("returnedOn").asText()).isEqualTo("2020-05-07");
+        }
+        try(var c=db()){
+            assertThat(count(c,"select count(*) from library_loan where school_id=?",f.school())).isEqualTo(3);
+            assertThat(count(c,"select count(*) from library_loan where school_id=? and id=? and returned_on=date '2020-05-07'",f.school(),OPEN)).isOne();
+        }
+        assertThat(protectedRows(f)).isEqualTo(protectedBefore);assertThat(stored(peer)).isEqualTo(peerBefore);
+    }
+
+    private ResultActions point(String path,String actor)throws Exception{
+        return mvc.perform(get(path).with(jwt().jwt(j->j.subject(actor))));
+    }
     private ResultActions read(String path,String actor,int limit,UUID after)throws Exception{
         var request=get(path).with(jwt().jwt(j->j.subject(actor))).queryParam("limit",String.valueOf(limit));
         if(after!=null)request.queryParam("after",after.toString());
