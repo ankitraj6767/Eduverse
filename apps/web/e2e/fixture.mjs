@@ -83,6 +83,8 @@ const classParticipationFixture = createClassParticipationFixture();
 const classParticipationRecordFixture = createClassParticipationRecordFixture();
 import { createAdmissionsSetupFixture } from './admissions-setup-fixture.mjs';
 const admissionsSetupFixture = createAdmissionsSetupFixture();
+import { createOwnConferenceScheduleFixture } from './own-conference-schedule-fixture.mjs';
+const ownConferenceScheduleFixture = createOwnConferenceScheduleFixture();
 const classAgendaFixture = createClassAgendaFixture();
 const placementProvenanceFixture = createPlacementProvenanceFixture();
 const workspaceQuickLinksFixture = createWorkspaceQuickLinksFixture();
@@ -1875,6 +1877,7 @@ const requestHandler = async (request, response) => {
   if (path.pathname === '/health/class-participation') return classParticipationFixture.health(request,read,json);
   if (path.pathname === '/health/class-participation-record') return classParticipationRecordFixture.health(request,read,json);
   if (path.pathname === '/health/admissions-setup') return admissionsSetupFixture.health(request,read,json);
+  if (path.pathname === '/health/own-conference-schedule') return ownConferenceScheduleFixture.health(request,read,json);
   if (path.pathname === '/health/class-agenda') return classAgendaFixture.health(request,read,json);
   if (path.pathname === '/health/placement-provenance') return placementProvenanceFixture.health(request,read,json);
   if (path.pathname === '/health/workspace-quick-links') return workspaceQuickLinksFixture.health(request,read,json);
@@ -3321,6 +3324,7 @@ const requestHandler = async (request, response) => {
     ...classParticipationFixture.memberSchools,
     ...classParticipationRecordFixture.memberSchools,
     ...admissionsSetupFixture.memberSchools,
+    ...ownConferenceScheduleFixture.memberSchools,
     ...classAgendaFixture.memberSchools,
     ...datedLessonPlanFixture.memberSchools,
     ...curriculumObjectiveFixture.memberSchools,
@@ -3910,6 +3914,7 @@ const requestHandler = async (request, response) => {
   if (await classParticipationFixture.handle({path,request,json,accessToken})) return;
   if (await classParticipationRecordFixture.handle({path,request,read,json,accessToken})) return;
   if (await admissionsSetupFixture.handle({path,request,json,accessToken})) return;
+  if (await ownConferenceScheduleFixture.handle({path,request,json,accessToken})) return;
   if (await classAgendaFixture.handle({path,request,json,accessToken})) return;
   if (await placementProvenanceFixture.handle({path,request,json,accessToken})) return;
   if (await workspaceQuickLinksFixture.handle({path,request,read,json,accessToken})) return;
