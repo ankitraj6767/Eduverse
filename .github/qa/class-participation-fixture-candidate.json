@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "base": "0033891a294e7c14c34ccb9b9c347aca84456cbc",
+  "candidate": "7397914f2bcd70ece3777caff2cd4e1169efc4f6",
+  "tree": "09d31b4961dbdf43fe8d6c22c7e0164f355e04a3",
+  "paths": [
+    "apps/web/e2e/class-participation-fixture.mjs",
+    "apps/web/e2e/class-participation.spec.ts",
+    "apps/web/e2e/fixture.mjs"
+  ]
+}
