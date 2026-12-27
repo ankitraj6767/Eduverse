@@ -1,6 +1,8 @@
 package com.eduverse;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.time.LocalDate;
@@ -9,6 +11,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -34,6 +37,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 class WithdrawalQuizAttemptGuardTest{
     private static final UUID A=id(1),B=id(2),RACE=id(3),YEAR=id(4),CLASS=id(5),SUBJECT=id(6),LEARNER=id(7),SIBLING=id(8),
         FUTURE=id(9),DEFAULT=id(10),COURSE=id(11),OLD_QUIZ=id(12),NEW_QUIZ=id(13),OLD_QUESTION=id(14),NEW_QUESTION=id(15),OLD_OP=id(16),OLD_ATTEMPT=id(17);
+    private static final UUID PAPER_RACE=id(70),PAPER_FINAL=id(71);
     private static final String OWN="synthetic-quiz-cutoff-learner",OTHER="synthetic-quiz-cutoff-sibling",GUARDIAN="synthetic-quiz-cutoff-guardian";
     private static final String TABLES="school_withdrawal_intent,school_withdrawal_intent_revision,school_withdrawal_approval_evidence";
     @Autowired ObjectMapper json;
@@ -138,6 +142,159 @@ class WithdrawalQuizAttemptGuardTest{
                 execute(owner,"delete from school where id=?",RACE);owner.commit();
             }
         }
+    }
+    @Test void exactUnattemptedPaperIsProspectiveButRecordedPaperAndScoresStayHistorical()throws Exception{
+        try(var owner=owner()){
+            assertNoSelect(owner);
+            var ds=new SingleConnectionDataSource(owner,true);
+            transaction(ds).executeWithoutResult(status->{
+                try{
+                    var db=JdbcClient.create(ds);var service=service(db);
+                    LocalDate today=db.sql("select (clock_timestamp() at time zone 'UTC')::date").query(LocalDate.class).single();
+                    seed(owner,A,today);seed(owner,B,today);
+                    approved(owner,A,LEARNER,id(72),"PLACEMENT",today.minusDays(1),today.minusDays(3));
+                    approved(owner,A,DEFAULT,id(73),"SCHOOL",today.minusDays(1),today.minusDays(3));
+                    approved(owner,A,FUTURE,id(74),"PLACEMENT",today.plusDays(2),today.minusDays(1));
+                    execute(owner,"""
+                        insert into learning_quiz_attempt(school_id,course_id,quiz_id,student_id,id,operation_id,answers,score,total,submitted_at)
+                        values (?,?,?,?,?,?,jsonb_build_object(cast(? as text),0),1,1,?)
+                        """,A,COURSE,OLD_QUIZ,LEARNER,OLD_ATTEMPT,OLD_OP,OLD_QUESTION,today.minusDays(3).atTime(9,0).atOffset(ZoneOffset.UTC));
+                    role(owner,true);
+                    // The independent attempt flag cannot activate paper reads.
+                    flags(service,true,false);
+                    assertThat(service.learnerPaper(OWN,A,COURSE,NEW_QUIZ).questions()).extracting(LearnerQuizQuestion::id).containsExactly(NEW_QUESTION);
+                    var original=service.learnerPaper(OWN,A,COURSE,OLD_QUIZ);
+                    var listing=service.learnerList(OWN,A,COURSE,30,null);
+                    assertThat(listing).extracting(LearningQuiz::id).containsExactly(OLD_QUIZ,NEW_QUIZ);
+                    paperFlags(service,true,false);
+                    expect(503,()->service.learnerPaper(OWN,A,COURSE,NEW_QUIZ));
+                    paperFlags(service,true,true);
+                    expect(503,()->service.learnerPaper(OTHER,A,COURSE,NEW_QUIZ));
+                    assertThat(service.learnerPaper(OWN,A,COURSE,OLD_QUIZ)).isEqualTo(original);
+                    assertThat(service.score(OWN,A,null,COURSE,OLD_QUIZ)).isEqualTo(new LearningQuizScore(1,1));
+                    assertThat(service.score(GUARDIAN,A,LEARNER,COURSE,OLD_QUIZ)).isEqualTo(new LearningQuizScore(1,1));
+                    assertThat(service.guardianScores(GUARDIAN,A,LEARNER,COURSE,30,null)).extracting(GuardianQuizScore::id).containsExactly(OLD_QUIZ);
+                    assertThat(service.submit(OWN,A,COURSE,OLD_QUIZ,input(OLD_OP,OLD_QUESTION,0)).created()).isFalse();
+                    assertThat(service.learnerList(OWN,A,COURSE,30,null)).isEqualTo(listing);
+                    expect(404,()->service.learnerPaper(GUARDIAN,A,COURSE,OLD_QUIZ));
+                    role(owner,false);execute(owner,"grant select on "+TABLES+" to edu_app");role(owner,true);
+                    expect(409,()->service.learnerPaper(OWN,A,COURSE,NEW_QUIZ));
+                    expect(409,()->service.learnerPaper(actor(DEFAULT),A,COURSE,NEW_QUIZ));
+                    assertThat(service.learnerPaper(OWN,A,COURSE,OLD_QUIZ)).isEqualTo(original);
+                    assertThat(service.learnerPaper(OTHER,A,COURSE,NEW_QUIZ).questions()).extracting(LearnerQuizQuestion::id).containsExactly(NEW_QUESTION);
+                    assertThat(service.learnerPaper(actor(FUTURE),A,COURSE,NEW_QUIZ).questions()).extracting(LearnerQuizQuestion::id).containsExactly(NEW_QUESTION);
+                    assertThat(service.learnerPaper(OWN,B,COURSE,NEW_QUIZ).questions()).extracting(LearnerQuizQuestion::id).containsExactly(NEW_QUESTION);
+                    assertThat(service.learnerList(OWN,A,COURSE,30,null)).isEqualTo(listing);
+                    assertThat(service.score(GUARDIAN,A,LEARNER,COURSE,OLD_QUIZ)).isEqualTo(new LearningQuizScore(1,1));
+                    expect(404,()->service.score(OWN,A,null,COURSE,NEW_QUIZ));
+                    role(owner,false);
+                    assertThat(count(owner,"select count(*) from learning_quiz_attempt where school_id=?",A)).isEqualTo(1);
+                    assertThat(count(owner,"select count(*) from learning_quiz_attempt where school_id=? and id=? and operation_id=? and score=1 and total=1",A,OLD_ATTEMPT,OLD_OP)).isEqualTo(1);
+                    assertThat(count(owner,"select count(*) from learning_quiz_attempt where school_id=?",B)).isZero();
+                    assertThat(count(owner,"select count(*) from audit_event where school_id in (?,?)",A,B)).isZero();
+                }catch(Exception failure){throw new IllegalStateException(failure);}
+                finally{status.setRollbackOnly();}
+            });
+        }
+        try(var owner=owner()){assertNoSelect(owner);assertThat(count(owner,"select count(*) from school where id in (?,?)",A,B)).isZero();}
+    }
+
+    @Test void exactPaperWaitsBeforeModuleLockAndReprovesMembershipAfterCutoverGate()throws Exception{
+        try(var setup=owner()){
+            setup.setAutoCommit(false);seed(setup,PAPER_RACE,LocalDate.now(ZoneOffset.UTC));setup.commit();
+        }
+        try{
+            try(var gate=owner();var worker=Executors.newSingleThreadExecutor()){
+                gate.setAutoCommit(false);
+                execute(gate,"select pg_advisory_xact_lock(hashtextextended(?,0))","eduverse:enrollment-cutover:"+PAPER_RACE);
+                var pending=worker.submit(()->{
+                    try(var owner=owner()){
+                        var ds=new SingleConnectionDataSource(owner,true);
+                        var denial=assertThrows(ResponseStatusException.class,()->transaction(ds).executeWithoutResult(status->{
+                            try{
+                                try{role(owner,true);}catch(Exception failure){throw new IllegalStateException(failure);}
+                                var service=service(JdbcClient.create(ds));paperFlags(service,true,true);
+                                service.learnerPaper(OWN,PAPER_RACE,COURSE,NEW_QUIZ);
+                            }finally{status.setRollbackOnly();}
+                        }));
+                        return denial.getStatusCode().value();
+                    }
+                });
+                try{
+                    await(gate,"enrollment_cutover_lock");
+                    assertThat(count(gate,"select case when pg_try_advisory_xact_lock(hashtextextended(?,0)) then 1 else 0 end","eduverse:school-module:"+PAPER_RACE+":learning")).isEqualTo(1);
+                    try(var other=owner()){execute(other,"update school_membership set active=false where school_id=? and subject=?",PAPER_RACE,OWN);}
+                }finally{gate.rollback();}
+                // A lost membership denies before prospective evidence/ACL.
+                assertThat(pending.get(15,TimeUnit.SECONDS)).isEqualTo(404);
+            }
+            try(var owner=owner()){
+                assertNoSelect(owner);
+                assertThat(count(owner,"select count(*) from learning_quiz_attempt where school_id=?",PAPER_RACE)).isZero();
+                assertThat(count(owner,"select count(*) from audit_event where school_id=?",PAPER_RACE)).isZero();
+            }
+        }finally{
+            try(var owner=owner()){
+                owner.setAutoCommit(false);
+                for(String table:List.of("learning_quiz_attempt","learning_quiz_question","learning_quiz","learning_course","guardian_relationship","student_account","school_membership","student_placement","student","academic_subject","academic_class","academic_year","school_module_setting"))
+                    execute(owner,"delete from "+table+" where school_id=?",PAPER_RACE);
+                execute(owner,"delete from school where id=?",PAPER_RACE);owner.commit();
+            }
+        }
+    }
+    @Test void exactPaperReprovesMembershipAfterFinalProspectiveEvidenceRead()throws Exception{
+        try(var setup=owner()){
+            setup.setAutoCommit(false);seed(setup,PAPER_FINAL,LocalDate.now(ZoneOffset.UTC));setup.commit();
+        }
+        try{
+            try(var owner=owner()){
+                var ds=new SingleConnectionDataSource(owner,true);
+                var observations=new AtomicInteger();
+                JdbcClient delegate=JdbcClient.create(ds);
+                // Deterministically interleave a committed membership change
+                // after the final scope read, immediately before its evidence
+                // SQL. No claim of a real relation-lock wait is made here.
+                var interleaved=(JdbcClient)Proxy.newProxyInstance(JdbcClient.class.getClassLoader(),
+                    new Class<?>[]{JdbcClient.class},(proxy,method,args)->{
+                        if(method.getName().equals("sql")&&args!=null&&args.length==1&&
+                            args[0] instanceof String sql&&sql.contains("with exact_scope as materialized")&&
+                            observations.incrementAndGet()==2){
+                            try(var other=owner()){
+                                execute(other,"update school_membership set active=false where school_id=? and subject=?",PAPER_FINAL,OWN);
+                            }
+                        }
+                        try{return method.invoke(delegate,args);}
+                        catch(InvocationTargetException failure){throw failure.getCause();}
+                    });
+                var denial=assertThrows(ResponseStatusException.class,()->transaction(ds).executeWithoutResult(status->{
+                    try{
+                        try{execute(owner,"grant select on "+TABLES+" to edu_app");role(owner,true);}
+                        catch(Exception failure){throw new IllegalStateException(failure);}
+                        var service=service(interleaved);paperFlags(service,true,true);
+                        service.learnerPaper(OWN,PAPER_FINAL,COURSE,NEW_QUIZ);
+                    }finally{status.setRollbackOnly();}
+                }));
+                assertThat(denial.getStatusCode().value()).isEqualTo(404);
+                assertThat(observations.get()).isEqualTo(2);
+            }
+            try(var owner=owner()){
+                assertNoSelect(owner);
+                assertThat(count(owner,"select count(*) from school_membership where school_id=? and subject=? and not active",PAPER_FINAL,OWN)).isEqualTo(1);
+                assertThat(count(owner,"select count(*) from learning_quiz_attempt where school_id=?",PAPER_FINAL)).isZero();
+                assertThat(count(owner,"select count(*) from audit_event where school_id=?",PAPER_FINAL)).isZero();
+            }
+        }finally{
+            try(var owner=owner()){
+                owner.setAutoCommit(false);
+                for(String table:List.of("learning_quiz_attempt","learning_quiz_question","learning_quiz","learning_course","guardian_relationship","student_account","school_membership","student_placement","student","academic_subject","academic_class","academic_year","school_module_setting"))
+                    execute(owner,"delete from "+table+" where school_id=?",PAPER_FINAL);
+                execute(owner,"delete from school where id=?",PAPER_FINAL);owner.commit();
+            }
+        }
+    }
+    private static void paperFlags(LearningQuizService service,boolean local,boolean cross){
+        ReflectionTestUtils.setField(service,"withdrawalLearningQuizPaperGuardEnabled",local);
+        ReflectionTestUtils.setField(service,"withdrawalCrossDomainGatesApproved",cross);
     }
     private LearningQuizService service(JdbcClient db){
         var schools=new SchoolService(db);var staff=new ClassStaffService(db,schools);

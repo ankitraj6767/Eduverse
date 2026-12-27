@@ -42,6 +42,19 @@ class Guardians {
         }
     }
 
+    @GetMapping("/my-children/{student}")
+    ResponseEntity<?> myChild(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID student,
+            @RequestParam org.springframework.util.MultiValueMap<String,String> query) {
+        try {
+            if(!query.isEmpty()) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+            return ResponseEntity.ok().cacheControl(CacheControl.noStore()).contentType(MediaType.APPLICATION_JSON)
+                .body(guardians.child(SchoolDirectory.subject(jwt),school,student));
+        } catch(ResponseStatusException unavailable) {
+            return ResponseEntity.status(unavailable.getStatusCode()).cacheControl(CacheControl.noStore())
+                .contentType(MediaType.APPLICATION_PROBLEM_JSON).body(ProblemDetail.forStatus(unavailable.getStatusCode()));
+        }
+    }
+
     @PostMapping("/students/{student}/guardian-invites")
     ResponseEntity<IssuedInvite> invite(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
             @PathVariable UUID student,@Valid @RequestBody InviteRecipient body) {
@@ -92,6 +105,38 @@ class GuardianService {
         var current=childPage(actor,school,limit,after);
         requireActiveMembership(actor,school);
         return current;
+    }
+
+    @Transactional(readOnly=true,isolation=Isolation.READ_COMMITTED)
+    LinkedChild child(String actor,UUID school,UUID student) {
+        requireActiveMembership(actor,school);
+        schools.scope(school);
+        childPoint(actor,school,student);
+        // Discard any earlier observation before returning the fresh,
+        // coherent active-membership and exact-relationship projection.
+        var current=childPoint(actor,school,student);
+        if(!current.active()) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        if(current.studentId()==null) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        return new LinkedChild(current.studentId(),current.displayName());
+    }
+
+    private record ChildPointObservation(boolean active,UUID studentId,String displayName){}
+    private ChildPointObservation childPoint(String actor,UUID school,UUID student) {
+        return db.sql("""
+            with authority as materialized (
+                select exists(select 1 from school_membership m join school sh on sh.id=m.school_id and sh.active
+                    where m.school_id=:school and m.subject=:subject and m.active) as active
+            ), child_point as materialized (
+                select g.student_id,s.display_name
+                from guardian_relationship g
+                join student s on s.school_id=g.school_id and s.id=g.student_id
+                cross join authority a
+                where g.school_id=:school and g.subject=:subject and g.student_id=:student
+                    and g.revoked_at is null and a.active
+            )
+            select a.active,p.student_id,p.display_name from authority a left join child_point p on true
+            """).param("school",school).param("subject",actor).param("student",student)
+            .query(ChildPointObservation.class).single();
     }
 
     private void requireActiveMembership(String actor,UUID school) {

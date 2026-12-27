@@ -689,6 +689,35 @@ paths:
               schema: {type: array, items: {$ref: '#/components/schemas/LinkedChild'}}
         '401': {description: Authentication required}
         '403': {description: Active school membership required}
+  /api/v1/schools/{school}/my-children/{student}:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: student, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: readMyKnownLinkedChild
+      description: >-
+        Confirms one previously known child for the signed-in current active school member.
+        Requires the exact current nonrevoked relationship in this school. No query,
+        list fallback, relationship identifier, other learner data or record change.
+      security: [{bearerAuth: []}]
+      responses:
+        '200':
+          description: Exact private child summary
+          headers:
+            Cache-Control: {schema: {type: string, const: no-store}}
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [studentId, displayName]
+                properties:
+                  studentId: {type: string, format: uuid}
+                  displayName: {type: string, maxLength: 160}
+        '400': {description: Invalid path or unsupported query}
+        '401': {description: Authentication required}
+        '403': {description: Active school membership required}
+        '404': {description: Exact linked child unavailable}
   /api/v1/schools/{school}/students/{student}/guardian-invites:
     parameters:
       - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
@@ -1437,16 +1466,18 @@ paths:
       - {in: path, name: caseId, required: true, schema: {type: string, format: uuid}}
     get:
       operationId: readAdmissionCaseFormAnswers
-      description: Requires admissions.read. Returns submitted selected options without account identifiers.
+      description: Requires current admissions.read for the exact active school and case. Returns immutable submitted selected options in original question order without account identifiers.
       security: [{bearerAuth: []}]
       responses:
         '200':
-          description: Applicant answers
+          description: Private current applicant answer projection (empty only for a recorded submission with no selected optional answers).
+          headers:
+            Cache-Control: {schema: {type: string, const: no-store}}
           content:
             application/json:
-              schema: {type: array, items: {$ref: '#/components/schemas/AdmissionAnswer'}}
-        '403': {description: Admissions read permission required}
-        '404': {description: No application answers for this case}
+              schema: {type: array, maxItems: 8, items: {$ref: '#/components/schemas/AdmissionAnswer'}}
+        '403': {description: Current admissions read permission required}
+        '404': {description: Exact case submission answers unavailable}
   /api/v1/schools/{school}/fee-plans:
     parameters:
       - {in: path, name: school, required: true, schema: {type: string, format: uuid}}

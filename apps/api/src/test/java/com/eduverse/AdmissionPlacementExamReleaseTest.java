@@ -24,6 +24,7 @@ import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.JwtException;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.test.web.servlet.ResultMatcher;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
@@ -157,6 +158,29 @@ class AdmissionPlacementExamReleaseTest {
                 "questions":[{"key":"program","label":"Preferred program","required":true,"options":["Day","Boarding"]}]}
             """.formatted(pipeline)).andExpect(status().isCreated())
                 .andExpect(jsonPath("$.enabled").value(false)).andExpect(jsonPath("$.revision").value(0)));
+
+        // Read-only setup summary consumes private catalogues. Prove the
+        // existing Spring Security default cache policy on these actual HTTP responses.
+        ResultMatcher defaultCacheControl=result->{
+            assertThat(result.getResponse().getHeaders("Cache-Control")).hasSize(1);
+            String value=result.getResponse().getHeader("Cache-Control");
+            assertThat(value).isNotNull();
+            assertThat(List.of(value.split(",",-1)).stream().map(String::strip)
+                .map(x->x.toLowerCase(java.util.Locale.ROOT)).toList())
+                .containsExactlyInAnyOrder("no-cache","no-store","max-age=0","must-revalidate");
+        };
+        call(get(ROOT+"/admission-pipelines"),REGISTRAR,null).andExpect(status().isOk())
+            .andExpect(defaultCacheControl)
+            .andExpect(jsonPath("$.length()").value(1)).andExpect(jsonPath("$[0].id").value(pipeline));
+        call(get(ROOT+"/admission-pipelines/"+pipeline),REGISTRAR,null).andExpect(status().isOk())
+            .andExpect(defaultCacheControl)
+            .andExpect(jsonPath("$.id").value(pipeline)).andExpect(jsonPath("$.stages.length()").value(3));
+        call(get(ROOT+"/admission-forms"),REGISTRAR,null).andExpect(status().isOk())
+            .andExpect(defaultCacheControl)
+            .andExpect(jsonPath("$.length()").value(1)).andExpect(jsonPath("$[0].id").value(form))
+            .andExpect(jsonPath("$[0].pipelineId").value(pipeline)).andExpect(jsonPath("$[0].enabled").value(false))
+            .andExpect(jsonPath("$[0].revision").value(0));
+
         call(put(ROOT+"/admission-forms/"+form+"/publication"),REGISTRAR,
             """
             {"enabled":true,"expectedRevision":0}

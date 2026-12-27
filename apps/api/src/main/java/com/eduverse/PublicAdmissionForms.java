@@ -23,12 +23,15 @@ import java.util.UUID;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -67,8 +70,14 @@ class PublicAdmissionForms {
     }
 
     @GetMapping("/schools/{school}/admission-cases/{caseId}/form-answers")
-    List<ApplicantAnswer> answers(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID caseId) {
-        return forms.answers(SchoolDirectory.subject(jwt),school,caseId);
+    ResponseEntity<?> answers(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID caseId) {
+        try {
+            return ResponseEntity.ok().cacheControl(CacheControl.noStore()).contentType(MediaType.APPLICATION_JSON)
+                .body(forms.answers(SchoolDirectory.subject(jwt),school,caseId));
+        } catch(ResponseStatusException unavailable) {
+            return ResponseEntity.status(unavailable.getStatusCode()).cacheControl(CacheControl.noStore())
+                .contentType(MediaType.APPLICATION_PROBLEM_JSON).body(ProblemDetail.forStatus(unavailable.getStatusCode()));
+        }
     }
 
     @GetMapping("/public/schools/{slug}/admission-forms/{key}")
@@ -159,7 +168,7 @@ record PublishedFormSummary(String formKey,String title) {}
 record PublishedFormPage(List<PublishedFormSummary> items,
     @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.ALWAYS) String nextAfter) {}
 record ApplicantAnswer(String label,String selected) {}
-record CaseAnswers(String questions,String answers) {}
+record CaseAnswers(boolean permitted,String questions,String answers) {}
 record ApplicantReceipt(String reference,String outcome,OffsetDateTime submittedAt) {}
 record VerifiedApplicantStatus(String outcome,OffsetDateTime submittedAt) {}
 record ApplicantCancellationContext(String outcome,long revision,boolean canCancel) {}
@@ -262,21 +271,50 @@ class PublicAdmissionFormService {
         return new PublishedFormPage(List.copyOf(rows.subList(0,100)),rows.get(99).formKey());
     }
 
-    @Transactional
+    @Transactional(readOnly=true,isolation=Isolation.READ_COMMITTED)
     List<ApplicantAnswer> answers(String actor,UUID school,UUID caseId) {
         schools.require(actor,school,"admissions.read");
         schools.scope(school);
-        var data=db.sql("""
-            select f.questions::text as questions,s.answers::text as answers
-            from public_admission_submission s join public_admission_form f on f.school_id=s.school_id and f.id=s.form_id
-            where s.school_id=:school and s.case_id=:case
-            """).param("school",school).param("case",caseId).query(CaseAnswers.class).optional()
-            .orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
+        answerPoint(actor,school,caseId);
+        // The first observation may wait on a relation with an older snapshot.
+        // Return only the fresh exact projection and its coherent current grant.
+        var data=answerPoint(actor,school,caseId);
+        if(!data.permitted())throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        if(data.questions()==null||data.answers()==null)throw new ResponseStatusException(HttpStatus.NOT_FOUND);
         Map<String,String> choices;
         try { choices=json.readValue(data.answers(),new TypeReference<>(){}); }
         catch(Exception e) { throw new IllegalStateException("Unreadable admission application",e); }
         return decode(data.questions()).stream().filter(question->choices.containsKey(question.key()))
             .map(question->new ApplicantAnswer(question.label(),choices.get(question.key()))).toList();
+    }
+
+    private CaseAnswers answerPoint(String actor,UUID school,UUID caseId) {
+        // The literal effective admission grant matches SchoolService. No
+        // form publication, applicant or unrelated module permission is added.
+        return db.sql("""
+            with answer_authority as materialized (
+                select exists(
+                    select 1 from school_membership m
+                    join school sh on sh.id=m.school_id and sh.active
+                    join membership_role mr on mr.school_id=m.school_id and mr.subject=m.subject
+                    join role_permission rp on rp.school_id=mr.school_id and rp.role_id=mr.role_id
+                    where m.school_id=:school and m.subject=:subject and m.active and rp.permission='admissions.read'
+                        and not exists (
+                            select 1 from school_module_catalog module
+                            left join school_module_setting setting on setting.school_id=m.school_id and setting.module_key=module.module_key
+                            where module.module_key=split_part(rp.permission,'.',1) and not coalesce(setting.enabled,module.default_enabled))
+                ) as permitted
+            ), answer_point as materialized (
+                select f.questions::text as questions,s.answers::text as answers
+                from public_admission_submission s
+                join public_admission_form f on f.school_id=s.school_id and f.id=s.form_id
+                join admission_case c on c.school_id=s.school_id and c.id=s.case_id and c.pipeline_id=f.pipeline_id
+                cross join answer_authority a
+                where s.school_id=:school and s.case_id=:case and a.permitted
+            )
+            select a.permitted,p.questions,p.answers from answer_authority a left join answer_point p on true
+            """).param("school",school).param("subject",actor).param("case",caseId)
+            .query(CaseAnswers.class).single();
     }
 
     @Transactional

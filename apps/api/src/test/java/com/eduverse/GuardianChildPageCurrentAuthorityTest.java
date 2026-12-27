@@ -120,6 +120,118 @@ class GuardianChildPageCurrentAuthorityTest {
         }
     }
 
+    @Test void knownChildPointConfirmsOnlyExactCurrentRelationshipInItsSchool()throws Exception{
+        UUID school=seed(GUARDIAN),second=seed(GUARDIAN),foreign=seed(PEER);
+        try(var c=db()){
+            scope(c,second);
+            assertThat(sql(c,"update student set display_name='Synthetic second school child' where school_id=? and id=?",second,CHILD)).isOne();
+            c.commit();
+        }
+        String before=snapshot(school),secondBefore=snapshot(second),foreignBefore=snapshot(foreign);
+        assertPoint(point(school,GUARDIAN,CHILD),CHILD,"Synthetic child");
+        assertPoint(point(school,GUARDIAN,SIBLING),SIBLING,"Synthetic sibling");
+        assertPoint(point(second,GUARDIAN,CHILD),CHILD,"Synthetic second school child");
+        assertPoint(point(school,PEER,OTHER),OTHER,"Synthetic unrelated");
+        unavailable(point(school,GUARDIAN,OTHER),404);
+        unavailable(point(school,GUARDIAN,id(4)),404);
+        unavailable(point(school,UNLINKED,CHILD),404);
+        unavailable(point(foreign,GUARDIAN,CHILD),403);
+        unavailable(point(foreign,GUARDIAN,id(4)),403);
+        unavailable(mvc.perform(get("/api/v1/schools/"+school+"/my-children/"+CHILD)
+            .param("limit","1").with(jwt().jwt(j->j.subject(GUARDIAN)))),400);
+        assertThat(snapshot(school)).isEqualTo(before);
+        assertThat(snapshot(second)).isEqualTo(secondBefore);
+        assertThat(snapshot(foreign)).isEqualTo(foreignBefore);
+    }
+
+    @Test void knownChildPointLateLinkLossNeverReturnsSiblingOrEarlierName()throws Exception{
+        UUID school=seed(GUARDIAN),foreign=seed(PEER);
+        String foreignBefore=snapshot(foreign),otherBefore=unaffected(school);
+        try(var blocker=db();var pool=Executors.newSingleThreadExecutor()){
+            blocker.setAutoCommit(false);
+            sql(blocker,"lock table student in access exclusive mode");
+            long pid=scalar(blocker,"select pg_backend_pid()");
+            var pending=pool.submit(()->point(school,GUARDIAN,CHILD));
+            try{
+                await(pid,"child_point as materialized");
+                try(var independent=db()){
+                    scope(independent,school);
+                    assertThat(sql(independent,"update guardian_relationship set revoked_at='2025-07-02T00:00:00Z' where school_id=? and student_id=? and subject=? and revoked_at is null",
+                        school,CHILD,GUARDIAN)).isOne();
+                    independent.commit();
+                }
+            }finally{blocker.rollback();}
+            unavailable(pending.get(30,TimeUnit.SECONDS),404);
+        }
+        unavailable(point(school,GUARDIAN,CHILD),404);
+        unavailable(point(school,GUARDIAN,id(4)),404);
+        assertPoint(point(school,GUARDIAN,SIBLING),SIBLING,"Synthetic sibling");
+        assertPoint(point(school,PEER,OTHER),OTHER,"Synthetic unrelated");
+        assertThat(unaffected(school)).isEqualTo(otherBefore);
+        assertThat(snapshot(foreign)).isEqualTo(foreignBefore);
+        try(var c=db()){
+            scope(c,school);
+            assertThat(scalar(c,"select count(*) from guardian_relationship where school_id=? and student_id=? and subject=? and revoked_at='2025-07-02T00:00:00Z'::timestamptz",
+                school,CHILD,GUARDIAN)).isOne();
+        }
+    }
+
+    @Test void knownChildPointLateMembershipOrSchoolLossDeniesEvenForAbsentChild()throws Exception{
+        for(String loss:List.of("member","school")){
+            UUID school=seed(GUARDIAN),foreign=seed(PEER);
+            String before=snapshot(school),foreignBefore=snapshot(foreign);
+            try(var blocker=db();var pool=Executors.newSingleThreadExecutor()){
+                blocker.setAutoCommit(false);
+                sql(blocker,"lock table student in access exclusive mode");
+                long pid=scalar(blocker,"select pg_backend_pid()");
+                var pending=pool.submit(()->point(school,GUARDIAN,loss.equals("member")?CHILD:id(4)));
+                try{
+                    await(pid,"child_point as materialized");
+                    try(var independent=db()){
+                        scope(independent,school);
+                        if(loss.equals("member")){
+                            assertThat(sql(independent,"update school_membership set active=false where school_id=? and subject=?",school,GUARDIAN)).isOne();
+                        }else{
+                            assertThat(sql(independent,"update school set active=false where id=?",school)).isOne();
+                        }
+                        independent.commit();
+                    }
+                }finally{blocker.rollback();}
+                unavailable(pending.get(30,TimeUnit.SECONDS),403);
+            }
+            unavailable(point(school,GUARDIAN,CHILD),403);
+            unavailable(point(school,GUARDIAN,id(4)),403);
+            assertThat(snapshot(school)).isEqualTo(before);
+            assertThat(snapshot(foreign)).isEqualTo(foreignBefore);
+        }
+    }
+
+    private ResultActions point(UUID school,String actor,UUID child)throws Exception{
+        return mvc.perform(get("/api/v1/schools/"+school+"/my-children/"+child)
+            .with(jwt().jwt(j->j.subject(actor))));
+    }
+
+    private void assertPoint(ResultActions result,UUID child,String name)throws Exception{
+        var raw=result.andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(content().contentType(MediaType.APPLICATION_JSON)).andReturn().getResponse();
+        assertThat(raw.getContentAsByteArray().length).isBetween(1,4096);
+        assertThat(raw.getHeader("Content-Range")).isNull();
+        var row=json.readTree(raw.getContentAsByteArray());
+        var fields=new HashSet<String>();row.fieldNames().forEachRemaining(fields::add);
+        assertThat(fields).isEqualTo(Set.of("studentId","displayName"));
+        assertThat(row.get("studentId").asText()).isEqualTo(child.toString());
+        assertThat(row.get("displayName").asText()).isEqualTo(name);
+    }
+
+    private void unavailable(ResultActions result,int code)throws Exception{
+        var raw=result.andExpect(status().is(code)).andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(content().contentType(MediaType.APPLICATION_PROBLEM_JSON)).andReturn().getResponse();
+        var problem=json.readTree(raw.getContentAsByteArray());
+        assertThat(problem.get("status").asInt()).isEqualTo(code);
+        assertThat(problem.has("studentId")).isFalse();assertThat(problem.has("displayName")).isFalse();
+        assertThat(raw.getContentAsString()).doesNotContain("Synthetic child","Synthetic sibling","Synthetic unrelated");
+    }
+
     private ResultActions read(UUID school,String actor,int limit,UUID after)throws Exception{
         var request=get("/api/v1/schools/"+school+"/my-children").param("limit",Integer.toString(limit))
             .with(jwt().jwt(j->j.subject(actor)));

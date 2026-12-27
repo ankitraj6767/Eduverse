@@ -33,7 +33,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 class WithdrawalAttendanceGuardTest {
     private static final UUID A=id(1),B=id(2),LEARNER=id(3),SIBLING=id(4),FUTURE=id(5),YEAR=id(6),CLASS=id(7),PEER=id(8),
         ROLE=id(9),OLD_OPERATION=id(10),NEW_OPERATION=id(11),INTENT=id(12),FUTURE_INTENT=id(13);
-    private static final String ACTOR="synthetic-withdrawal-attendance-manager";
+    private static final String ACTOR="synthetic-withdrawal-attendance-manager",REVIEWER="synthetic-withdrawal-correction-reviewer";
+    private static final UUID REVIEW_ROLE=id(14);
     private static final String TABLES="school_withdrawal_intent,school_withdrawal_intent_revision,school_withdrawal_approval_evidence";
     @TestConfiguration(proxyBeanMethods=false)
     static class ClaimsOnly {
@@ -124,6 +125,136 @@ class WithdrawalAttendanceGuardTest {
             }finally{blocker.rollback();}
             assertThat(pending.get(15,TimeUnit.SECONDS)).isTrue();
         }
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named="EDU_DB_URL",matches="jdbc:postgresql://(?:localhost|127\\.0\\.0\\.1):5432/eduverse_test")
+    @EnabledIfEnvironmentVariable(named="EDU_DB_USER",matches="edu_app")
+    @EnabledIfEnvironmentVariable(named="EDU_MIGRATION_USER",matches="edu_migrate")
+    void historicalCorrectionPreservesOnlyExistingPreCutoffMarksAndCloseout()throws Exception{
+        fixture((owner,db,service,today)->{
+            seed(owner,A,today);seed(owner,B,today);
+            correctionRoles(owner,A);correctionRoles(owner,B);
+            var correction=correctionService(db,service);
+            LocalDate before=today.minusDays(2),cutoff=today.minusDays(1),after=today;
+            for(LocalDate date:List.of(before,cutoff,after))seedMark(owner,A,LEARNER,date);
+            seedMark(owner,A,SIBLING,after);seedMark(owner,B,LEARNER,after);
+            role(owner,true);
+            // Default-off existing requests are retained across an inert cutover fixture.
+            var pendingCutoff=request(correction,A,LEARNER,cutoff);
+            var pendingAfter=request(correction,A,LEARNER,after);
+            correctionFlags(correction,true,false);
+            expect(503,()->request(correction,A,LEARNER,before));
+            correctionFlags(correction,true,true);
+            expect(503,()->request(correction,A,LEARNER,before));
+            role(owner,false);
+            approved(owner,A,LEARNER,INTENT,"PLACEMENT",cutoff,today.minusDays(3));
+            // Stored UTC cutoff date must not change with a later school timezone.
+            execute(owner,"update school set timezone='Asia/Kolkata' where id=?",A);
+            execute(owner,"grant select on "+TABLES+" to edu_app");
+            role(owner,true);
+            var allowed=request(correction,A,LEARNER,before);
+            try(var probe=owner()){
+                assertThat(count(probe,"select case when pg_try_advisory_xact_lock(hashtextextended(?,0)) then 1 else 0 end",
+                    "eduverse:enrollment-cutover:"+A)).isZero();
+            }
+            var decided=decide(correction,A,before,allowed.id(),"APPROVE");
+            assertThat(decided.state()).isEqualTo("APPROVED");
+            assertThat(decided.originalRevision()).isEqualTo(1);
+            expect(409,()->decide(correction,A,before,allowed.id(),"APPROVE"));
+            expect(404,()->request(correction,A,LEARNER,today.minusDays(4)));
+            expect(409,()->request(correction,A,LEARNER,cutoff));
+            expect(409,()->request(correction,A,LEARNER,after));
+            expect(409,()->decide(correction,A,cutoff,pendingCutoff.id(),"APPROVE"));
+            expect(409,()->decide(correction,A,after,pendingAfter.id(),"APPROVE"));
+            assertThat(decide(correction,A,cutoff,pendingCutoff.id(),"REJECT").state()).isEqualTo("REJECTED");
+            var sibling=request(correction,A,SIBLING,after);
+            assertThat(decide(correction,A,after,sibling.id(),"APPROVE").state()).isEqualTo("APPROVED");
+            var peer=request(correction,B,LEARNER,after);
+            assertThat(decide(correction,B,after,peer.id(),"APPROVE").state()).isEqualTo("APPROVED");
+            role(owner,false);
+            assertThat(count(owner,"select count(*) from class_attendance where school_id=?",A)).isEqualTo(4);
+            assertThat(count(owner,"select count(*) from class_attendance where school_id=? and student_id=? and session_date=? and status='ABSENT' and revision=2",A,LEARNER,before)).isOne();
+            assertThat(count(owner,"select count(*) from class_attendance where school_id=? and student_id=? and session_date in (?,?) and status='PRESENT' and revision=1",A,LEARNER,cutoff,after)).isEqualTo(2);
+            assertThat(count(owner,"select count(*) from attendance_correction where school_id=? and id=? and state='PENDING' and revision=0",A,pendingAfter.id())).isOne();
+            assertThat(count(owner,"select count(*) from audit_event where school_id=? and action='academic.attendance.correction-applied' and resource_id=?",A,LEARNER)).isOne();
+            assertThat(count(owner,"select count(*) from audit_event where school_id=?",A)).isEqualTo(9);
+            assertThat(count(owner,"select count(*) from audit_event where school_id=?",B)).isEqualTo(3);
+            assertThat(count(owner,"select count(*) from student_placement where school_id=?",A)).isEqualTo(3);
+            assertThat(count(owner,"select count(*) from school_withdrawal_approval_evidence where school_id=?",A)).isOne();
+        });
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named="EDU_DB_URL",matches="jdbc:postgresql://(?:localhost|127\\.0\\.0\\.1):5432/eduverse_test")
+    @EnabledIfEnvironmentVariable(named="EDU_DB_USER",matches="edu_app")
+    @EnabledIfEnvironmentVariable(named="EDU_MIGRATION_USER",matches="edu_migrate")
+    void historicalCorrectionWaitsBeforeRoleLocksAndDeniesCurrentLostAuthority()throws Exception{
+        try(var blocker=owner();var worker=Executors.newSingleThreadExecutor()){
+            blocker.setAutoCommit(false);
+            execute(blocker,"select pg_advisory_xact_lock(hashtextextended(?,0))","eduverse:enrollment-cutover:"+A);
+            var pending=worker.submit(()->{
+                fixture((owner,db,service,today)->{
+                    seed(owner,A,today);seed(owner,B,today);
+                    correctionRoles(owner,A);correctionRoles(owner,B);
+                    seedMark(owner,A,LEARNER,today);seedMark(owner,B,LEARNER,today);
+                    approved(owner,A,LEARNER,INTENT,"PLACEMENT",today.minusDays(1),today.minusDays(3));
+                    execute(owner,"grant select on "+TABLES+" to edu_app");
+                    var correction=correctionService(db,service);
+                    correctionFlags(correction,true,true);
+                    role(owner,true);
+                    var peer=request(correction,B,LEARNER,today);
+                    assertThat(decide(correction,B,today,peer.id(),"APPROVE").state()).isEqualTo("APPROVED");
+                    expect(409,()->request(correction,A,LEARNER,today));
+                    role(owner,false);
+                    execute(owner,"delete from membership_role where school_id=? and subject=? and role_id=?",A,ACTOR,ROLE);
+                    role(owner,true);
+                    expect(403,()->request(correction,A,LEARNER,today));
+                    role(owner,false);
+                    assertThat(count(owner,"select count(*) from attendance_correction where school_id=?",A)).isZero();
+                    assertThat(count(owner,"select count(*) from audit_event where school_id=?",A)).isZero();
+                    assertThat(count(owner,"select count(*) from class_attendance where school_id=? and student_id=? and status='PRESENT' and revision=1",A,LEARNER)).isOne();
+                    assertThat(count(owner,"select count(*) from audit_event where school_id=?",B)).isEqualTo(3);
+                });
+                return true;
+            });
+            try{
+                long pid=count(blocker,"select pg_backend_pid()");
+                long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(15);
+                while(count(blocker,"select count(*) from pg_stat_activity where ?=any(pg_blocking_pids(pid)) and query like '%enrollment_cutover_lock%'",pid)==0){
+                    if(System.nanoTime()>=deadline)throw new AssertionError("No correction enrollment cutover lock wait");
+                    Thread.sleep(25);execute(blocker,"select pg_stat_clear_snapshot()");
+                }
+                assertThat(count(blocker,"select case when pg_try_advisory_xact_lock(hashtextextended(?,0)) then 1 else 0 end","roles:"+A)).isOne();
+                assertThat(count(blocker,"select case when pg_try_advisory_xact_lock(hashtextextended(?,0)) then 1 else 0 end","eduverse:class-staff:"+A+":"+YEAR+":"+CLASS+":"+ACTOR)).isOne();
+            }finally{blocker.rollback();}
+            assertThat(pending.get(15,TimeUnit.SECONDS)).isTrue();
+        }
+    }
+
+    private static AttendanceCorrectionService correctionService(JdbcClient db,AttendanceService attendance){
+        var schools=new SchoolService(db);
+        return new AttendanceCorrectionService(db,schools,new ClassStaffService(db,schools),attendance);
+    }
+    private static void correctionFlags(AttendanceCorrectionService service,boolean local,boolean cross){
+        ReflectionTestUtils.setField(service,"withdrawalAttendanceGuardEnabled",local);
+        ReflectionTestUtils.setField(service,"withdrawalCrossDomainGatesApproved",cross);
+    }
+    private static AttendanceCorrectionView request(AttendanceCorrectionService correction,UUID school,UUID student,LocalDate date){
+        return correction.request(ACTOR,school,YEAR,CLASS,date,new RequestAttendanceCorrection(student,1L,"ABSENT","Synthetic correction request"));
+    }
+    private static AttendanceCorrectionView decide(AttendanceCorrectionService correction,UUID school,LocalDate date,UUID id,String decision){
+        return correction.decide(REVIEWER,school,YEAR,CLASS,date,id,new DecideAttendanceCorrection(0L,decision,"Synthetic reviewed reason"));
+    }
+    private static void correctionRoles(Connection owner,UUID school)throws Exception{
+        execute(owner,"insert into role_permission(school_id,role_id,permission) values (?,?,'attendance.corrections.request')",school,ROLE);
+        execute(owner,"insert into school_membership(school_id,subject) values (?,?)",school,REVIEWER);
+        execute(owner,"insert into school_role(school_id,id,label) values (?,?,'Synthetic correction reviewer')",school,REVIEW_ROLE);
+        execute(owner,"insert into role_permission(school_id,role_id,permission) values (?,?,'attendance.manage'),(?,?,'attendance.corrections.decide')",school,REVIEW_ROLE,school,REVIEW_ROLE);
+        execute(owner,"insert into membership_role values (?,?,?)",school,REVIEWER,REVIEW_ROLE);
+    }
+    private static void seedMark(Connection owner,UUID school,UUID student,LocalDate date)throws Exception{
+        execute(owner,"insert into class_attendance(school_id,year_id,class_id,student_id,session_date,status,revision) values (?,?,?,?,?,'PRESENT',1)",school,YEAR,CLASS,student,date);
     }
 
     @FunctionalInterface interface Work { void run(Connection owner,JdbcClient db,AttendanceService service,LocalDate today)throws Exception; }

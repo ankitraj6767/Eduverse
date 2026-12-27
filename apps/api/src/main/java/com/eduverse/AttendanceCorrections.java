@@ -5,6 +5,7 @@ import jakarta.validation.constraints.*;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
@@ -94,6 +95,10 @@ class AttendanceCorrectionService {
     private final SchoolService schools;
     private final ClassStaffService staff;
     private final AttendanceService attendance;
+    @Value("${eduverse.withdrawal.attendance-guard-enabled:false}")
+    private boolean withdrawalAttendanceGuardEnabled;
+    @Value("${eduverse.withdrawal.cross-domain-gates-approved:false}")
+    private boolean withdrawalCrossDomainGatesApproved;
 
     AttendanceCorrectionService(JdbcClient db,SchoolService schools,ClassStaffService staff,AttendanceService attendance) {
         this.db=db; this.schools=schools; this.staff=staff; this.attendance=attendance;
@@ -143,9 +148,11 @@ class AttendanceCorrectionService {
         // Match the decision path's role -> module -> class/actor lock order.
         schools.scope(school);
         schools.require(actor,school,REQUEST);
+        if(withdrawalAttendanceGuardEnabled) EnrollmentCutoverLock.prospectiveWriter(db,school);
         db.sql("select 1 from (select pg_advisory_xact_lock_shared(hashtextextended(:key,0))) as correction_role_lock")
             .param("key","roles:"+school).query(Integer.class).single();
         if(!allow(actor,school,year,cls,date,true).request()) throw forbidden();
+        requireHistoricalGuardReady();
         String reason=plain(input.reason());
         var selected=scope("""
             select student_id,status,revision from class_attendance where school_id=:school and year_id=:year and class_id=:class
@@ -158,6 +165,7 @@ class AttendanceCorrectionService {
             .param("school",school).query(UUID.class).optional().isEmpty())throw forbidden();
         if(!allow(actor,school,year,cls,date,true).request())throw forbidden();
         var mark=selected.orElseThrow(AttendanceCorrectionService::notFound);
+        guardHistoricalCorrection(school,year,cls,date,input.studentId());
         if(input.expectedMarkRevision()!=mark.revision()||mark.status().name().equals(input.requestedStatus())) throw conflict();
         UUID id=UUID.randomUUID();
         int created=scope("""
@@ -167,6 +175,7 @@ class AttendanceCorrectionService {
             """,school,year,cls,date).param("student",input.studentId()).param("id",id).param("prior",mark.status().name())
             .param("wanted",input.requestedStatus()).param("record",mark.revision()).param("reason",reason).param("actor",actor).update();
         if(!allow(actor,school,year,cls,date,true).request())throw forbidden();
+        guardHistoricalCorrection(school,year,cls,date,input.studentId());
         if(created!=1) throw conflict();
         audit(actor,school,id,input.studentId(),"academic.attendance.correction-requested");
         // The audit insertion and exact receipt read can also wait. A late
@@ -174,6 +183,7 @@ class AttendanceCorrectionService {
         if(!allow(actor,school,year,cls,date,true).request())throw forbidden();
         var receipt=view(actor,school,year,cls,date,id,false);
         if(!allow(actor,school,year,cls,date,true).request())throw forbidden();
+        guardHistoricalCorrection(school,year,cls,date,input.studentId());
         if(!id.equals(receipt.id())||!input.studentId().equals(receipt.studentId())||
                 !mark.status().name().equals(receipt.originalStatus())||mark.revision()!=receipt.originalRevision()||
                 !input.requestedStatus().equals(receipt.requestedStatus())||!reason.equals(receipt.reason())||
@@ -189,9 +199,12 @@ class AttendanceCorrectionService {
         // editors use their existing conflicting keys, never a later role lock.
         schools.scope(school);
         schools.require(actor,school,DECIDE);
+        boolean approved=input.decision().equals("APPROVE");
+        if(approved&&withdrawalAttendanceGuardEnabled) EnrollmentCutoverLock.prospectiveWriter(db,school);
         db.sql("select 1 from (select pg_advisory_xact_lock_shared(hashtextextended(:key,0))) as correction_role_lock")
             .param("key","roles:"+school).query(Integer.class).single();
         if(!allow(actor,school,year,cls,date,true).decide()) throw forbidden();
+        if(approved) requireHistoricalGuardReady();
         String reason=plain(input.reason());
         var existing=scope("""
             select student_id,original_status,requested_status,original_revision,state,revision,request_subject from attendance_correction
@@ -203,8 +216,8 @@ class AttendanceCorrectionService {
         if(!allow(actor,school,year,cls,date,true).decide()) throw forbidden();
         if(existing.requestSubject().equals(actor)) throw forbidden();
         if(!existing.state().equals("PENDING")||input.expectedRevision()!=existing.revision()) throw conflict();
-        boolean approved=input.decision().equals("APPROVE");
         if(approved) {
+            guardHistoricalCorrection(school,year,cls,date,existing.studentId());
             int changed=scope("""
                 update class_attendance set status=:wanted,revision=revision+1
                 where school_id=:school and year_id=:year and class_id=:class and session_date=:date
@@ -223,6 +236,7 @@ class AttendanceCorrectionService {
             .param("school",school).query(UUID.class).optional().isEmpty())throw forbidden();
         if(!allow(actor,school,year,cls,date,true).decide())throw forbidden();
         if(approved) {
+            guardHistoricalCorrection(school,year,cls,date,existing.studentId());
             db.sql("""
                 insert into audit_event(id,school_id,actor_subject,action,resource_id,target_resource_id,
                     attendance_session_date,attendance_status,attendance_revision)
@@ -236,7 +250,36 @@ class AttendanceCorrectionService {
             where school_id=:school and year_id=:year and class_id=:class and session_date=:date and id=:id
             """,school,year,cls,date).param("id",id).param("state",approved?"APPROVED":"REJECTED").param("actor",actor).param("reason",reason).update();
         audit(actor,school,id,existing.studentId(),approved?"academic.attendance.correction-approved":"academic.attendance.correction-rejected");
-        return view(actor,school,year,cls,date,id,true);
+        var receipt=view(actor,school,year,cls,date,id,true);
+        if(approved&&withdrawalAttendanceGuardEnabled){
+            if(!allow(actor,school,year,cls,date,true).decide())throw forbidden();
+            guardHistoricalCorrection(school,year,cls,date,existing.studentId());
+        }
+        return receipt;
+    }
+
+    private void requireHistoricalGuardReady(){
+        if(!withdrawalAttendanceGuardEnabled)return;
+        if(!withdrawalCrossDomainGatesApproved||!db.sql("""
+            select has_table_privilege(current_user,'school_withdrawal_intent','SELECT')
+               and has_table_privilege(current_user,'school_withdrawal_intent_revision','SELECT')
+               and has_table_privilege(current_user,'school_withdrawal_approval_evidence','SELECT')
+            """).query(Boolean.class).single())throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+    }
+
+    // Request and approval use only an existing exact mark, not a direct
+    // backfill. The historical mark date (not today's onset instant) is
+    // compared with immutable approved evidence under the school cutover
+    // lock. Rejection closes a pending request without changing a mark.
+    private void guardHistoricalCorrection(UUID school,UUID year,UUID cls,LocalDate date,UUID student){
+        if(!withdrawalAttendanceGuardEnabled)return;
+        requireHistoricalGuardReady();
+        var exact=new WithdrawalParticipationEvidence.Scope(school,student,year,cls);
+        switch(WithdrawalParticipationEvidence.onSchoolDate(db,exact,date)){
+            case NO_RECORDED_CUTOFF,BEFORE_RECORDED_CUTOFF -> {}
+            case SCOPE_ABSENT -> throw notFound();
+            case UNVERIFIED_RECORDED_EVIDENCE,EXCLUDED_BY_CUTOFF -> throw conflict();
+        }
     }
 
     private AttendanceCorrectionView view(String actor,UUID school,UUID year,UUID cls,LocalDate date,UUID id,boolean decide) {

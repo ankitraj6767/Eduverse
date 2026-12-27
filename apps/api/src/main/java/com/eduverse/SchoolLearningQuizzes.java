@@ -180,6 +180,8 @@ class LearningQuizService {
     private final ObjectMapper json;
     @Value("${eduverse.withdrawal.learning-quiz-guard-enabled:false}")
     private boolean withdrawalLearningQuizGuardEnabled;
+    @Value("${eduverse.withdrawal.learning-quiz-paper-guard-enabled:false}")
+    private boolean withdrawalLearningQuizPaperGuardEnabled;
     @Value("${eduverse.withdrawal.cross-domain-gates-approved:false}")
     private boolean withdrawalCrossDomainGatesApproved;
 
@@ -277,13 +279,58 @@ class LearningQuizService {
 
     @Transactional(isolation=Isolation.READ_COMMITTED)
     LearnerQuizPaper learnerPaper(String actor,UUID school,UUID course,UUID quiz) {
+        QuizAttemptScope initial=null;
+        if(withdrawalLearningQuizPaperGuardEnabled){
+            schools.scope(school);
+            // This method already has a writable READ_COMMITTED transaction.
+            // Observe only the existing exact own scope before the shared
+            // cutover key, not the learning module/link/course/quiz locks.
+            if(!db.sql("""
+                select coalesce(s.enabled,c.default_enabled) from school_module_catalog c
+                left join school_module_setting s on s.school_id=:school and s.module_key=c.module_key
+                where c.module_key='learning'
+                """).param("school",school).query(Boolean.class).single())throw forbidden();
+            initial=ownQuizScope(actor,school,course,quiz);
+            EnrollmentCutoverLock.prospectiveWriter(db,school);
+        }
         UUID student=memberCourse(actor,school,null,course);
         var item=checkedMemberRead(actor,school,course,student,()->quiz(school,course,quiz,true,false));
+        boolean historical=false;
+        QuizAttemptScope before=null;
+        if(withdrawalLearningQuizPaperGuardEnabled){
+            before=ownQuizScope(actor,school,course,quiz);
+            requireSameAttemptScope(initial,before);
+            if(!before.studentId().equals(student))throw notFound();
+            // A prior exact, immutable attempt already has its paper/score
+            // context. Keep that historical read distinct from an unattempted
+            // paper. Never infer validity, a new attempt or enrollment from it.
+            historical=recordedAttemptExists(school,course,quiz,student);
+            if(!historical)guardNewQuiz(school,before);
+        }
         var questions=checkedMemberRead(actor,school,course,student,()->exact(db.sql(
             "select id,position,prompt,choices::text as choices"+QUESTIONS+" order by position"),
             school,course,quiz).query((rs,index)->new LearnerQuizQuestion(rs.getObject("id",UUID.class),rs.getInt("position"),
                 rs.getString("prompt"),choiceList(rs))).list());
+        if(withdrawalLearningQuizPaperGuardEnabled){
+            var fresh=ownQuizScope(actor,school,course,quiz);
+            requireSameAttemptScope(before,fresh);
+            if(historical){
+                if(!recordedAttemptExists(school,course,quiz,student))throw notFound();
+                requireSameAttemptScope(fresh,ownQuizScope(actor,school,course,quiz));
+            }else{
+                // A newly visible attempt cannot change the original branch
+                // mid-read. The prospective scope must still be current.
+                guardNewQuiz(school,fresh);
+                // Evidence reads can wait independently of membership.
+                requireSameAttemptScope(fresh,ownQuizScope(actor,school,course,quiz));
+            }
+        }
         return new LearnerQuizPaper(item,questions);
+    }
+
+    private boolean recordedAttemptExists(UUID school,UUID course,UUID quiz,UUID student){
+        return exact(db.sql("select exists(select 1"+ATTEMPT+")"),school,course,quiz)
+            .param("student",student).query(Boolean.class).single();
     }
 
     @Transactional
