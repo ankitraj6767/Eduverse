@@ -1,9 +1,9 @@
 {
   "version": 1,
   "lane": "flutter",
-  "base": "78185b16cca001a405c5271eb59599ca946e7b7f",
-  "candidate": "30ef023bee436e80ec69c0694fcd890cdf89c33e",
-  "tree": "a2341d389f63959562d8e3b3908e3c72f242b9b8",
+  "base": "b2529c61e3460907f4fd821f59a2dbdc639eedac",
+  "candidate": "53a2990e813134e793083214fe7756780759dbcf",
+  "tree": "3a5c1c3539f78e23d52f182dfe46b4171d935da1",
   "paths": [
     "apps/mobile/lib/features/workspace/data/linked_children.dart",
     "apps/mobile/lib/features/workspace/data/member_library_loans.dart",
