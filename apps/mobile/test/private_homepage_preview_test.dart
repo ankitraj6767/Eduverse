@@ -5,7 +5,7 @@ import 'package:dio/dio.dart';
 import 'package:eduverse_mobile/app/eduverse_app.dart';
 import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:material_ui/material_ui.dart' show AppLifecycleState, LinearProgressIndicator, Scrollable;
+import 'package:material_ui/material_ui.dart' show AppLifecycleState, LinearProgressIndicator, Scrollable, TextField, FilledButton, SizedBox;
 import 'package:eduverse_mobile/features/workspace/auth/workspace_session.dart';
 import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -16,6 +16,7 @@ import 'workspace_session_test.dart' show FakeAuth,MemoryVault,now,issued;
 
 const _draftGrant='website.homepage.draft',_publishGrant='website.homepage.publish';
 const _path='/api/v1/schools/$schoolId/website/homepage',_cap='$_path/capabilities';
+const _newId='946aa001-0000-4000-8000-000000000003',_write='$_path/draft';
 const _draftId='946aa001-0000-4000-8000-000000000001',_publicId='946aa001-0000-4000-8000-000000000002';
 final _draftMember={...activeMember,'permissions':[_draftGrant]};
 final _publisherMember={...activeMember,'permissions':[_publishGrant]};
@@ -57,8 +58,12 @@ void main(){
   String? wireFault,faultPath;
   Object? raw;
   int status=200;
+  bool allowWrites=false,dropReceipt=false,pointUnavailable=false,lateWriteLoss=false,changedPublished=false;
+  Object? receiptFault;
+  int baseRevision=3;
   Completer<void>? hold,started;
   setUp(()async{
+    allowWrites=false;dropReceipt=false;pointUnavailable=false;lateWriteLoss=false;changedPublished=false;receiptFault=null;baseRevision=3;
     publisher=false;denied=false;duplicate=false;disabled=false;lateLoss=false;lateDisabled=false;rotate=false;
     wireFault=null;faultPath=null;raw=null;status=200;hold=null;started=null;clock=now;
     final auth=FakeAuth()..onRefresh=(_)=>issued('access-rotated',expires:600);
@@ -81,6 +86,18 @@ void main(){
       h.next(r);
     }));
     adapter=_PreviewAdapter((r)async{
+      if(r.method=='PUT'){
+        expect(allowWrites,isTrue);expect(r.path,_write);expect(r.queryParameters,isEmpty);
+        expect(r.followRedirects,isFalse);expect(r.headers['Cache-Control'],'no-store');
+        final data=r.data as Map<String,Object?>;
+        expect(data.keys.toSet(),{'expectedRevision','blocks'});expect(data['expectedRevision'],baseRevision);
+        final blocks=data['blocks'] as List<Object?>;
+        raw={..._workspace(),'revision':baseRevision+1,'draft':_snapshot(_newId,blocks),
+          if(baseRevision==0)'published':null,
+          if(changedPublished)'published':_snapshot('946aa001-0000-4000-8000-000000000004',[_admissions])};
+        if(lateWriteLoss){denied=true;}
+        return dropReceipt?(503,null):(200,receiptFault??{'revision':baseRevision+1,'snapshotId':_newId});
+      }
       expect(r.method,'GET');
       if(r.path==membershipPath){
         final member=denied?{...activeMember,'permissions':<String>[]}:publisher?_publisherMember:_draftMember;
@@ -93,6 +110,7 @@ void main(){
       }
       if(r.path==_cap)return (disabled?403:200,{'enabled':true});
       if(r.path==_path){
+        if(pointUnavailable&&raw is Map<String,Object?>&&(raw as Map<String,Object?>)['revision']==baseRevision+1){return (503,null);}
         started?.complete();await hold?.future;
         if(lateLoss)denied=true;
         if(lateDisabled)disabled=true;
@@ -243,4 +261,237 @@ void main(){
     await started!.future;session.suspendProtectedReads();hold!.complete();await pending;
     expect(gets(),2);
   });
+
+
+  const proposed=<PrivateHomepageBlock>[
+    (kind:PrivateHomepageKind.admissions,heading:'Admission dates',body:'Ask the school office',entries:[]),
+    (kind:PrivateHomepageKind.faq,heading:'Questions',body:null,
+      entries:[(question:'What is the programme',answer:'Updated synthetic answer')]),
+  ];
+  const proposedWire=[
+    {'kind':'ADMISSIONS','heading':'Admission dates','body':'Ask the school office'},
+    {'kind':'FAQ','heading':'Questions','entries':[{'question':'What is the programme','answer':'Updated synthetic answer'}]},
+  ];
+  Future<HomepageDraftAuthoring> openAuthor([SchoolMembership? school])=>
+    directory.openHomepageDraftAuthoring(school??_draftSchool,cancel:CancelToken());
+  Future<HomepageDraftAuthoring> reviewed()async{
+    final review=await openAuthor();
+    await directory.reviewHomepageDraft(_draftSchool,review,proposed,cancel:CancelToken());
+    return review;
+  }
+  Future<HomepageDraftOutcome> confirmDraft(HomepageDraftAuthoring review,{bool confirmed=true,CancelToken? caller})=>
+    directory.confirmHomepageDraft(_draftSchool,review,confirmed:confirmed,cancel:caller??CancelToken());
+  Future<HomepageDraftOutcome> checkDraft(HomepageDraftAuthoring review)=>
+    directory.checkHomepageDraft(_draftSchool,review,cancel:CancelToken());
+  List<RequestOptions> writes()=>adapter.requests.where((r)=>r.method!='GET').toList();
+
+  test('one reviewed private homepage draft write and exact current pointer readback',()async{
+    allowWrites=true;
+    final a=await reviewed(),b=await reviewed();
+    expect(a.revision,3);
+    expect(a.draft!.first.kind,PrivateHomepageKind.faq);
+    expect(a.published!.single.kind,PrivateHomepageKind.admissions);
+    expect(await confirmDraft(a,confirmed:false),HomepageDraftOutcome.notSent);
+    expect(writes(),isEmpty);
+    expect(await confirmDraft(a),HomepageDraftOutcome.recorded);
+    expect(await confirmDraft(a),HomepageDraftOutcome.notSent);
+    expect(await confirmDraft(b),HomepageDraftOutcome.notSent);
+    expect(writes().single.data,{'expectedRevision':3,'blocks':proposedWire});
+    expect(adapter.requests.where((r)=>r.path.contains('/public/')||r.path.endsWith('/publish')||r.path.endsWith('/withdraw')),isEmpty);
+  });
+
+  test('first private homepage draft at revision zero has no published pointer',()async{
+    allowWrites=true;baseRevision=0;
+    raw={'revision':0,'draft':null,'published':null,'canDraft':true,'canPublish':false,'canWithdraw':false};
+    final author=await reviewed();
+    expect(author.revision,0);expect(author.draft,isNull);expect(author.published,isNull);
+    expect(await confirmDraft(author),HomepageDraftOutcome.recorded);
+    expect(writes().single.data,{'expectedRevision':0,'blocks':proposedWire});
+  });
+
+  test('idle observed expiry scrubs homepage draft proposal without another request',()async{
+    final author=await reviewed(),before=adapter.requests.length;
+    clock=now.add(const Duration(minutes:10));expect(author.proposal,isNull);
+    clock=now;expect(author.proposal,isNull);expect(author.draft,isNull);expect(author.published,isNull);
+    expect(await confirmDraft(author),HomepageDraftOutcome.notSent);
+    expect(await checkDraft(author),HomepageDraftOutcome.uncertain);
+    expect(adapter.requests.length,before);expect(writes(),isEmpty);
+  });
+
+  test('reviewer-only grant never opens private homepage draft authoring',()async{
+    publisher=true;
+    final before=adapter.requests.length;
+    await expectLater(openAuthor(_publisherSchool),failure(DirectoryFailureKind.forbidden));
+    expect(adapter.requests.length,before);
+    expect(writes(),isEmpty);
+  });
+
+  test('homepage draft rejects no-op and noncanonical links controls duplicate or empty blocks',()async{
+    final a=await openAuthor();
+    expect(reviewHomepageDraftBlocks(const []),isNull);
+    expect(reviewHomepageDraftBlocks([proposed.first,proposed.first]),isNull);
+    for(final raw in [' https://example.com',' Body','<script>','Line\nBreak','']){
+      expect(reviewHomepageDraftBlocks([(kind:PrivateHomepageKind.about,heading:'About',body:raw,entries:const [])]),isNull);
+    }
+    await expectLater(directory.reviewHomepageDraft(_draftSchool,a,a.draft!,cancel:CancelToken()),
+      failure(DirectoryFailureKind.forbidden));
+    expect(writes(),isEmpty);
+    expect(directory.canConfirmHomepageDraft(_draftSchool,a),isFalse);
+  });
+
+  for(final loss in ['grant','module','revision','published']){
+    test('fresh exact homepage draft reproof denies $loss before dispatch',()async{
+      allowWrites=true;final a=await reviewed();
+      if(loss=='grant'){denied=true;}
+      else if(loss=='module'){disabled=true;}
+      else if(loss=='revision'){raw={..._workspace(),'revision':4};}
+      else{raw={..._workspace(),'published':_snapshot('946aa001-0000-4000-8000-000000000004',[_admissions])};}
+      expect(await confirmDraft(a),HomepageDraftOutcome.notSent);
+      expect(writes(),isEmpty);
+      if(loss=='grant'||loss=='module'){
+        expect(a.revision,isNull);expect(a.draft,isNull);expect(a.published,isNull);expect(a.proposal,isNull);
+        expect(a.mayCheck,isFalse);denied=false;disabled=false;
+        final before=adapter.requests.length;
+        expect(await checkDraft(a),HomepageDraftOutcome.uncertain);
+        expect(await confirmDraft(a),HomepageDraftOutcome.notSent);
+        expect(adapter.requests.length,before);
+      }
+    });
+  }
+
+  for(final loss in ['lost receipt','malformed receipt','late grant','changed published']){
+    test('homepage draft $loss remains uncertain without replay',()async{
+      allowWrites=true;final a=await reviewed();
+      if(loss=='lost receipt'){dropReceipt=true;}
+      else if(loss=='malformed receipt'){receiptFault={'revision':4,'snapshotId':null};}
+      else if(loss=='late grant'){lateWriteLoss=true;}
+      else{changedPublished=true;}
+      expect(await confirmDraft(a),HomepageDraftOutcome.uncertain);
+      if(loss=='late grant'){
+        expect(a.revision,isNull);expect(a.draft,isNull);expect(a.published,isNull);expect(a.proposal,isNull);
+        expect(a.mayCheck,isFalse);denied=false;
+        final before=adapter.requests.length;
+        expect(await checkDraft(a),HomepageDraftOutcome.uncertain);
+        expect(adapter.requests.length,before);
+      }
+      expect(await confirmDraft(a),HomepageDraftOutcome.notSent);
+      expect(await checkDraft(a),HomepageDraftOutcome.uncertain);
+      expect(writes(),hasLength(1));
+    });
+  }
+
+  test('valid known homepage receipt allows only explicit read-only exact point check after temporary loss',()async{
+    allowWrites=true;final a=await reviewed();pointUnavailable=true;
+    expect(await confirmDraft(a),HomepageDraftOutcome.uncertain);
+    expect(a.mayCheck,isTrue);pointUnavailable=false;
+    final before=adapter.requests.length;
+    expect(await checkDraft(a),HomepageDraftOutcome.observed);
+    expect(adapter.requests.skip(before).every((r)=>r.method=='GET'),isTrue);
+    expect(adapter.requests.skip(before).where((r)=>r.path==_path),hasLength(1));
+    expect(await confirmDraft(a),HomepageDraftOutcome.notSent);
+    expect(writes(),hasLength(1));
+  });
+
+  for(final loss in ['grant','module','sign-in']){
+    test('known homepage receipt verification permanently closes on explicit $loss denial',()async{
+      allowWrites=true;final a=await reviewed();pointUnavailable=true;
+      expect(await confirmDraft(a),HomepageDraftOutcome.uncertain);expect(a.mayCheck,isTrue);
+      pointUnavailable=false;
+      if(loss=='grant'){denied=true;}
+      else if(loss=='module'){disabled=true;}
+      else{status=401;}
+      expect(await checkDraft(a),HomepageDraftOutcome.uncertain);
+      expect(a.revision,isNull);expect(a.draft,isNull);expect(a.published,isNull);expect(a.proposal,isNull);
+      expect(a.mayCheck,isFalse);denied=false;disabled=false;status=200;
+      final before=adapter.requests.length;
+      expect(await checkDraft(a),HomepageDraftOutcome.uncertain);
+      expect(await confirmDraft(a),HomepageDraftOutcome.notSent);
+      expect(adapter.requests.length,before);expect(writes(),hasLength(1));
+    });
+  }
+
+  for(final loss in ['expiry','rotation']){
+    test('held homepage draft response detaches on $loss and cannot revive or resend',()async{
+      allowWrites=true;final a=await reviewed();
+      final lease=await session.access(),caller=CancelToken();
+      final listening=Completer<void>(),detached=Completer<void>(),prefix=Completer<void>();
+      var delivered=0;
+      final stream=StreamController<Uint8List>.broadcast(
+        onListen:(){if(!listening.isCompleted)listening.complete();},
+        onCancel:(){if(!detached.isCompleted)detached.complete();},
+      );
+      dio.interceptors.add(InterceptorsWrapper(onResponse:(response,handler){
+        if(response.requestOptions.path==_write){
+          response.data=ResponseBody(stream.stream.map((chunk){
+            delivered++;if(!prefix.isCompleted)prefix.complete();return chunk;
+          }),200,headers:{'content-type':['application/json'],'cache-control':['no-store']});
+        }
+        handler.next(response);
+      }));
+      final pending=confirmDraft(a,caller:caller);
+      try{
+        await listening.future.timeout(const Duration(seconds:2));
+        stream.add(Uint8List.fromList('{"revision":4,'.codeUnits));
+        await prefix.future.timeout(const Duration(seconds:2));
+        expect(delivered,1);
+        if(loss=='expiry'){clock=now.add(const Duration(minutes:10));expect(a.proposal,isNull);}
+        else{await session.access(rejected:lease);}
+        expect(await pending.timeout(const Duration(seconds:2)),HomepageDraftOutcome.uncertain);
+        await detached.future.timeout(const Duration(seconds:2));
+        expect(stream.hasListener,isFalse);expect(caller.isCancelled,isFalse);expect(a.proposal,isNull);
+        clock=now;stream.add(Uint8List.fromList('"snapshotId":"$_newId"}'.codeUnits));
+        await Future<void>.delayed(Duration.zero);expect(delivered,1);expect(a.proposal,isNull);
+        final before=adapter.requests.length;
+        expect(await confirmDraft(a),HomepageDraftOutcome.notSent);expect(await checkDraft(a),HomepageDraftOutcome.uncertain);
+        expect(adapter.requests.length,before);expect(writes(),hasLength(1));
+      }finally{await stream.close().timeout(const Duration(seconds:2));}
+    });
+  }
+
+  for(final save in [false,true]){
+  testWidgets('private homepage draft typed review ${save?'confirms exact write once':'opens without any write'}',(tester)async{
+    allowWrites=true;
+    await tester.pumpWidget(ProviderScope(overrides:[
+      workspaceProvider.overrideWithValue(WorkspaceRuntime(session,directory)),
+    ],child:const EduverseApp(initialLocation:'/workspace')));
+    await tester.pumpAndSettle();await tester.tap(find.text(_draftSchool.displayName));await tester.pumpAndSettle();
+    Future<Finder> visible(Finder target)async{
+      if(target.hitTestable().evaluate().isEmpty){
+        await tester.scrollUntilVisible(target,140,scrollable:find.byType(Scrollable).first);
+        await tester.pump();
+      }
+      expect(target.hitTestable(),findsOneWidget);return target.hitTestable();
+    }
+    Future<void> shown(String text)async{
+      for(var attempt=0;attempt<100;attempt++){
+        await tester.runAsync(()async{await Future<void>.delayed(const Duration(milliseconds:10));});
+        await tester.pump(const Duration(milliseconds:20));
+        if(find.text(text).evaluate().isNotEmpty)break;
+      }
+      expect(find.text(text),findsOneWidget);
+    }
+    await tester.tap(await visible(find.text('Preview private homepage snapshots')));await tester.pumpAndSettle();
+    final author=await visible(find.text('Author exact private homepage draft'));
+    await tester.runAsync(()async{await tester.tap(author);});
+    await shown('Reviewed stored pointer revision: 3');
+    final field=await visible(find.widgetWithText(TextField,'About text'));
+    await tester.enterText(field,'Updated synthetic private description');await tester.pumpAndSettle();
+    final prepare=await visible(find.text('Review exact homepage draft'));
+    await tester.runAsync(()async{await tester.tap(prepare);});await shown('Reviewed new private draft');
+    expect(find.text('Updated synthetic private description'),findsOneWidget);
+    expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton,'Save private homepage draft once')).onPressed,isNull);
+    expect(writes(),isEmpty);
+    if(save){
+      await tester.tap(await visible(find.text('Confirm this exact new private homepage draft once')));
+      await tester.pumpAndSettle();
+      final send=await visible(find.text('Save private homepage draft once'));
+      await tester.runAsync(()async{await tester.tap(send);});
+      await shown('Exact new private draft receipt and current readback matched. Nothing was published or sent.');
+      expect(writes().single.data,{'expectedRevision':3,'blocks':[_faq,{..._about,'body':'Updated synthetic private description'}]});
+      expect(find.text('Save private homepage draft once'),findsNothing);
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+  }
+
 }
