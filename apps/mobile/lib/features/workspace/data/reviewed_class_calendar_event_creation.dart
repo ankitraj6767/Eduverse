@@ -37,11 +37,12 @@ ClassCalendarEventDraftText? reviewClassCalendarEventDraftText(String title,Stri
 }
 
 final class ClassCalendarEventDraftOptions {
-  ClassCalendarEventDraftOptions._(this._directory,this._school,this._year,this._lease,this._classes);
+  ClassCalendarEventDraftOptions._(this._directory,this._school,this._year,this._lease,this._classes,{this._schoolWide=false});
   final SchoolDirectory _directory;
   final SchoolMembership _school;
   final AcademicYear _year;
   final AccessLease _lease;
+  final bool _schoolWide;
   List<AcademicClass> _classes;
   void Function()? _unregister;
   bool _forgotten=false;
@@ -53,15 +54,15 @@ final class ClassCalendarEventDraftOptions {
 final class ReviewedClassCalendarEventDraft {
   ReviewedClassCalendarEventDraft._(this._options,this._course,this._text);
   final ClassCalendarEventDraftOptions _options;
-  final AcademicClass _course;
+  final AcademicClass? _course;
   ClassCalendarEventDraftText? _text;
   String? _recordedId;
   void Function()? _unregister;
   bool _busy=false,_attempted=false,_contradiction=false,_finished=false;
   ClassCalendarEventDraftText? get text=>_options._forgotten?null:_text;
   String? get yearLabel=>text==null?null:_options._year.label;
-  String? get classLabel=>text==null?null:_course.label;
-  String? get section=>text==null?null:_course.section;
+  String? get classLabel=>text==null?null:_course?.label;
+  String? get section=>text==null?null:_course?.section;
   bool get mayCheck=>text!=null&&_attempted&&!_busy&&!_contradiction&&!_finished&&_recordedId!=null;
   void forget(){_unregister?.call();_unregister=null;_text=null;_recordedId=null;}
 }
@@ -71,7 +72,7 @@ final class _ClassCalendarEventDraftFence {
   final salt=(Random.secure().nextInt(1<<30),Random.secure().nextInt(1<<30));
   final attempted=<int>{};
   int key(ReviewedClassCalendarEventDraft r,ClassCalendarEventDraftText text)=>Object.hash(
-      salt,r._options._school.id,r._options._year.id,r._course.id,text.title,text.startsOn,text.endsOn);
+      salt,r._options._school.id,r._options._year.id,r._options._schoolWide,r._course?.id,text.title,text.startsOn,text.endsOn);
   bool available(int key)=>attempted.length<2048&&!attempted.contains(key);
   bool claim(int key)=>available(key)&&attempted.add(key);
 }
@@ -126,7 +127,7 @@ extension ClassCalendarEventDraftDirectory on SchoolDirectory {
       {required CancelToken cancel})async{
     final text=reviewClassCalendarEventDraftText(title,startsOn,endsOn);
     if(text==null||options._forgotten||!identical(options._school,school)||!identical(options._directory,this)||
-        !options.classes.contains(course)||!identical(course._selectedYear,options._year)){
+        options._schoolWide||!options.classes.contains(course)||!identical(course._selectedYear,options._year)){
       throw _forbidden;
     }
     final start=_date({'date':text.startsOn},'date'),end=_date({'date':text.endsOn},'date');
@@ -140,16 +141,58 @@ extension ClassCalendarEventDraftDirectory on SchoolDirectory {
       reader.current();return draft;
     }catch(_){draft.forget();throw _signedOut;}
   }
-  bool canConfirmClassCalendarEventDraft(SchoolMembership school,ReviewedClassCalendarEventDraft draft){
+  Future<ClassCalendarEventDraftOptions> loadSchoolWideCalendarEventOptions(SchoolMembership school,AcademicYear year,
+      {required CancelToken cancel})async{
+    final reader=await _classEventReader(school,cancel,year);
+    await reader.yearChoice();
+    await reader.prove();reader.current();
+    final options=ClassCalendarEventDraftOptions._(this,school,year,reader.lease,const [],schoolWide:true);
+    try{
+      options._unregister=_session.registerAccessCleanup(reader.lease,options.forget);
+      reader.current();return options;
+    }catch(_){options.forget();throw _signedOut;}
+  }
+  Future<ReviewedClassCalendarEventDraft> reviewSchoolWideCalendarEventDraft(SchoolMembership school,
+      ClassCalendarEventDraftOptions options,String title,String startsOn,String endsOn,
+      {required CancelToken cancel})async{
+    final text=reviewClassCalendarEventDraftText(title,startsOn,endsOn);
+    if(text==null||options._forgotten||!options._schoolWide||
+        !identical(options._school,school)||!identical(options._directory,this)){throw _forbidden;}
+    final start=_date({'date':text.startsOn},'date'),end=_date({'date':text.endsOn},'date');
+    if(start.isBefore(options._year.startsOn)||end.isAfter(options._year.endsOn)){throw _forbidden;}
+    final reader=_ClassCalendarEventDraftReader(this,school,options._year,options._lease,cancel);
+    await reader.yearChoice();await reader.prove();reader.current();
+    if(options._forgotten){throw _forbidden;}
+    final draft=ReviewedClassCalendarEventDraft._(options,null,text);
+    try{
+      draft._unregister=_session.registerAccessCleanup(options._lease,draft.forget);
+      reader.current();return draft;
+    }catch(_){draft.forget();throw _signedOut;}
+  }
+  bool canConfirmClassCalendarEventDraft(SchoolMembership school,ReviewedClassCalendarEventDraft draft)=>
+    !draft._options._schoolWide&&_canConfirmCalendarEventDraft(school,draft);
+  bool canConfirmSchoolWideCalendarEventDraft(SchoolMembership school,ReviewedClassCalendarEventDraft draft)=>
+    draft._options._schoolWide&&_canConfirmCalendarEventDraft(school,draft);
+  bool _canConfirmCalendarEventDraft(SchoolMembership school,ReviewedClassCalendarEventDraft draft){
     final text=draft.text,o=draft._options;
-    return text!=null&&!draft._attempted&&!draft._busy&&!draft._finished&&
+    return text!=null&&(o._schoolWide==(draft._course==null))&&!draft._attempted&&!draft._busy&&!draft._finished&&
       identical(o._school,school)&&identical(o._directory,this)&&school.canReviewClassCalendarEventDraft&&
       _session.isCurrentBearer(o._lease)&&_classCalendarEventDraftFence().available(_classCalendarEventDraftFence().key(draft,text));
   }
   Future<ClassCalendarEventDraftOutcome> confirmClassCalendarEventDraft(SchoolMembership school,
       ReviewedClassCalendarEventDraft draft,{required bool confirmed,required CancelToken cancel})async{
+    if(draft._options._schoolWide){return ClassCalendarEventDraftOutcome.notSent;}
+    return _confirmCalendarEventDraft(school,draft,confirmed:confirmed,cancel:cancel);
+  }
+  Future<ClassCalendarEventDraftOutcome> confirmSchoolWideCalendarEventDraft(SchoolMembership school,
+      ReviewedClassCalendarEventDraft draft,{required bool confirmed,required CancelToken cancel})async{
+    if(!draft._options._schoolWide){return ClassCalendarEventDraftOutcome.notSent;}
+    return _confirmCalendarEventDraft(school,draft,confirmed:confirmed,cancel:cancel);
+  }
+  Future<ClassCalendarEventDraftOutcome> _confirmCalendarEventDraft(SchoolMembership school,
+      ReviewedClassCalendarEventDraft draft,{required bool confirmed,required CancelToken cancel})async{
     final text=draft.text,o=draft._options;
-    if(!confirmed||text==null||!canConfirmClassCalendarEventDraft(school,draft)){
+    if(!confirmed||text==null||!_canConfirmCalendarEventDraft(school,draft)){
       return ClassCalendarEventDraftOutcome.notSent;
     }
     final fence=_classCalendarEventDraftFence(),key=fence.key(draft,text);
@@ -161,11 +204,17 @@ extension ClassCalendarEventDraftDirectory on SchoolDirectory {
         reader.current();
         if(draft.text!=text||!identical(fence,_classCalendarEventDraftFence())){throw _forbidden;}
       }
-      final fresh=await reader.classes();
-      live();
-      if(!_sameClassEventChoice(draft._course,fresh)){throw _forbidden;}
+      final course=draft._course;
+      if(o._schoolWide){
+        if(course!=null){throw _forbidden;}
+        await reader.yearChoice();await reader.prove();live();
+      }else{
+        final fresh=await reader.classes();
+        live();
+        if(course==null||!_sameClassEventChoice(course,fresh)){throw _forbidden;}
+      }
       final raw=await reader.read(reader.eventPath,8192,creating:true,data:{
-        'yearId':o._year.id,'classId':draft._course.id,'title':text.title,'kind':'EVENT',
+        'yearId':o._year.id,'classId':course?.id,'title':text.title,'kind':'EVENT',
         'startsOn':text.startsOn,'endsOn':text.endsOn,
       },beforeSend:(){
         live();
@@ -189,6 +238,16 @@ extension ClassCalendarEventDraftDirectory on SchoolDirectory {
     finally{draft._busy=false;}
   }
   Future<ClassCalendarEventDraftOutcome> checkClassCalendarEventDraft(SchoolMembership school,
+      ReviewedClassCalendarEventDraft draft,{required CancelToken cancel})async{
+    if(draft._options._schoolWide){return ClassCalendarEventDraftOutcome.uncertain;}
+    return _checkCalendarEventDraft(school,draft,cancel:cancel);
+  }
+  Future<ClassCalendarEventDraftOutcome> checkSchoolWideCalendarEventDraft(SchoolMembership school,
+      ReviewedClassCalendarEventDraft draft,{required CancelToken cancel})async{
+    if(!draft._options._schoolWide){return ClassCalendarEventDraftOutcome.uncertain;}
+    return _checkCalendarEventDraft(school,draft,cancel:cancel);
+  }
+  Future<ClassCalendarEventDraftOutcome> _checkCalendarEventDraft(SchoolMembership school,
       ReviewedClassCalendarEventDraft draft,{required CancelToken cancel})async{
     final text=draft.text,o=draft._options;
     if(text==null||!draft.mayCheck||!identical(o._school,school)||!identical(o._directory,this)){
@@ -214,8 +273,8 @@ bool _classEventRandomId(String id)=>
 
 bool _matchesClassEventDraft(ReviewedClassCalendarEventDraft draft,ClassCalendarEventDraftText text,
     _StaffCalendarEventBasis row)=>
-      row.year==draft._options._year.id&&row.cls==draft._course.id&&row.yearLabel==draft._options._year.label&&
-      row.classLabel==draft._course.label&&row.section==draft._course.section&&row.title==text.title&&
+      row.year==draft._options._year.id&&row.cls==draft._course?.id&&row.yearLabel==draft._options._year.label&&
+      row.classLabel==draft._course?.label&&row.section==draft._course?.section&&row.title==text.title&&
       row.kind==PublishedCalendarKind.event&&row.state==StaffCalendarRegisterState.draft&&row.revision==0&&
       _schoolDatePath(row.starts)==text.startsOn&&_schoolDatePath(row.ends)==text.endsOn;
 
@@ -291,7 +350,7 @@ final class _ClassCalendarEventDraftReader{
       wire._end();return parsed;
     }on FormatException{throw _invalid;}
   }
-  Future<List<AcademicClass>> classes()async{
+  Future<void> yearChoice()async{
     final selected=year;
     if(selected==null){throw _forbidden;}
     await prove();
@@ -302,6 +361,11 @@ final class _ClassCalendarEventDraftReader{
       throw _forbidden;
     }
     _managedTimetableText(selected.label,100);
+  }
+  Future<List<AcademicClass>> classes()async{
+    final selected=year;
+    if(selected==null){throw _forbidden;}
+    await yearChoice();
     final classes=await rows('$yearsPath/${selected.id}/classes',const {'id','yearId','label','section'},400);
     final parsed=List<AcademicClass>.unmodifiable(classes.map((c){
       final choice=AcademicClass._parse(selected,c);
@@ -314,8 +378,10 @@ final class _ClassCalendarEventDraftReader{
   Future<void> observe(ReviewedClassCalendarEventDraft draft,ClassCalendarEventDraftText text)async{
     final id=draft._recordedId;
     if(id==null||draft._contradiction||draft.text!=text||!_classEventRandomId(id)){throw _forbidden;}
+    if(draft._options._schoolWide){await yearChoice();}
     await prove();
     final row=_staffCalendarPointWire(await read('$eventPath/${_comparisonId(id)}',8192));
+    if(draft._options._schoolWide){await yearChoice();}
     await prove();current();
     if(draft.text!=text||draft._recordedId!=id){throw _forbidden;}
     if(row.id!=id||!_matchesClassEventDraft(draft,text,row)){

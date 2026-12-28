@@ -25,6 +25,7 @@ class _SchoolCalendarViewState extends ConsumerState<_SchoolCalendarView> {
   AccessLease? _classEventDraftLease;
   VoidCallback? _classEventDraftCleanup;
   Object? _classEventDraftOpening;
+  bool _classEventDraftSchoolWide=false;
   StaffCalendarRegisterItem? _classEventPublication;
   AccessLease? _publicationEntryLease,_publicationLease;
   VoidCallback? _publicationCleanup;
@@ -132,7 +133,7 @@ class _SchoolCalendarViewState extends ConsumerState<_SchoolCalendarView> {
 
   void _releaseClassEventDraftOwner(){
     _classEventDraftCleanup?.call();_classEventDraftCleanup=null;
-    _classEventDraftLease=null;_classEventDraftOpening=null;
+    _classEventDraftLease=null;_classEventDraftOpening=null;_classEventDraftSchoolWide=false;
   }
   void _returnFromClassEventDraft(){
     _releaseClassEventDraftOwner();
@@ -140,7 +141,7 @@ class _SchoolCalendarViewState extends ConsumerState<_SchoolCalendarView> {
     // Never retain or automatically reopen a calendar month after creation.
     _staffMonth=null;_staffMonthInvalid=false;_staffMonthInput.clear();
   }
-  Future<void> _openClassEventDraft()async{
+  Future<void> _openClassEventDraft({bool schoolWide=false})async{
     final school=widget.school,runtime=widget.runtime,session=widget.runtime.session;
     final generation=session.generation,epoch=session.protectedReadEpoch;
     bool current()=>mounted&&identical(widget.school,school)&&identical(widget.runtime,runtime)&&
@@ -157,7 +158,7 @@ class _SchoolCalendarViewState extends ConsumerState<_SchoolCalendarView> {
       if(!current()||!session.isCurrentBearer(lease)){
         setState(_releaseClassEventDraftOwner);return;
       }
-      _classEventDraftLease=lease;
+      _classEventDraftLease=lease;_classEventDraftSchoolWide=schoolWide;
       _classEventDraftCleanup=session.registerAccessCleanup(lease,(){
         if(mounted&&identical(_classEventDraftLease,lease)){
           setState(_returnFromClassEventDraft);
@@ -288,8 +289,8 @@ class _SchoolCalendarViewState extends ConsumerState<_SchoolCalendarView> {
         ]);
       }
       return _ClassCalendarEventDraftView(
-        key:ValueKey(('class-event-draft',widget.school,widget.runtime,creation)),
-        school:widget.school,runtime:widget.runtime,lease:creation,onBack:_returnToRange,
+        key:ValueKey(('class-event-draft',widget.school,widget.runtime,creation,_classEventDraftSchoolWide)),
+        school:widget.school,runtime:widget.runtime,lease:creation,onBack:_returnToRange,schoolWide:_classEventDraftSchoolWide,
       );
     }
     if (_staffPoint case final selected?) {
@@ -570,6 +571,9 @@ class _SchoolCalendarViewState extends ConsumerState<_SchoolCalendarView> {
             if(!replacementMode&&school.canReviewClassCalendarEventDraft)
               OutlinedButton(onPressed:_classEventDraftOpening==null?_openClassEventDraft:null,
                 child:const Text('Review creation of a class event draft')),
+            if(!replacementMode&&school.canReviewClassCalendarEventDraft)
+              OutlinedButton(onPressed:_classEventDraftOpening==null?()=>_openClassEventDraft(schoolWide:true):null,
+                child:const Text('Review creation of a school-wide event draft')),
           ]),
           1 => Text(replacementMode
             ? 'Review only a never-published class EVENT draft. Nothing changes until you explicitly confirm native review.'

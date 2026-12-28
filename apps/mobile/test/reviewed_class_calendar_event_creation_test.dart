@@ -37,8 +37,9 @@ void main(){
     unsafePost=false;badClassCache=false;heldPost=null;heldClass=null;postStarted=null;classStarted=null;
     api=DirectoryAdapter((r){
       if(r.path==_events&&r.method=='POST'){
-        saved={...(r.data as Map<String,Object?>),'id':_id,'yearLabel':'Year One',
-          'classLabel':'Grade One','section':'A','state':'DRAFT','revision':0};
+        final body=r.data as Map<String,Object?>;
+        saved={...body,'id':_id,'yearLabel':'Year One',
+          'classLabel':body['classId']==null?null:'Grade One','section':body['classId']==null?null:'A','state':'DRAFT','revision':0};
         if(heldPost!=null){postStarted?.complete();return heldPost!.future;}
         return (postStatus,receiptOverride??saved);
       }
@@ -69,6 +70,15 @@ void main(){
     directory.confirmClassCalendarEventDraft(school,d,confirmed:checked,cancel:CancelToken());
   Future<ClassCalendarEventDraftOutcome> check(ReviewedClassCalendarEventDraft d)=>
     directory.checkClassCalendarEventDraft(school,d,cancel:CancelToken());
+  Future<ClassCalendarEventDraftOptions> schoolWideOptions()async=>
+    directory.loadSchoolWideCalendarEventOptions(school,await year(),cancel:CancelToken());
+  Future<ReviewedClassCalendarEventDraft> schoolWideReview(ClassCalendarEventDraftOptions o,
+      {String title='Synthetic private event',String starts='2028-02-29',String ends='2028-03-01'})=>
+    directory.reviewSchoolWideCalendarEventDraft(school,o,title,starts,ends,cancel:CancelToken());
+  Future<ClassCalendarEventDraftOutcome> schoolWideConfirm(ReviewedClassCalendarEventDraft d,{bool checked=true})=>
+    directory.confirmSchoolWideCalendarEventDraft(school,d,confirmed:checked,cancel:CancelToken());
+  Future<ClassCalendarEventDraftOutcome> schoolWideCheck(ReviewedClassCalendarEventDraft d)=>
+    directory.checkSchoolWideCalendarEventDraft(school,d,cancel:CancelToken());
   int posts()=>api.requests.where((r)=>r.method=='POST').length;
   int points()=>api.requests.where((r)=>r.path==_point).length;
 
@@ -244,6 +254,110 @@ void main(){
     expect(d.mayCheck,isFalse);expect(await check(d),ClassCalendarEventDraftOutcome.uncertain);
     expect(await confirm(d),ClassCalendarEventDraftOutcome.notSent);expect(posts(),1);expect(points(),0);
   });
+  test('school-wide explicit year review without class discovery; separate wrappers and one exact null-scope EVENT',()async{
+    final o=await schoolWideOptions(),d=await schoolWideReview(o);
+    expect(o.classes,isEmpty);expect(d.yearLabel,'Year One');expect(d.classLabel,isNull);expect(d.section,isNull);
+    expect(api.requests.where((r)=>r.path==firstClassesPath),isEmpty);
+    final before=api.requests.length;
+    expect(await schoolWideConfirm(d,checked:false),ClassCalendarEventDraftOutcome.notSent);
+    expect(await confirm(d),ClassCalendarEventDraftOutcome.notSent);
+    expect(api.requests.length,before);
+    expect(await schoolWideConfirm(d),ClassCalendarEventDraftOutcome.recorded);
+    expect(await schoolWideConfirm(d),ClassCalendarEventDraftOutcome.notSent);
+    expect(posts(),1);expect(points(),1);
+    expect(api.requests.singleWhere((r)=>r.method=='POST').data,{'yearId':firstId,'classId':null,
+      'title':'Synthetic private event','kind':'EVENT','startsOn':'2028-02-29','endsOn':'2028-03-01'});
+    expect(saved?['classLabel'],isNull);expect(saved?['section'],isNull);
+    expect(api.requests.where((r)=>r.path==firstClassesPath),isEmpty);
+    expect(api.requests.where((r)=>r.path.startsWith(_events)).map((r)=>r.path),[_events,_point]);
+    final classDraft=await review(await options());
+    expect(await schoolWideConfirm(classDraft),ClassCalendarEventDraftOutcome.notSent);
+    expect(directory.canConfirmClassCalendarEventDraft(school,classDraft),isTrue);
+  });
+  test('school-wide never follows implicitly from class options and requires exact eligible year and both grants',()async{
+    final classOptions=await options(),wide=await schoolWideOptions();
+    await expectLater(schoolWideReview(classOptions),failure(DirectoryFailureKind.forbidden));
+    await expectLater(directory.reviewClassCalendarEventDraft(school,wide,classOptions.classes.single,
+      'Title','2028-02-29','2028-03-01',cancel:CancelToken()),failure(DirectoryFailureKind.forbidden));
+    await expectLater(schoolWideReview(wide,starts:'2028-02-28'),failure(DirectoryFailureKind.forbidden));
+    final d=await schoolWideReview(wide);
+    years=[secondYear];
+    expect(await schoolWideConfirm(d),ClassCalendarEventDraftOutcome.notSent);
+    years=[firstYear];members=[{..._manager,'permissions':['calendar.read','academics.read']}];
+    expect(await schoolWideConfirm(d),ClassCalendarEventDraftOutcome.notSent);
+    expect(posts(),0);expect(points(),0);
+  });
+  for(final drift in ['classLabel','section','classId','closure']){
+    test('school-wide malformed scope or closure $drift never establishes a trusted ID',()async{
+      final d=await schoolWideReview(await schoolWideOptions());
+      receiptOverride={'id':_id,'yearId':firstId,'classId':null,
+        'title':'Synthetic private event','kind':'EVENT','startsOn':'2028-02-29','endsOn':'2028-03-01',
+        'state':'DRAFT','revision':0,'yearLabel':'Year One','classLabel':null,'section':null};
+      if(drift=='closure'){receiptOverride!['kind']='CLOSURE';}
+      else{receiptOverride![drift]=drift=='classId'?firstClass['id']:'Unexpected class scope';}
+      expect(await schoolWideConfirm(d),ClassCalendarEventDraftOutcome.uncertain);
+      expect(d.mayCheck,isFalse);expect(await schoolWideCheck(d),ClassCalendarEventDraftOutcome.uncertain);
+      expect(await schoolWideConfirm(d),ClassCalendarEventDraftOutcome.notSent);
+      expect(posts(),1);expect(points(),0);
+    });
+  }
+  test('school-wide lost receipt never scans, retries or starts same proposal again',()async{
+    final d=await schoolWideReview(await schoolWideOptions());postStatus=503;
+    expect(await schoolWideConfirm(d),ClassCalendarEventDraftOutcome.uncertain);
+    expect(d.mayCheck,isFalse);expect(await schoolWideCheck(d),ClassCalendarEventDraftOutcome.uncertain);
+    final reopened=await schoolWideReview(await schoolWideOptions());
+    expect(await schoolWideConfirm(reopened),ClassCalendarEventDraftOutcome.notSent);
+    expect(posts(),1);expect(points(),0);
+    expect(api.requests.where((r)=>r.path==_events&&r.method=='GET'),isEmpty);
+  });
+  test('school-wide exact private 201 with failed point permits one explicit known-id read-only observation',()async{
+    final d=await schoolWideReview(await schoolWideOptions());pointStatus=503;
+    expect(await schoolWideConfirm(d),ClassCalendarEventDraftOutcome.uncertain);
+    expect(d.mayCheck,isTrue);expect(await check(d),ClassCalendarEventDraftOutcome.uncertain);
+    pointStatus=200;expect(await schoolWideCheck(d),ClassCalendarEventDraftOutcome.observed);
+    expect(await schoolWideConfirm(d),ClassCalendarEventDraftOutcome.notSent);
+    expect(posts(),1);expect(points(),2);
+    expect(api.requests.where((r)=>r.path==firstClassesPath),isEmpty);
+  });
+  test('school-wide held POST late current grant loss hides receipt and prevents point or resend',()async{
+    final d=await schoolWideReview(await schoolWideOptions());
+    heldPost=Completer<(int,Object?)>();postStarted=Completer<void>();
+    final pending=schoolWideConfirm(d);await postStarted!.future;
+    members=[{..._manager,'permissions':['calendar.read','academics.read']}];
+    heldPost!.complete((201,saved));
+    expect(await pending,ClassCalendarEventDraftOutcome.uncertain);
+    expect(d.mayCheck,isFalse);expect(await schoolWideCheck(d),ClassCalendarEventDraftOutcome.uncertain);
+    expect(await schoolWideConfirm(d),ClassCalendarEventDraftOutcome.notSent);expect(posts(),1);expect(points(),0);
+  });
+  test('school-wide held POST raw bearer rotation scrubs proposal and prevents point or resend',()async{
+    final d=await schoolWideReview(await schoolWideOptions()),lease=await session.access();
+    heldPost=Completer<(int,Object?)>();postStarted=Completer<void>();
+    final pending=schoolWideConfirm(d);await postStarted!.future;
+    try{
+      await session.access(rejected:lease);
+      expect(d.text,isNull);expect(d.mayCheck,isFalse);
+    }finally{heldPost!.complete((201,saved));}
+    expect(await pending,ClassCalendarEventDraftOutcome.uncertain);
+    expect(await schoolWideCheck(d),ClassCalendarEventDraftOutcome.uncertain);
+    expect(posts(),1);expect(points(),0);
+  });
+  test('school-wide raw relock clears reviewed year and private title without a request',()async{
+    final o=await schoolWideOptions(),d=await schoolWideReview(o);
+    session.suspendProtectedReads();
+    expect(o.yearLabel,isNull);expect(d.text,isNull);expect(d.yearLabel,isNull);
+    expect(await schoolWideConfirm(d),ClassCalendarEventDraftOutcome.notSent);expect(posts(),0);expect(points(),0);
+  });
+  test('school-wide exact point contradiction cannot become matching evidence on later regression',()async{
+    final d=await schoolWideReview(await schoolWideOptions());pointStatus=503;
+    expect(await schoolWideConfirm(d),ClassCalendarEventDraftOutcome.uncertain);
+    pointStatus=200;pointOverride={...saved!,'classId':firstClass['id'],'classLabel':'Grade One','section':'A'};
+    expect(await schoolWideCheck(d),ClassCalendarEventDraftOutcome.uncertain);
+    expect(d.mayCheck,isFalse);
+    pointOverride=null;
+    final before=api.requests.length;
+    expect(await schoolWideCheck(d),ClassCalendarEventDraftOutcome.uncertain);
+    expect(api.requests.length,before);expect(posts(),1);expect(points(),2);
+  });
   Future<Finder> visible(WidgetTester tester,Finder target,{double step=140})async{
     if(target.hitTestable().evaluate().isEmpty){
       if(target.evaluate().length==1){await tester.ensureVisible(target);await tester.pump();}
@@ -344,6 +458,7 @@ void main(){
     members=[{..._manager,'permissions':['calendar.read','academics.read']}];
     await openRegister(tester);
     expect(find.text('Review creation of a class event draft'),findsNothing);
+    expect(find.text('Review creation of a school-wide event draft'),findsNothing);
     expect(api.requests.where((r)=>r.path==yearsPath),isEmpty);
     expect(posts(),0);expect(points(),0);
   });
@@ -386,6 +501,39 @@ void main(){
     expect(api.requests.skip(before).where((r)=>r.path==yearsPath),hasLength(1));
     expect(api.requests.skip(before).every((r)=>r.method=='GET'&&r.headers['Authorization']=='Bearer access-rotated'),isTrue);
     expect(posts(),0);expect(points(),0);expect(tester.takeException(),isNull);
+  });
+
+  testWidgets('staff calendar school-wide explicit separate draft review never enumerates classes',(tester)async{
+    await openRegister(tester);
+    await tap(tester,'Review creation of a school-wide event draft','Load event academic years');
+    await tap(tester,'Load event academic years','Select the event academic year');
+    await tap(tester,'Year One','Selected academic year: Year One');
+    await tap(tester,'Check selected school-wide event year','Selected scope: Entire school (no class)');
+    expect(find.text('Select the event class and section'),findsNothing);
+    await enter(tester,'School-wide event title','Synthetic private event');
+    await enter(tester,'Event start date (YYYY-MM-DD)','2028-02-29');
+    await enter(tester,'Event end date (YYYY-MM-DD)','2028-03-01');
+    expect(posts(),0);expect(points(),0);
+    final target=await visible(tester,find.text('Review exact private school-wide event draft'));
+    await tester.runAsync(()async{await tester.tap(target);});
+    final heading=find.text('Review exact proposed school-wide event draft');
+    final send=find.widgetWithText(FilledButton,'Request reviewed school-wide event draft');
+    for(var i=0;i<100;i++){
+      await tester.runAsync(()async{await Future<void>.delayed(const Duration(milliseconds:10));});
+      await tester.pump(const Duration(milliseconds:10));
+      if(heading.evaluate().isNotEmpty||send.evaluate().isNotEmpty){break;}
+    }
+    expect(heading.evaluate().isNotEmpty||send.evaluate().isNotEmpty,isTrue);
+    await visible(tester,send);
+    expect(tester.widget<FilledButton>(send).onPressed,isNull);
+    await tap(tester,'I confirm requesting this exact private school-wide EVENT draft once.','Request reviewed school-wide event draft',step:-140);
+    expect(tester.widget<FilledButton>(send).onPressed,isNotNull);
+    await tap(tester,'Request reviewed school-wide event draft',
+      'Exact private school-wide event draft confirmed by its receipt and fresh read-back. No publication was requested.');
+    expect(posts(),1);expect(points(),1);expect(saved?['classId'],isNull);expect(saved?['kind'],'EVENT');
+    expect(api.requests.where((r)=>r.path==firstClassesPath),isEmpty);
+    expect(api.requests.where((r)=>r.path.startsWith(_events)).map((r)=>r.path),[_events,_point]);
+    expect(tester.takeException(),isNull);
   });
 
 }
