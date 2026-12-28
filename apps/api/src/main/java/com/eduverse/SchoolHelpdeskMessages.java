@@ -5,6 +5,7 @@ import com.fasterxml.jackson.core.JsonToken;
 import com.fasterxml.jackson.databind.DeserializationContext;
 import com.fasterxml.jackson.databind.JsonDeserializer;
 import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
@@ -54,6 +55,21 @@ class SchoolHelpdeskMessages {
         return reply(HttpStatus.OK,service.list(SchoolDirectory.subject(jwt),school,ticket,HelpdeskMessageSide.SUPPORT,limit,after));
     }
 
+    @GetMapping(QUEUE+"/operations/{operation}")
+    ResponseEntity<OwnSupportMessageObservation> observeQueueOperation(@AuthenticationPrincipal Jwt jwt,
+        @PathVariable UUID school,@PathVariable UUID ticket,@PathVariable UUID operation,HttpServletRequest request) {
+        if(request.getQueryString()!=null||!request.getParameterMap().isEmpty()
+            ||request.getContentLengthLong()>0||request.getHeader("Transfer-Encoding")!=null)
+            return ResponseEntity.badRequest().cacheControl(CacheControl.noStore()).build();
+        try {
+            return reply(HttpStatus.OK,service.observeOwnSupportOperation(SchoolDirectory.subject(jwt),school,ticket,operation));
+        } catch(ResponseStatusException unavailable) {
+            if(unavailable.getStatusCode().equals(HttpStatus.FORBIDDEN)||unavailable.getStatusCode().equals(HttpStatus.NOT_FOUND))
+                return ResponseEntity.status(unavailable.getStatusCode()).cacheControl(CacheControl.noStore()).build();
+            throw unavailable;
+        }
+    }
+
     @PostMapping(QUEUE)
     ResponseEntity<HelpdeskMessage> appendQueue(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
         @PathVariable UUID ticket,@Valid @RequestBody AppendHelpdeskMessage input) {
@@ -71,6 +87,7 @@ class SchoolHelpdeskMessages {
 
 enum HelpdeskMessageSide { MEMBER, SUPPORT }
 record HelpdeskMessage(UUID id,long sequence,String authorKind,String body,OffsetDateTime createdAt) {}
+record OwnSupportMessageObservation(UUID schoolId,UUID ticketId,UUID operationId,UUID messageId,long sequence,String body) {}
 record AppendedHelpdeskMessage(HelpdeskMessage message,boolean created) {}
 record AppendHelpdeskMessage(@NotNull UUID operationId,
     @JsonDeserialize(using=HelpdeskNoteText.class) @NotBlank @Size(max=2400) String body) {}
@@ -99,6 +116,28 @@ class HelpdeskMessageService {
         access(actor,school,side,false);
         return ticket(db.sql("select "+FIELDS+NOTES+" and seq>:after order by seq limit :limit"),school,ticket)
             .param("after",after).param("limit",limit).query(HelpdeskMessage.class).list();
+    }
+
+    // A current, exact observation of one's own previously recorded SUPPORT operation.
+    // An unavailable result does not prove no message was ever appended.
+    @Transactional
+    OwnSupportMessageObservation observeOwnSupportOperation(String actor,UUID school,UUID ticketId,UUID operation) {
+        module(school);
+        access(actor,school,HelpdeskMessageSide.SUPPORT,true);
+        var parent=lock(actor,school,ticketId,HelpdeskMessageSide.SUPPORT,false);
+        module(school);
+        access(actor,school,HelpdeskMessageSide.SUPPORT,true);
+        if(!parent.state().equals("IN_PROGRESS")||!actor.equals(parent.assignedSubject())) throw forbidden();
+
+        var saved=ticket(db.sql("select "+FIELDS+NOTES+
+            " and author_subject=:actor and author_kind='SUPPORT' and operation_id=:operation"),school,ticketId)
+            .param("actor",actor).param("operation",operation).query(HelpdeskMessage.class).optional();
+        // The parent share lock holds assignment and state stable. Reprove
+        // school/module and joint grants after the message read, even on absence.
+        module(school);
+        access(actor,school,HelpdeskMessageSide.SUPPORT,true);
+        var message=saved.orElseThrow(HelpdeskMessageService::notFound);
+        return new OwnSupportMessageObservation(school,ticketId,operation,message.id(),message.sequence(),message.body());
     }
 
     @Transactional

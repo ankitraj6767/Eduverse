@@ -161,6 +161,43 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+  /api/v1/schools/{school}/helpdesk/queue/{ticket}/messages/operations/{operation}:
+    parameters:
+    - $ref: '#/components/parameters/School'
+    - $ref: '#/components/parameters/Ticket'
+    - name: operation
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    get:
+      operationId: observeOwnSupportHelpdeskMessage
+      summary: Observe one exact known SUPPORT operation by the currently assigned staff actor
+      description: Requires current queue.read and queue.manage, active module and IN_PROGRESS assignment.
+        Only the current actor's exact stored SUPPORT operation is eligible. Read-only; no append, replay,
+        audit or state change. No history scan. An unavailable result does not prove an append never occurred.
+        No query parameters or request body.
+      responses:
+        '200':
+          description: Exact observation of the actor's stored operation, not proof of a particular request
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OwnSupportMessageObservation'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
 components:
   securitySchemes:
     bearerAuth:
@@ -230,6 +267,32 @@ components:
         createdAt:
           type: string
           format: date-time
+      additionalProperties: false
+    OwnSupportMessageObservation:
+      type: object
+      required: [schoolId, ticketId, operationId, messageId, sequence, body]
+      properties:
+        schoolId:
+          type: string
+          format: uuid
+        ticketId:
+          type: string
+          format: uuid
+        operationId:
+          type: string
+          format: uuid
+        messageId:
+          type: string
+          format: uuid
+        sequence:
+          type: integer
+          minimum: 1
+          maximum: 1000
+        body:
+          type: string
+          minLength: 1
+          maxLength: 2400
+          description: Exact stored normalized text of this actor's own SUPPORT operation only.
       additionalProperties: false
     AppendHelpdeskMessage:
       type: object
