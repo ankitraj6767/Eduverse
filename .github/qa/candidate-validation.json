@@ -1,13 +1,12 @@
 {
   "version": 1,
   "lane": "flutter",
-  "base": "d16f7dfe33f4c0cd67ff13abca4bbf8064ddc2b2",
-  "candidate": "787e17ece5fb616aae2fef4e50938ac7ac6de1df",
-  "tree": "51e3e02925448148ac8917e0b7286d1c5342ba75",
+  "base": "3f41f9828f1924dea21af43d79a5c1d9d3e8213d",
+  "candidate": "c0828eb869a087d13736830f6ddf2421fc620ba7",
+  "tree": "9344da3ba377356ab0c1d605110ca19e67faf130",
   "paths": [
-    "apps/mobile/lib/features/workspace/data/reviewed_class_calendar_event_creation.dart",
-    "apps/mobile/lib/features/workspace/presentation/reviewed_class_calendar_event_creation_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/school_calendar_view.dart",
-    "apps/mobile/test/reviewed_class_calendar_event_creation_test.dart"
+    "apps/mobile/lib/features/workspace/data/private_homepage_preview.dart",
+    "apps/mobile/lib/features/workspace/presentation/private_homepage_preview_view.dart",
+    "apps/mobile/test/private_homepage_preview_test.dart"
   ]
 }
