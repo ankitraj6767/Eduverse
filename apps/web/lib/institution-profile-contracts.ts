@@ -34,3 +34,4 @@ export function expectedProfile(raw:ProfileSelection):ProfileView{
 }
 export type ProfilePrepared={kind:'review';ticket:string;selection:ProfileSelection}|{kind:'unavailable'|'stale'};
 export type ProfileOutcome={kind:'recorded';view:ProfileView}|{kind:'unavailable'|'stale'|'uncertain'};
+export type ProfileObservation={kind:'matching';view:ProfileView}|{kind:'unavailable'};

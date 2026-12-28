@@ -8,7 +8,7 @@ import {compileFunction} from 'node:vm';
 import {createElement,type ReactNode} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import ts from 'typescript';
-import type {ProfilePair,ProfilePrepared,ProfileOutcome,ProfileView} from '../lib/institution-profile-contracts';
+import type {ProfilePair,ProfilePrepared,ProfileOutcome,ProfileView,ProfileObservation} from '../lib/institution-profile-contracts';
 
 const web=fileURLToPath(new URL('../',import.meta.url)),external=createRequire(import.meta.url);
 const id='1e410bc0-df03-4dc6-ad1f-9a7fd86eed01',peer='1e410bc0-df03-4dc6-ad1f-9a7fd86eed02';
@@ -24,7 +24,7 @@ function fixture({start=blank,grant=true,module=true,wrongReceipt=false,loseResp
   start?:ProfileView;grant?:boolean;module?:boolean;wrongReceipt?:boolean;loseResponse?:boolean;writeStatus?:number;race?:boolean;
   denyAt?:number;wire?:(kind:'member'|'read'|'write',body:unknown)=>Response|undefined;requestOrigin?:string;
 }={}){
-  let current=start,tokenValue=token,reads=0,writes=0,mutations=0;
+  let current=start,tokenValue=token,reads=0,writes=0,mutations=0,moduleOn=module;
   let release!:()=>void;const queued=new Promise<void>(resolve=>{release=resolve;});const calls:string[]=[],bodies:unknown[]=[];
   const cache=new Map<string,Record<string,unknown>>();
   const fetchFixture:typeof fetch=async(url,options)=>{
@@ -39,7 +39,7 @@ function fixture({start=blank,grant=true,module=true,wrongReceipt=false,loseResp
       return wire?.('member',rows)??json(rows);
     }
     assert.equal(url.pathname,path);
-    if(!module)return json({},403);
+    if(!moduleOn)return json({},403);
     if(options?.method==='GET')return wire?.('read',current)??json(current);
     assert.equal(options?.method,'PUT');writes++;
     const body=JSON.parse(String(options?.body));bodies.push(body);
@@ -72,12 +72,13 @@ function fixture({start=blank,grant=true,module=true,wrongReceipt=false,loseResp
     return m.exports;
   }
   const dir=resolve(web,'app/workspace/[schoolId]/institution-profile');
-  const actions=load(resolve(dir,'actions.ts')) as {prepareProfileReview:(x:unknown)=>Promise<ProfilePrepared>;confirmProfileReview:(x:unknown)=>Promise<ProfileOutcome>};
+  const actions=load(resolve(dir,'actions.ts')) as {prepareProfileReview:(x:unknown)=>Promise<ProfilePrepared>;confirmProfileReview:(x:unknown)=>Promise<ProfileOutcome>;observeReviewedProfile:(x:unknown)=>Promise<ProfileObservation>};
   const Page=load(resolve(dir,'page.tsx')).default as (x:{params:Promise<{schoolId:string}>;searchParams:Promise<Record<string,string>>})=>Promise<ReactNode>;
-  return {calls,bodies,writes:()=>writes,mutations:()=>mutations,stored:()=>current,rotate:()=>{tokenValue='new-synthetic-session';},set:(v:ProfileView)=>{current=v;},
+  return {calls,bodies,writes:()=>writes,mutations:()=>mutations,stored:()=>current,rotate:()=>{tokenValue='new-synthetic-session';},set:(v:ProfileView)=>{current=v;},disableModule:()=>{moduleOn=false;},
     render:(schoolId=id,query:Record<string,string>={})=>Page({params:Promise.resolve({schoolId}),searchParams:Promise.resolve(query)}).then(renderToStaticMarkup),
     prepare:(before=start,target=desired,school=id)=>actions.prepareProfileReview({school,selection:{before,desired:target}}),
     confirm:(ticket:string,school=id,confirmed=true)=>actions.confirmProfileReview({school,ticket,confirmed}),
+    observe:(ticket:string,school=id,confirmed=true)=>actions.observeReviewedProfile({school,ticket,confirmed}),
   };
 }
 async function ticket(f:ReturnType<typeof fixture>,before?:ProfileView,target?:ProfilePair){
@@ -175,4 +176,69 @@ test('lost response after committed CAS creates no automatic retry and current G
   assert.deepEqual(f.calls.slice(calls),['GET '+memberPath,'GET '+path,'GET '+memberPath]);
   assert.match(html,/Revision 1/);assert.doesNotMatch(html,/Exact current metadata verified at revision/);
   assert.equal(f.writes(),1);assert.equal(f.mutations(),1);
+});
+
+test('explicit original observation after lost receipt checks exactly one current read and never causes a second PUT',async()=>{
+  const f=fixture({loseResponse:true}),sealed=await ticket(f);
+  assert.deepEqual(await f.confirm(sealed),{kind:'uncertain'});
+  const calls=f.calls.length;
+  assert.deepEqual(await f.observe(sealed),{kind:'matching',view:filled});
+  assert.deepEqual(f.calls.slice(calls),['GET '+memberPath,'GET '+path,'GET '+memberPath]);
+  assert.equal(f.writes(),1);assert.equal(f.mutations(),1);
+});
+test('observation cannot claim a previous, different pair or later revision, even if matching pair returns later',async()=>{
+  const f=fixture({loseResponse:true}),sealed=await ticket(f);
+  await f.confirm(sealed);
+  for(const current of [blank,{...filled,curriculumFramework:'CBSE' as const},{...filled,revision:2}]){
+    f.set(current);
+    const calls=f.calls.length;
+    assert.deepEqual(await f.observe(sealed),{kind:'unavailable'});
+    assert.deepEqual(f.calls.slice(calls),['GET '+memberPath,'GET '+path,'GET '+memberPath]);
+  }
+  assert.equal(f.writes(),1);assert.equal(f.mutations(),1);
+});
+test('observation does not read for invalid input, altered/foreign ticket, wrong origin or rotated session',async()=>{
+  const f=fixture(),sealed=await ticket(f),calls=f.calls.length;
+  for(const [value,school,confirmed] of [[sealed,id,false],[sealed+'x',id,true],[sealed,peer,true]] as const)
+    assert.deepEqual(await f.observe(value,school,confirmed),{kind:'unavailable'});
+  f.rotate();assert.deepEqual(await f.observe(sealed),{kind:'unavailable'});
+  assert.equal(f.calls.length,calls);assert.equal(f.writes(),0);
+  const wrong=fixture({requestOrigin:'http://127.0.0.1:9999'});
+  assert.deepEqual(await wrong.observe(sealed),{kind:'unavailable'});assert.equal(wrong.calls.length,0);
+});
+test('observation denies revoked membership before or after the exact read and rejects non-private/partial wire',async()=>{
+  for(const denyAt of [5,6]){
+    const f=fixture({loseResponse:true,denyAt}),sealed=await ticket(f);
+    await f.confirm(sealed);const calls=f.calls.length;
+    assert.deepEqual(await f.observe(sealed),{kind:'unavailable'});
+    assert.deepEqual(f.calls.slice(calls),denyAt===5?['GET '+memberPath]:['GET '+memberPath,'GET '+path,'GET '+memberPath]);
+    assert.equal(f.writes(),1);
+  }
+  let malformed=false;
+  const f=fixture({loseResponse:true,wire:(kind,body)=>kind==='read'&&malformed?Response.json(body):undefined}),sealed=await ticket(f);
+  await f.confirm(sealed);malformed=true;
+  assert.deepEqual(await f.observe(sealed),{kind:'unavailable'});assert.equal(f.writes(),1);
+});
+test('original observation expires before or during read; late match never releases private state',async(t)=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  const f=fixture({loseResponse:true}),sealed=await ticket(f);await f.confirm(sealed);
+  t.mock.timers.tick(601000);const calls=f.calls.length;
+  assert.deepEqual(await f.observe(sealed),{kind:'unavailable'});assert.equal(f.calls.length,calls);
+  let expire=false;
+  const g=fixture({loseResponse:true,wire:(kind)=>{if(kind==='read'&&expire)t.mock.timers.tick(601000);return undefined;}}),second=await ticket(g);
+  await g.confirm(second);expire=true;
+  const before=g.calls.length;
+  assert.deepEqual(await g.observe(second),{kind:'unavailable'});
+  assert.deepEqual(g.calls.slice(before),['GET '+memberPath,'GET '+path,'GET '+memberPath]);assert.equal(g.writes(),1);
+});
+
+test('observation rechecks native default-off module, and rotated bearer during private read is not disclosed',async()=>{
+  const f=fixture({loseResponse:true}),sealed=await ticket(f);await f.confirm(sealed);f.disableModule();
+  const before=f.calls.length;
+  assert.deepEqual(await f.observe(sealed),{kind:'unavailable'});
+  assert.deepEqual(f.calls.slice(before),['GET '+memberPath,'GET '+path]);assert.equal(f.writes(),1);
+  let rotate=false;
+  const g=fixture({loseResponse:true,wire:(kind)=>{if(kind==='read'&&rotate)g.rotate();return undefined;}}),second=await ticket(g);
+  await g.confirm(second);rotate=true;
+  assert.deepEqual(await g.observe(second),{kind:'unavailable'});assert.equal(g.writes(),1);
 });
