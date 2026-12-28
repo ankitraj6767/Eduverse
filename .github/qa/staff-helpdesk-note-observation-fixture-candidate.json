@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "base": "f995b15d021d3430080c10c31f8232ea914ff610",
+  "candidate": "23c2b4629fb7b75e9ca579f32a4393c7b1454215",
+  "tree": "b3467189cab0483f1ece8ee6a44fef6bfb53c5f4",
+  "paths": [
+    "apps/web/app/workspace/[schoolId]/helpdesk/queue/[ticketId]/messages/actions.ts",
+    "apps/web/app/workspace/[schoolId]/helpdesk/queue/[ticketId]/messages/form.tsx",
+    "apps/web/e2e/fixture.mjs",
+    "apps/web/e2e/staff-helpdesk-messages.spec.ts",
+    "apps/web/lib/staff-helpdesk-note-observation.ts",
+    "apps/web/test/staff-helpdesk-note-observation.test.ts"
+  ]
+}
