@@ -11,13 +11,18 @@ export async function sealMyMaintenance(key:Uint8Array, token:string, school:str
   return new EncryptJWT(claims.parse({school,binding:hash(token),selection})).setProtectedHeader({alg:'dir',enc:'A256GCM'})
     .setIssuer(issuer).setAudience(audience).setIssuedAt().setExpirationTime('10m').encrypt(key);
 }
-export async function openMyMaintenance(key:Uint8Array, token:string, school:string, sealed:string) {
+export async function openMyMaintenanceWithExpiry(key:Uint8Array, token:string, school:string, sealed:string) {
   if (sealed.length>3000) return null;
   try {
     const {payload}=await jwtDecrypt(sealed,key,{
       issuer,audience,keyManagementAlgorithms:['dir'],contentEncryptionAlgorithms:['A256GCM'],requiredClaims:['iat','exp'],maxTokenAge:'10m',
     });
     const result=claims.parse(payload);
-    return result.school===school && result.binding===hash(token) ? result.selection : null;
+    return result.school===school && result.binding===hash(token) && typeof payload.exp==='number'
+      ? {selection:result.selection,expiresAt:payload.exp*1000} : null;
   } catch { return null; }
+}
+
+export async function openMyMaintenance(key:Uint8Array, token:string, school:string, sealed:string) {
+  return (await openMyMaintenanceWithExpiry(key,token,school,sealed))?.selection??null;
 }

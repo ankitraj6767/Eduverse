@@ -3338,6 +3338,7 @@ const requestHandler = async (request, response) => {
   if (path.pathname === '/api/v1/me/schools') return json(200, [
     // Keep the default staff persona’s primary school ahead of feature test tenants.
     { id: school, slug: 'orchard', displayName: orchard.displayName, permissions: facilitiesFixture.catalogueGrants() ?? [...myTimetableCoverFixture.grants(), ...myStaffSurveyFixture.grants(), ...(ownStaffLeaveMode!==null&&ownStaffLeaveMode!=='off'?['leave.request']:[]),
+      ...myFacilityMaintenanceFixture.grants(request.headers.authorization),
       ...(['both','manage'].includes(stockRegisterMode) ? ['inventory.stock.manage'] : []),
       ...(['both','read'].includes(stockRegisterMode) ? ['inventory.stock.read'] : []), reportTemplateConfigure, calendarRead, calendarManage, draftPermission, reportApproverPermission, reportPublishPermission, 'fees.manage','fees.read','fees.issue','fees.payments.record','fees.payments.reverse','students.read','students.create','students.update','students.guardians.manage','students.accounts.manage','schools.brand.configure', 'academics.read', 'academics.manage', 'attendance.read', 'attendance.manage', correctionsRequest, correctionsDecide, homeworkRead, homeworkManage, submissionRead, submissionGrade, examRead, examManage, marksEnter, marksApprove, marksPublish, management] },
     ...reportCardSourceReviewFixture.memberSchools,

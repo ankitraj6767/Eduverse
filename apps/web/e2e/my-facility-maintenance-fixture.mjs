@@ -27,13 +27,26 @@ export function createMyFacilityMaintenanceFixture({school,accessToken}) {
   async function api(path,request,read,json) {
     if(mode===null)return false;
     const cap=path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/facilities\/maintenance\/capabilities$/);
+    const observed=path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/facilities\/categories\/([0-9a-f-]+)\/items\/([0-9a-f-]+)\/maintenance\/my-requests\/recorded-observation$/);
     const exact=path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/facilities\/categories\/([0-9a-f-]+)\/items\/([0-9a-f-]+)\/maintenance\/my-requests(?:\/([0-9a-f-]+)(?:\/(cancellation))?)?$/);
-    if((cap??exact)?.[1]!==school)return false;
-    const response=(status,body={})=>{json(status,body);return true;};
+    if((cap??observed??exact)?.[1]!==school)return false;
+    const response=(status,body={})=>{json(status,body,{'Cache-Control':'no-store'});return true;};
     if(mode==='off'||request.headers.authorization!=='Bearer '+accessToken())return response(403);
     if(cap)return response(200,{canReport:true,canRead:false,canManage:false});
-    const [,,cat,place,id,cancellation]=exact;
+    const [,,cat,place,id,cancellation]=observed??exact;
     if(cat!==category||place!==facility)return response(404);
+    if(observed) {
+      if(request.method!=='POST'||path.search||request.headers['content-type']!=='application/json')return response(400);
+      const input=JSON.parse(await read(request));
+      calls.push({action:'observe',input});
+      if(!input||typeof input!=='object'||Object.keys(input).sort().join(',')!=='kind,operationId,summary'||
+        !['LIGHTING','PLUMBING','HVAC','EQUIPMENT','FURNISHINGS','SURFACE','OTHER'].includes(input.kind)||
+        !/^[0-9a-f-]{36}$/.test(input.operationId??'')||typeof input.summary!=='string')return response(400);
+      const prior=operations.get(input.operationId);
+      if(!prior||prior.input.kind!==input.kind||prior.input.summary!==input.summary)return response(404);
+      const current=rows.find(row=>row.id===prior.receipt.id);
+      return current?response(200,{id:current.id,state:current.state,revision:current.revision}):response(404);
+    }
     if(request.method==='GET') {
       calls.push({action:id?'read-exact':'read'});
       if(id) {
@@ -41,6 +54,10 @@ export function createMyFacilityMaintenanceFixture({school,accessToken}) {
         if(found&&id===idFor(1)&&mode==='cancel-review-partial')return response(206,found);
         if(found&&id===idFor(1)&&mode==='status-outage')return response(503);
         if(found&&id===idFor(1)&&mode==='status-mismatch')return response(200,{...found,id:idFor(2)});
+        if(found&&mode==='ambiguous'&&Array.from(operations.values()).some(operation=>operation.receipt.id===found.id)) {
+          const {reporterLabel,...record}=found;
+          return response(200,record);
+        }
         return found?response(200,found):response(404);
       }
       const after=path.searchParams.get('after')??'',limit=Number(path.searchParams.get('limit')??'30');
@@ -69,5 +86,6 @@ export function createMyFacilityMaintenanceFixture({school,accessToken}) {
     }
     return response(405);
   }
-  return {tracePath,health,api};
+  const grants=authorization=>mode==='ambiguous'&&authorization==='Bearer '+accessToken()?['facilities.maintenance.report']:[];
+  return {tracePath,health,api,grants};
 }

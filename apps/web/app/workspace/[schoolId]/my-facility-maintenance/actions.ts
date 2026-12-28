@@ -2,11 +2,12 @@
 
 import { randomUUID } from 'node:crypto';
 import { headers } from 'next/headers';
-import { ApiError, memberships } from '../../../../lib/api';
+import { ApiError, memberships, response } from '../../../../lib/api';
 import { appOrigin, key, sessionToken } from '../../../../lib/auth';
 import { changeMyMaintenance, getMyMaintenanceCaps } from '../../../../lib/my-facility-maintenance-api';
 import { chooseMyMaintenance, confirmMyMaintenance, myMaintenanceUrl, prepareMyMaintenance,
   type MyMaintenanceTarget } from '../../../../lib/my-facility-maintenance-contracts';
+import { verifyOwnMaintenanceObservation, type MaintenanceObservation } from '../../../../lib/my-facility-maintenance-observation';
 import { openMyMaintenance, sealMyMaintenance } from '../../../../lib/my-facility-maintenance-ticket';
 
 type Failure={kind:'denied'|'error';message:string};
@@ -78,7 +79,15 @@ export async function confirmOwnMaintenanceChange(raw:unknown):Promise<Maintenan
       ? 'The facility did not accept this exact report. Check the facility and your own history before submitting another.'
       : 'This report is no longer open at the reviewed revision. Check the current request.');
     if(error instanceof ApiError && error.status===400) return deny('The school did not accept the reviewed values.');
-    return report ? fail('We could not verify the result. Retry this same report review, not a duplicate.')
+    return report ? fail('We could not verify the result. Do not resend it. You can check the exact original report once without submitting a change.')
       : deny('We could not verify cancellation. Check the current request before trying again.');
   }
+}
+
+export async function observeOwnMaintenanceReport(raw:unknown):Promise<MaintenanceObservation> {
+  return verifyOwnMaintenanceObservation({
+    origin:appOrigin,requestOrigin:async()=>(await headers()).get('origin'),currentToken:sessionToken,key,
+    memberships:token=>memberships(token,{requireCompleteResponse:true}),
+    read:(path,token,body,method)=>response(path,token,body,method),
+  },raw);
 }

@@ -13,7 +13,7 @@ async function login(page:Page) {
   await page.getByRole('button',{name:'Continue to school sign-in'}).click();
   await expect(page.getByRole('heading',{name:'Choose a school'})).toBeVisible();
 }
-test('reporter enters exact known references without catalogue, reviews one physical line and retries only the same committed operation',async({page,request})=>{
+test('reporter enters exact known references without catalogue, reviews one physical line and checks only the original recorded operation after uncertainty',async({page,request})=>{
   await login(page);
   await request.post(trace,{data:{mode:'ambiguous',reset:true}});
   try {
@@ -43,8 +43,19 @@ test('reporter enters exact known references without catalogue, reviews one phys
     await review.getByRole('checkbox').check();
     await review.getByRole('button',{name:'Confirm report'}).click();
     await expect(review.getByRole('alert')).toContainText('We could not verify the result.');
-    await review.getByRole('button',{name:'Retry same report'}).click();
-    await expect(review.getByRole('status')).toContainText('Original maintenance receipt confirmed.');
+    await expect(review.getByRole('button',{name:'Retry same report'})).toHaveCount(0);
+    await expect(review.getByRole('button',{name:'Confirm report'})).toHaveCount(0);
+    const observe=review.getByRole('button',{name:'Check recorded report'});
+    await expect(observe).toBeDisabled();
+    await review.getByRole('checkbox').check();
+    await observe.click();
+    await expect(review.getByRole('status')).toContainText('A matching recorded report was observed. Status at the check: Open.');
+    await expect(review.getByRole('button',{name:'Check recorded report'})).toHaveCount(0);
+    const observed=await (await request.get(trace)).json();
+    expect(observed).toHaveLength(3);
+    expect(observed[0]).toMatchObject({action:'report',input:{kind:'FURNISHINGS',summary:text,operationId:expect.stringMatching(/^[a-f0-9-]{36}$/)}});
+    expect(observed[1]).toEqual({...observed[0],action:'observe'});
+    expect(observed[2]).toEqual({action:'read-exact'});
     await review.getByRole('link',{name:'View current request'}).click();
     const detail=page.getByRole('region',{name:'Maintenance request details'});
     await expect(detail.getByText('Open',{exact:true})).toBeVisible();
@@ -56,11 +67,10 @@ test('reporter enters exact known references without catalogue, reviews one phys
     await expect(cancel.getByRole('status')).toContainText('Maintenance request cancelled.');
     await cancel.getByRole('link',{name:'View current request'}).click();
     await expect(detail.getByText('Cancelled',{exact:true})).toBeVisible();
-    const writes=(await (await request.get(trace)).json()).filter(({action}:{action:string})=>['report','cancel'].includes(action));
-    expect(writes).toHaveLength(3);
-    expect(writes[0]).toEqual(writes[1]);
-    expect(writes[0]).toMatchObject({action:'report',input:{kind:'FURNISHINGS',summary:text,operationId:expect.stringMatching(/^[a-f0-9-]{36}$/)}});
-    expect(writes[2]).toEqual({action:'cancel',input:{expectedRevision:0}});
+    const actions=await (await request.get(trace)).json();
+    expect(actions.filter(({action}:{action:string})=>action==='read')).toHaveLength(0);
+    const writes=actions.filter(({action}:{action:string})=>['report','observe','cancel'].includes(action));
+    expect(writes).toEqual([observed[0],observed[1],{action:'cancel',input:{expectedRevision:0}}]);
   } finally {await request.post(trace,{data:{mode:null}});}
 });
 test('catalogue exact entry opens only own history and a concurrently triaged request cannot be withdrawn',async({page,request,browser,baseURL})=>{
