@@ -2,8 +2,9 @@
 import {randomUUID} from 'node:crypto';
 import {revalidatePath} from 'next/cache';
 import {headers} from 'next/headers';
-import {ApiError} from '../../../../../../../lib/api';
-import {appOrigin,key} from '../../../../../../../lib/auth';
+import {ApiError,response} from '../../../../../../../lib/api';
+import {appOrigin,key,sessionToken} from '../../../../../../../lib/auth';
+import {observeStaffHelpdeskNote} from '../../../../../../../lib/staff-helpdesk-note-observation';
 import {exactStaffHelpdeskTicket} from '../../../../../../../lib/staff-helpdesk-api';
 import {openStaffHelpdeskMessage,sealStaffHelpdeskMessage} from '../../../../../../../lib/staff-helpdesk-message-review';
 import {appendStaffHelpdeskNote} from '../../../../../../../lib/staff-helpdesk-messages-api';
@@ -12,9 +13,9 @@ import {staffHelpdeskAccess} from '../../../access';
 
 type Failure={kind:'error';message:string};
 export type StaffNoteReview={kind:'idle'}|Failure|{kind:'review';body:string;sealed:string};
-export type StaffNoteSend={kind:'idle'}|Failure|{kind:'saved'|'uncertain';message:string}|{kind:'retry';message:string;sealed:string};
+export type StaffNoteSend={kind:'idle'}|Failure|{kind:'saved'|'uncertain'|'observed';message:string}|{kind:'observe';message:string;sealed:string};
 const denied:Failure={kind:'error',message:'Only the assigned staff account can add a note while this exact ticket is in progress.'};
-const uncertain:StaffNoteSend={kind:'uncertain',message:'The save result could not be confirmed. Reload the exact history and check whether your note is there before starting another.'};
+const uncertain:StaffNoteSend={kind:'uncertain',message:'The exact recorded note could not be verified. This does not establish absence. Do not resend this note.'};
 const sameOrigin=async()=>(await headers()).get('origin')===appOrigin();
 function expectedFailure(cause:unknown):Failure|null{
   if(cause instanceof ApiError){
@@ -46,26 +47,33 @@ export async function sendReviewedStaffHelpdeskNote(rawScope:unknown,form:FormDa
   if(!access.grants.canManage)return denied;
   const review=await openStaffHelpdeskMessage(key(),access.token,scope.data,sealed);
   if(!review)return {kind:'error',message:'This review has expired or belongs to a different session. Reload the exact ticket first.'};
+  if(review.attempt!==0)return uncertain;
   try{
     const row=await exactStaffHelpdeskTicket(access.token,access.school.id,scope.data.ticket);
-    if(!mayPostStaffNote(row,access.grants.canManage))return review.attempt===1?uncertain:denied;
+    if(!mayPostStaffNote(row,access.grants.canManage))return denied;
   }catch(cause){
-    if(review.attempt===1)return uncertain;
     return expectedFailure(cause)??{kind:'error',message:'The exact ticket could not be rechecked. Nothing was posted.'};
   }
   try{
     await appendStaffHelpdeskNote(access.token,scope.data,review.selection);
   }catch(cause){
-    if(review.attempt===1)return uncertain;
     const known=expectedFailure(cause);
     if(known)return known;
-    // A response can be lost after a commit. Offer one explicit exact replay,
-    // carrying the same operation ID and unchanged reviewed text.
+    // A response can be lost after a commit. Offer one exact read-only
+    // observation of the original operation, never another POST.
     try{
-      return {kind:'retry',sealed:await sealStaffHelpdeskMessage(key(),access.token,scope.data,review.selection,1),
-        message:'The save result could not be confirmed. Retry this exact note once or check the history. Do not create a duplicate.'};
+      return {kind:'observe',sealed:await sealStaffHelpdeskMessage(key(),access.token,scope.data,review.selection,1),
+        message:'The save result could not be confirmed. Check this exact recorded note only. Do not resend it.'};
     }catch{return uncertain;}
   }
   revalidatePath(staffNotePath(scope.data));
   return {kind:'saved',message:'Follow-up note posted privately in Eduverse. No external message was sent.'};
+}
+
+export async function checkRecordedStaffHelpdeskNote(rawScope:unknown,form:FormData):Promise<StaffNoteSend>{
+  if(!await sameOrigin()||form.get('confirmed')!=='yes')return uncertain;
+  const sealed=form.get('sealed');
+  if(typeof sealed!=='string')return uncertain;
+  const found=await observeStaffHelpdeskNote({currentToken:sessionToken,key,read:(path,token)=>response(path,token)},rawScope,sealed);
+  return found?{kind:'observed',message:'A matching recorded note was observed. This is not a new post or proof of its delivery.'}:uncertain;
 }

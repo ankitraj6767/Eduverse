@@ -3207,14 +3207,20 @@ const requestHandler = async (request, response) => {
     }
     return json(200,overview);
   }
-  const staffHelpdeskMessageAPI=path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/helpdesk\/queue\/([0-9a-f-]+)\/messages$/);
+  const staffHelpdeskMessageAPI=path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/helpdesk\/queue\/([0-9a-f-]+)\/messages(?:\/operations\/([0-9a-f-]+))?$/);
   if(staffHelpdeskMessageAPI&&fixtureStaffMessageScopes.includes(staffHelpdeskMessageAPI[1])){
-    const [,tenant,ticket]=staffHelpdeskMessageAPI,method=request.method;
-    fixtureStaffMessageEvents.push({tenant,ticket,method});
+    const [,tenant,ticket,operation]=staffHelpdeskMessageAPI,method=request.method;
+    fixtureStaffMessageEvents.push({tenant,ticket,method,...(operation?{operationId:operation,observation:true}:{})});
     if(tenant===fixtureHelpdeskManage)return json(403,{});
     const rows=fixtureStaffMessageNotes.get(tenant+':'+ticket),parent=fixtureHelpdeskRows.get(tenant).get(ticket);
     if(!rows||!parent)return json(404,{});
     response.setHeader('Cache-Control','no-store');
+    if(operation){
+      if(method!=='GET'||path.search)return json(400,{});
+      if(tenant!==fixtureHelpdeskFull||!parent.assignedToMe||parent.state!=='IN_PROGRESS')return json(403,{});
+      const prior=fixtureStaffMessageOps.get(tenant+':'+ticket+':'+operation);
+      return prior?json(200,{schoolId:tenant,ticketId:ticket,operationId:operation,messageId:prior.id,sequence:prior.sequence,body:prior.body}):json(404,{});
+    }
     if(method==='GET'){
       const after=Number(path.searchParams.get('after')??0),limit=Number(path.searchParams.get('limit')??30);
       return json(200,rows.filter(row=>row.sequence>after).slice(0,limit));

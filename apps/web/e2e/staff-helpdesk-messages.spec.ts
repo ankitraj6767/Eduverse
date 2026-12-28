@@ -39,25 +39,31 @@ async function prepare(page:Page,body:string){
   await review.getByRole('checkbox').check();
   return review;
 }
-test('lost response requires explicit retry of same note; no replays after ticket closure',async({page,request})=>{
+test('lost response requires exact read-only note observation; no replay or observation after closure',async({page,request})=>{
   await signIn(page);
   await request.post(stats,{data:{mode:'lost'}});
   await page.goto(notes(full));
   const body='Fictional reviewed follow-up.';
   const review=await prepare(page,body);
   await review.getByRole('button',{name:'Post reviewed note'}).click();
-  await expect(review.getByRole('alert')).toContainText('Retry this exact note once');
-  const retry=review.getByRole('button',{name:'Retry this exact note'});
+  await expect(review.getByRole('alert')).toContainText('Check this exact recorded note only');
+  await expect(review.getByRole('button',{name:'Post reviewed note'})).toHaveCount(0);
+  await expect(review.getByText(body,{exact:true})).toHaveCount(0);
+  const retry=review.getByRole('button',{name:'Check recorded note'});
   await expect(retry).toBeDisabled();
   const writes=async(id:string)=>(await(await request.get(stats)).json()).filter(({ticket,method}:{ticket:string;method:string})=>ticket===id&&method==='POST');
   expect(await writes(ticket)).toHaveLength(1);
+  const historyReads=(await(await request.get(stats)).json()).filter((row:{method:string;observation?:boolean})=>row.method==='GET'&&!row.observation).length;
   await review.getByRole('checkbox').check();
   await retry.click();
-  await expect(review.getByRole('status')).toContainText('No external message');
+  await expect(review.getByRole('status')).toContainText('A matching recorded note was observed');
+  await expect(review.getByRole('button',{name:'Check recorded note'})).toHaveCount(0);
   const posts=await writes(ticket);
-  expect(posts).toHaveLength(2);
-  expect(posts[1].operationId).toBe(posts[0].operationId);
-  expect(posts.map(({body}:{body:string})=>body)).toEqual([body,body]);
+  expect(posts).toHaveLength(1);
+  expect(posts.map(({body}:{body:string})=>body)).toEqual([body]);
+  const checks=(await(await request.get(stats)).json()).filter((row:{observation?:boolean})=>row.observation);
+  expect(checks).toEqual([{tenant:full,ticket,method:'GET',operationId:posts[0].operationId,observation:true}]);
+  expect((await(await request.get(stats)).json()).filter((row:{method:string;observation?:boolean})=>row.method==='GET'&&!row.observation)).toHaveLength(historyReads);
   await page.getByRole('link',{name:'Next page',exact:true}).click();
   await expect(page.getByText(body,{exact:true})).toHaveCount(1);
 
@@ -65,12 +71,13 @@ test('lost response requires explicit retry of same note; no replays after ticke
   await page.goto(notes(full,closed));
   const final=await prepare(page,'Fictional note during closure.');
   await final.getByRole('button',{name:'Post reviewed note'}).click();
-  const retryClosed=final.getByRole('button',{name:'Retry this exact note'});
+  const retryClosed=final.getByRole('button',{name:'Check recorded note'});
   await expect(retryClosed).toBeDisabled();
   await final.getByRole('checkbox').check();
   await retryClosed.click();
-  await expect(final.getByRole('alert')).toContainText('check whether your note is there');
-  await expect(final.getByRole('button',{name:'Retry this exact note'})).toHaveCount(0);
+  await expect(final.getByRole('alert')).toContainText('This does not establish absence');
+  await expect(final.getByRole('button',{name:'Check recorded note'})).toHaveCount(0);
+  expect((await(await request.get(stats)).json()).filter((row:{observation?:boolean;ticket:string})=>row.observation&&row.ticket===closed)).toHaveLength(0);
   expect(await writes(closed)).toHaveLength(1);
   await final.getByRole('link',{name:'Reload exact ticket history'}).click();
   await expect(page.getByText('Ticket status: Resolved',{exact:false})).toBeVisible();
