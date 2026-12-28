@@ -13,6 +13,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
@@ -152,17 +153,27 @@ class SchoolTransportService {
         schools.require(actor,school,initialPermission);
         return new TransportRouteDetail(row,stops);
     }
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     TransportRoute create(String actor,UUID school,NewTransportRoute input) {
         broadAccess(actor,school,true);
         if(!input.code().strip().matches("^[A-Za-z0-9][A-Za-z0-9_-]{0,29}$")) throw invalid();
         UUID route=UUID.randomUUID();
-        if(db.sql("""
+        String code=input.code().strip().toUpperCase(Locale.ROOT),name=label(input.label());
+        int created=db.sql("""
             insert into transport_route(school_id,id,code,label) values(:school,:route,:code,:label) on conflict do nothing
-            """).param("school",school).param("route",route).param("code",input.code().strip().toUpperCase(Locale.ROOT))
-            .param("label",label(input.label())).update()!=1) throw conflict();
+            """).param("school",school).param("route",route).param("code",code)
+            .param("label",name).update();
+        // Reprove only the original exact write authority at transactional
+        // boundaries. Any denial aborts this transaction and its audit.
+        broadAccess(actor,school,true);
+        if(created!=1) throw conflict();
         audit(actor,school,route,null,"transport.route.created");
-        return find(school,route,true,false);
+        broadAccess(actor,school,true);
+        var receipt=find(school,route,true,false);
+        broadAccess(actor,school,true);
+        if(!receipt.id().equals(route)||!receipt.code().equals(code)||!receipt.label().equals(name)||
+            !receipt.state().equals("DRAFT")||receipt.revision()!=0) throw conflict();
+        return receipt;
     }
     @Transactional
     TransportRoute rename(String actor,UUID school,UUID route,RenameTransportRoute input) {
