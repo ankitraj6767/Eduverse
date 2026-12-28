@@ -44,6 +44,9 @@ export const myStaffLeaveSelection = z.discriminatedUnion('kind', [
 ]);
 export const prepareMyStaffLeaveInput = z.strictObject({ school: id, selection: opaque, ...period }).refine(validPeriod);
 export const confirmMyStaffLeaveInput = z.strictObject({ school: id, selection: opaque, confirmed: z.literal(true) });
+export const observeMyStaffLeaveInput = z.strictObject({ school: id, selection: opaque });
+export const recordedOwnStaffLeave = myStaffLeaveRecord.strict().refine(row=>
+  row.id!=='00000000-0000-0000-0000-000000000000'&&row.categoryId!=='00000000-0000-0000-0000-000000000000');
 export type MyStaffLeaveSelection = z.output<typeof myStaffLeaveSelection>;
 export type MyStaffLeaveReview = Extract<MyStaffLeaveSelection, { kind: 'submit-review' | 'withdraw-review' }>;
 export type MyStaffLeaveRecord = z.output<typeof myStaffLeaveRecord>;

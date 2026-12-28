@@ -1918,7 +1918,7 @@ const requestHandler = async (request, response) => {
     }
     return json(200, { mode });
   }
-  const ownStaffLeaveRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/(?:staff-leave\/(capabilities)|my-staff-leave\/(categories|requests)(?:\/([0-9a-f-]+)(?:\/(withdrawal))?)?)$/);
+  const ownStaffLeaveRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/(?:staff-leave\/(capabilities)|my-staff-leave\/(categories|requests)(?:\/([0-9a-f-]+|recorded-observation)(?:\/(withdrawal))?)?)$/);
   if (ownStaffLeaveRoute && ownStaffLeaveMode !== null && ownStaffLeaveRoute[1] === school) {
     const [, , cap, part, leave, withdrawal] = ownStaffLeaveRoute;
     const receipt = (status, item) => {
@@ -1929,7 +1929,7 @@ const requestHandler = async (request, response) => {
     const granted = requester && ownStaffLeaveMode !== 'off';
     if (cap && request.method === 'GET') {
       if (!granted && requester) return json(403, {});
-      return json(200, { canRequest: granted, canConfigure: false, canReview: false, schoolToday: ownStaffLeaveToday });
+      return json(200, { canRequest: granted, canConfigure: false, canReview: false, schoolToday: ownStaffLeaveToday }, { 'Cache-Control': 'no-store' });
     }
     if (!granted) return json(403, {});
     const after = path.searchParams.get('after') || '', limit = Number(path.searchParams.get('limit') || '30');
@@ -1938,6 +1938,18 @@ const requestHandler = async (request, response) => {
       return json(200, ownStaffLeaveCategoryFixture.filter(({ id }) => id > after).slice(0, limit));
     }
     if (part !== 'requests') return json(404, {});
+    if (leave==='recorded-observation') {
+      if(request.method!=='POST'||withdrawal||path.search)return json(400,{});
+      const input=JSON.parse(await read(request));
+      ownStaffLeaveCalls.push({action:'observation',input});
+      const prior=ownStaffLeaveOperations.get(input.operationId);
+      const fields=['operationId','categoryId','startsOn','endsOn'];
+      if(Object.keys(input).length!==fields.length||!prior||fields.some(key=>prior.input[key]!==input[key])){
+        response.writeHead(404,{'Cache-Control':'no-store'});return response.end();
+      }
+      const {id,categoryId,categoryLabel,startsOn,endsOn,state,revision}=prior.item;
+      return receipt(200,{id,categoryId,categoryLabel,startsOn,endsOn,state,revision});
+    }
     if (!leave && request.method === 'GET') {
       ownStaffLeaveCalls.push({ action: 'list' });
       return json(200, ownStaffLeaveRows.filter(({ id }) => id > after).slice(0, limit));
@@ -3325,7 +3337,7 @@ const requestHandler = async (request, response) => {
   if (await campusCreationObservationFixture.api(path,request,response,read,json)) return;
   if (path.pathname === '/api/v1/me/schools') return json(200, [
     // Keep the default staff persona’s primary school ahead of feature test tenants.
-    { id: school, slug: 'orchard', displayName: orchard.displayName, permissions: facilitiesFixture.catalogueGrants() ?? [...myTimetableCoverFixture.grants(), ...myStaffSurveyFixture.grants(),
+    { id: school, slug: 'orchard', displayName: orchard.displayName, permissions: facilitiesFixture.catalogueGrants() ?? [...myTimetableCoverFixture.grants(), ...myStaffSurveyFixture.grants(), ...(ownStaffLeaveMode!==null&&ownStaffLeaveMode!=='off'?['leave.request']:[]),
       ...(['both','manage'].includes(stockRegisterMode) ? ['inventory.stock.manage'] : []),
       ...(['both','read'].includes(stockRegisterMode) ? ['inventory.stock.read'] : []), reportTemplateConfigure, calendarRead, calendarManage, draftPermission, reportApproverPermission, reportPublishPermission, 'fees.manage','fees.read','fees.issue','fees.payments.record','fees.payments.reverse','students.read','students.create','students.update','students.guardians.manage','students.accounts.manage','schools.brand.configure', 'academics.read', 'academics.manage', 'attendance.read', 'attendance.manage', correctionsRequest, correctionsDecide, homeworkRead, homeworkManage, submissionRead, submissionGrade, examRead, examManage, marksEnter, marksApprove, marksPublish, management] },
     ...reportCardSourceReviewFixture.memberSchools,

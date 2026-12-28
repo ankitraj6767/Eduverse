@@ -1,10 +1,13 @@
 import 'server-only';
 import { z } from 'zod';
 import { ApiError, response } from './api';
+import {sessionToken} from './auth';
+import {membershipSchema} from './contracts';
+import {readPrivatePageJson} from './custom-page-private-wire';
 import { hasBareNoStore } from './private-response-cache';
 import {
   MY_STAFF_LEAVE_PAGE, matchesMyStaffLeaveReview, myStaffLeaveCapability, myStaffLeaveCategory,
-  myStaffLeaveRecord, orderedStaffLeavePage, type MyStaffLeaveReview,
+  myStaffLeaveRecord, recordedOwnStaffLeave, orderedStaffLeavePage, type MyStaffLeaveReview,
 } from './my-staff-leave-contracts';
 
 const schoolPath = (school: string) => '/api/v1/schools/' + z.uuid().parse(school);
@@ -65,6 +68,64 @@ export async function readKnownOwnLeave(token:string,school:string,leave:string)
       (cause instanceof ApiError && [404, 429, 502, 503, 504].includes(cause.status))) return null;
     throw cause;
   }
+}
+const observationMembership=membershipSchema.extend({permissions:z.array(z.string().min(1).max(80)).max(300)}).strict();
+async function currentObservationMember(token:string,school:string){
+  if(token!==await sessionToken())return null;
+  const rows=z.array(observationMembership).max(400).parse(await readPrivatePageJson(await response('/api/v1/me/schools',token),[200]));
+  if(new Set(rows.map(row=>row.id.toLowerCase())).size!==rows.length)return null;
+  const row=rows.find(r=>r.id===school);
+  return row&&new Set(row.permissions).size===row.permissions.length&&row.permissions.includes('leave.request')&&
+    token===await sessionToken()?row:null;
+}
+export class ObservationAccessDenied extends Error {}
+async function currentObservationAuthority(token:string,school:string){
+  const member=await currentObservationMember(token,school);
+  if(!member||!myStaffLeaveCapability.strict().parse(await readPrivatePageJson(
+    await response(schoolPath(school)+'/staff-leave/capabilities',token),[200])).canRequest||token!==await sessionToken())
+    throw new ObservationAccessDenied();
+  return member;
+}
+async function exactEmptyPrivate404(reply:Response){
+  const cache=(reply.headers.get('cache-control')??'').split(',').map(v=>v.trim().toLowerCase());
+  const allowed=new Set(['no-store','no-cache','private','must-revalidate','max-age=0']);
+  try{
+    if(reply.status!==404||reply.redirected||reply.headers.has('content-range')||
+      !cache.includes('no-store')||!cache.every(v=>allowed.has(v))||new Set(cache).size!==cache.length||
+      (reply.headers.has('age')&&reply.headers.get('age')!=='0')||
+      (reply.headers.has('content-length')&&reply.headers.get('content-length')!=='0')||
+      (reply.headers.has('content-encoding')&&reply.headers.get('content-encoding')!=='identity'))return false;
+    if(!reply.body)return true;
+    const reader=reply.body.getReader();
+    try{const {done}=await reader.read();return done;}
+    finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
+  }finally{if(!reply.body?.locked)void reply.body?.cancel().catch(()=>{});}
+}
+export async function observeRecordedMyStaffLeave(token:string,school:string,review:Extract<MyStaffLeaveReview,{kind:'submit-review'}>){
+  const before=await currentObservationAuthority(token,school);
+  let item:null|z.output<typeof recordedOwnStaffLeave>=null;
+  try{
+    // Keep this raw-response adapter local to the read-only point; the generic
+    // response helper throws before an empty 404 can be verified.
+    const base=new URL(process.env.EDUVERSE_API_ORIGIN??'http://localhost:8080');
+    if(!['http:','https:'].includes(base.protocol))throw new Error('Invalid API origin');
+    const reply=await fetch(new URL(root(school)+'/requests/recorded-observation',base.origin),{
+      method:'POST',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(8_000),
+      headers:{Accept:'application/json',Authorization:'Bearer '+token,'Content-Type':'application/json'},
+      body:JSON.stringify({startsOn:review.startsOn,endsOn:review.endsOn,categoryId:review.category,operationId:review.operation}),
+    });
+    if(reply.status===401||reply.status===403){
+      void reply.body?.cancel().catch(()=>{});throw new ObservationAccessDenied();
+    }
+    if(reply.status===404){if(!await exactEmptyPrivate404(reply))throw new Error('Incomplete private observation');}
+    else{
+      const parsed=recordedOwnStaffLeave.parse(await readPrivatePageJson(reply,[200]));
+      if(matchesMyStaffLeaveReview(parsed,review))item=parsed;
+    }
+  }catch(cause){if(cause instanceof ObservationAccessDenied)throw cause;}
+  const after=await currentObservationAuthority(token,school);
+  if(before.id!==after.id||before.slug!==after.slug||before.displayName!==after.displayName)throw new ObservationAccessDenied();
+  return item;
 }
 export async function submitMyStaffLeaveReview(token: string, school: string, review: MyStaffLeaveReview) {
   if (review.kind === 'submit-review') {

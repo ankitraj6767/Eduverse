@@ -4,15 +4,16 @@ import { randomUUID } from 'node:crypto';
 import { headers } from 'next/headers';
 import { ApiError, memberships } from '../../../../lib/api';
 import { appOrigin, key, sessionToken } from '../../../../lib/auth';
-import { getMyStaffLeaveCapability, listMyStaffLeaveCategories, submitMyStaffLeaveReview } from '../../../../lib/my-staff-leave-api';
+import { getMyStaffLeaveCapability, listMyStaffLeaveCategories, submitMyStaffLeaveReview, observeRecordedMyStaffLeave, ObservationAccessDenied } from '../../../../lib/my-staff-leave-api';
 import {
-  confirmMyStaffLeaveInput, MY_STAFF_LEAVE_PAGE, myStaffLeaveUrl, prepareMyStaffLeaveInput,
+  confirmMyStaffLeaveInput, observeMyStaffLeaveInput, MY_STAFF_LEAVE_PAGE, myStaffLeaveUrl, prepareMyStaffLeaveInput, type MyStaffLeaveRecord,
 } from '../../../../lib/my-staff-leave-contracts';
-import { openMyStaffLeave, sealMyStaffLeave } from '../../../../lib/my-staff-leave-ticket';
+import { openMyStaffLeave, sealMyStaffLeave, openMyStaffLeaveObservation, sealMyStaffLeaveObservation } from '../../../../lib/my-staff-leave-ticket';
 
 type Failure = { kind: 'error' | 'denied'; message: string };
 export type StaffLeavePrepared = Failure | { kind: 'ready'; selection: string; category: string; categoryCode: string; startsOn: string; endsOn: string };
-export type StaffLeaveOutcome = Failure | { kind: 'uncertain'; message: string } | { kind: 'success'; message: string; url: string };
+export type StaffLeaveOutcome = Failure | { kind: 'uncertain'; message: string; observation?: string } | { kind: 'success'; message: string; url: string };
+export type StaffLeaveObservation={kind:'found';url:string;state:MyStaffLeaveRecord['state'];revision:number}|{kind:'unavailable'}|{kind:'denied'};
 const denied = (message: string): Failure => ({ kind: 'denied', message });
 const failure = (message: string): Failure => ({ kind: 'error', message });
 const expired = () => denied('This review is no longer available. Check your leave requests before starting another.');
@@ -63,13 +64,16 @@ export async function confirmMyStaffLeave(untrusted: unknown): Promise<StaffLeav
   if (!(review?.kind === 'submit-review' || review?.kind === 'withdraw-review')) return expired();
   let mayHaveAttempted = false;
   try {
-    if (!await verifiedCapability(token, school)) return denied('Staff leave requests are unavailable in this school workspace.');
+    if (!await verifiedCapability(token, school) || await sessionToken()!==token) return denied('Staff leave requests are unavailable in this school workspace.');
     // Do not pre-filter by today's date or category on replay; the API checks the same operation before its current date gate.
     mayHaveAttempted = true;
     const item = await submitMyStaffLeaveReview(token, school, review);
+    if(await sessionToken()!==token)return expired();
     const url = myStaffLeaveUrl(school, await sealMyStaffLeave(key(), token, school, { kind: 'detail', leave: item.id }));
+    if(await sessionToken()!==token)return expired();
     return { kind: 'success', url, message: review.kind === 'submit-review' ? 'Leave request recorded. Check its current status.' : 'Leave request withdrawn.' };
   } catch (cause) {
+    if(await sessionToken()!==token)return expired();
     const access = deniedAccess(cause);
     if (access) return access;
     if (cause instanceof ApiError) {
@@ -81,6 +85,27 @@ export async function confirmMyStaffLeave(untrusted: unknown): Promise<StaffLeav
     if (review.kind === 'withdraw-review' && mayHaveAttempted) return {
       kind: 'uncertain', message: 'We could not verify the withdrawal. Check the current request without resending.',
     };
-    return failure('We could not verify the result. Retry this same review or check your leave requests. Do not submit a duplicate.');
+    if(review.kind==='submit-review'&&mayHaveAttempted){
+      const observation=await sealMyStaffLeaveObservation(key(),token,school,review);
+      if(await sessionToken()!==token)return expired();
+      return {kind:'uncertain',message:'We could not verify the result. Do not resend. Check this exact recorded request only.',observation};
+    }
+    return failure('We could not prepare the change. Check your current review before continuing.');
   }
+}
+
+// A read-only observation is not a receipt for the earlier uncertain write.
+export async function checkRecordedMyStaffLeave(raw:unknown):Promise<StaffLeaveObservation>{
+  try{
+    const input=observeMyStaffLeaveInput.safeParse(raw);
+    if(!input.success||!await sameOrigin())return {kind:'denied'};
+    const token=await sessionToken();if(!token)return {kind:'denied'};
+    const {school,selection}=input.data,review=await openMyStaffLeaveObservation(key(),selection,token,school);
+    if(!review)return {kind:'denied'};
+    const item=await observeRecordedMyStaffLeave(token,school,review);
+    if(token!==await sessionToken())return {kind:'denied'};
+    if(!item)return {kind:'unavailable'};
+    const url=myStaffLeaveUrl(school,await sealMyStaffLeave(key(),token,school,{kind:'detail',leave:item.id}));
+    return token===await sessionToken()?{kind:'found',url,state:item.state,revision:item.revision}:{kind:'denied'};
+  }catch(cause){return cause instanceof ObservationAccessDenied||(cause instanceof ApiError&&[401,403,404].includes(cause.status))?{kind:'denied'}:{kind:'unavailable'};}
 }

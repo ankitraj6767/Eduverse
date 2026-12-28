@@ -5,7 +5,7 @@ import {dirname,resolve} from 'node:path';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {compileFunction} from 'node:vm';
-import {type ReactNode} from 'react';
+import {Children,isValidElement,type ReactElement,type ReactNode} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import ts from 'typescript';
 
@@ -26,24 +26,44 @@ class Navigation extends Error{
 function fixture(options:{
   byReference?:(value:string)=>Response;
   mutation?:(method:string,path:string,body:unknown)=>Response;
+  observation?:(body:unknown)=>Response;
+  observationLosesGrant?:boolean;
+  observationRotates?:boolean;
+  capabilityRotates?:boolean;
+  mutationRotates?:boolean;
+  capabilityUnavailable?:boolean;
 }={}){
-  const modules=new Map<string,Record<string,unknown>>(),calls:string[]=[],writes:unknown[]=[];
+  const modules=new Map<string,Record<string,unknown>>(),calls:string[]=[],writes:unknown[]=[],observations:unknown[]=[];
   const secret=new Uint8Array(32).fill(8);
   let canRequest=true,token='synthetic-own-leave',requestOrigin=app;
   const fetchFixture:typeof fetch=async(url,opt)=>{
     assert.ok(url instanceof URL);assert.equal(url.origin,origin);
     assert.equal(opt?.cache,'no-store');
     assert.equal(new Headers(opt?.headers).get('Authorization'),'Bearer '+token);
+    if(opt?.method==='POST'&&url.pathname===exact+'recorded-observation'){
+      assert.ok(options.observation&&typeof opt.body==='string');assert.equal(url.search,'');
+      const input:unknown=JSON.parse(opt.body);observations.push(input);calls.push('POST '+url.pathname);
+      const result=options.observation(input);
+      if(options.observationLosesGrant)canRequest=false;
+      if(options.observationRotates)token='different token';
+      return result;
+    }
     if(opt?.method==='POST'||opt?.method==='PUT'){
       assert.ok(options.mutation&&typeof opt.body==='string');
       const input:unknown=JSON.parse(opt.body);writes.push(input);
       calls.push(opt.method+' '+url.pathname);
-      return options.mutation(opt.method,url.pathname,input);
+      const result=options.mutation(opt.method,url.pathname,input);
+      if(options.mutationRotates)token="different token";
+      return result;
     }
     assert.equal(opt?.method,'GET');assert.equal(opt?.body,undefined);
     calls.push(url.pathname+url.search);
-    if(url.pathname===member)return Response.json([{...school,permissions:canRequest?['leave.request']:[]}]);
-    if(url.pathname===caps)return Response.json({canRequest,canReview:false,canConfigure:false,schoolToday:'2026-12-02'});
+    if(url.pathname===member)return Response.json([{...school,permissions:canRequest?['leave.request']:[]}],{headers:header});
+    if(url.pathname===caps){
+      if(options.capabilityUnavailable)return new Response(null,{status:503});
+      if(options.capabilityRotates)token='different token';
+      return Response.json({canRequest,canReview:false,canConfigure:false,schoolToday:'2026-12-02'},{headers:header});
+    }
     assert.ok(url.pathname.startsWith(exact)&&url.search==='','no listing, reviewer, or write route is allowed');
     const target=url.pathname.slice(exact.length);
     return options.byReference?.(target)??(target===ref?Response.json(item,{headers:header}):new Response(null,{status:404,headers:header}));
@@ -77,9 +97,10 @@ function fixture(options:{
   const page=load(resolve(dir,'page.tsx')) as typeof import('../app/workspace/[schoolId]/my-staff-leave/page.tsx');
   const selection=load(resolve(web,'lib/my-staff-leave-ticket.ts')) as typeof import('../lib/my-staff-leave-ticket.ts');
   const confirm=load(resolve(dir,'actions.ts')) as typeof import('../app/workspace/[schoolId]/my-staff-leave/actions.ts');
-  return {calls,writes,
+  return {calls,writes,observations,
     async seal(review:Parameters<typeof selection.sealMyStaffLeave>[3]){return selection.sealMyStaffLeave(secret,token,school.id,review);},
     async confirm(selection:string){return confirm.confirmMyStaffLeave({school:school.id,selection,confirmed:true});},
+    async observe(selection:string,schoolId=school.id){return confirm.checkRecordedMyStaffLeave({school:schoolId,selection});},
     origin:(v:string)=>{requestOrigin=v;},deny:()=>{canRequest=false;},rotate:()=>{token='different token';},
     async open(values:string[],schoolId=school.id){
       const data=new FormData();
@@ -171,7 +192,13 @@ const pending={...item,state:'PENDING',revision:0};
 const withdrawReview={kind:'withdraw-review',leave:ref,revision:1} as const;
 const withdrawn={...item,state:'WITHDRAWN',revision:2};
 const jsonHeader={'Content-Type':'application/json; charset=utf-8',...header};
-const confirmUncertain={kind:'error',message:'We could not verify the result. Retry this same review or check your leave requests. Do not submit a duplicate.'};
+function observationTicket(result:Awaited<ReturnType<ReturnType<typeof fixture>['confirm']>>){
+  assert.equal(result.kind,'uncertain');
+  assert.ok(result.kind==='uncertain'&&result.observation);
+  assert.equal(result.message,'We could not verify the result. Do not resend. Check this exact recorded request only.');
+  return result.observation;
+}
+const uncertainMutation=()=>Response.json(pending,{status:201,headers:{...jsonHeader,'Content-Range':'items 0-0/2'}});
 const malformedHeaders: Record<string, string>[]=[
   {'Cache-Control':'no-store','Content-Type':'text/html'},
   {'Cache-Control':'no-store','Content-Type':'application/json; charset=utf-8, text/html'},
@@ -192,26 +219,84 @@ test('leave submission refuses misleading successful responses, without a fallba
   ];
   for(const bad of rejected){
     const f=fixture({mutation:bad});
-    assert.deepEqual(await f.confirm(await f.seal(createReview)),confirmUncertain);
+    observationTicket(await f.confirm(await f.seal(createReview)));
     assert.deepEqual(f.calls,[member,caps,'POST '+exact.slice(0,-1)]);
     assert.deepEqual(f.writes,[{categoryId:item.categoryId,operationId:createReview.operation,startsOn:item.startsOn,endsOn:item.endsOn}]);
   }
 });
 
-test('manual retry of an unverified leave submission retains the prior sealed operation and can confirm a 200 replay',async()=>{
-  let count=0;
-  const f=fixture({mutation:()=>++count===1
-    ?Response.json(pending,{status:201,headers:{...jsonHeader,'Content-Range':'items 0-0/2'}})
-    :Response.json(item,{headers:jsonHeader})});
+test('uncertain submission observes the same sealed exact operation, does not resend or infer causation',async()=>{
+  const f=fixture({mutation:()=>Response.json(pending,{status:201,headers:{...jsonHeader,'Content-Range':'items 0-0/2'}}),
+    observation:()=>Response.json(item,{headers:jsonHeader})});
   const ticket=await f.seal(createReview);
-  assert.deepEqual(await f.confirm(ticket),confirmUncertain);
-  assert.equal(count,1);
-  assert.equal((await f.confirm(ticket)).kind,'success');
-  assert.equal(count,2);
-  assert.deepEqual(f.writes[0],f.writes[1]);
-  assert.equal(f.calls.filter(call=>call.startsWith('POST ')).length,2);
+  assert.deepEqual(await f.observe(ticket),{kind:'denied'});
+  const observation=observationTicket(await f.confirm(ticket));
+  assert.notEqual(ticket,observation);
+  assert.equal((await f.confirm(observation)).kind,'denied');
+  assert.equal(f.writes.length,1);assert.equal(f.observations.length,0);
+  const result=await f.observe(observation);
+  assert.equal(result.kind,'found');
+  if(result.kind==='found'){
+    assert.equal(result.state,'APPROVED');assert.equal(result.revision,1);
+    assert.equal(new URL(result.url,app).pathname,base);
+    assert.ok(!result.url.includes(ref)&&!result.url.includes(createReview.operation));
+  }
+  assert.deepEqual(f.observations,f.writes);
+  assert.deepEqual(f.calls,[member,caps,'POST '+exact.slice(0,-1),member,caps,'POST '+exact+'recorded-observation',member,caps]);
+  assert.equal(f.writes.length,1);
 });
-
+test('exact recorded observation requires strict complete private seven fields, exact category and dates, no extra or duplicate data',async()=>{
+  for(const observation of [
+    ()=>new Response(null,{status:404,headers:header}),
+    ()=>new Response('not empty',{status:404,headers:header}),
+    ()=>new Response(null,{status:404,headers:{'Cache-Control':'public'}}),
+    ()=>Response.json(item),
+    ()=>Response.json(item,{status:206,headers:jsonHeader}),
+    ()=>Response.json({...item,staffLabel:'not returned'},{headers:jsonHeader}),
+    ()=>Response.json({...item,categoryId:id(91)},{headers:jsonHeader}),
+    ()=>Response.json({...item,endsOn:'2026-12-04'},{headers:jsonHeader}),
+    ()=>Response.json(item,{headers:{...jsonHeader,'Cache-Control':'no-store, public'}}),
+    ()=>new Response(JSON.stringify(item).replace('"revision":1','"revision":1,"revision":1'),{headers:jsonHeader}),
+  ]){
+    const f=fixture({observation,mutation:uncertainMutation});const selection=observationTicket(await f.confirm(await f.seal(createReview)));
+    assert.deepEqual(await f.observe(selection),{kind:'unavailable'});
+    assert.equal(f.writes.length,1);assert.equal(f.observations.length,1);
+  }
+});
+test('exact observation denies wrong ticket, lost literal grant, rotated session and cross origin without exposing any locator',async()=>{
+  const valid=()=>Response.json(item,{headers:jsonHeader});
+  for(const mode of ['deny','rotate','late-deny','late-rotate','origin','wrong-school','wrong-kind'] as const){
+    const f=fixture({mutation:uncertainMutation,observation:valid,observationLosesGrant:mode==='late-deny',observationRotates:mode==='late-rotate'});
+    const ticket=mode==='wrong-kind'?await f.seal(withdrawReview):observationTicket(await f.confirm(await f.seal(createReview)));
+    if(mode==='deny')f.deny();
+    if(mode==='rotate')f.rotate();
+    if(mode==='origin')f.origin('https://cross.test');
+    const result=await f.observe(ticket,mode==='wrong-school'?id(90):school.id);
+    assert.deepEqual(result,{kind:'denied'});assert.equal(f.writes.length,mode==='wrong-kind'?0:1);
+    assert.equal(f.observations.length,mode.startsWith('late-')?1:0);
+  }
+});
+test('pre-dispatch unavailability and session rotation cannot mint an observation or submit a request',async()=>{
+  for(const mode of ['capabilityUnavailable','capabilityRotates'] as const){
+    const f=fixture({[mode]:true,mutation:uncertainMutation});
+    const ticket=await f.seal(createReview),result=await f.confirm(ticket);
+    assert.ok(result.kind==='error'||result.kind==='denied');
+    assert.equal(f.writes.length,0);assert.deepEqual(await f.observe(ticket),{kind:'denied'});
+  }
+  for(const mutation of [uncertainMutation,()=>Response.json(pending,{status:201,headers:jsonHeader})]){
+    const f=fixture({mutation,mutationRotates:true});
+    assert.equal((await f.confirm(await f.seal(createReview))).kind,'denied');
+    assert.equal(f.writes.length,1);
+  }
+});
+test('definitive point authorization loss retires the observation while empty private 404 remains unresolved',async()=>{
+  for(const status of [401,403,404]){
+    const f=fixture({mutation:uncertainMutation,observation:()=>new Response(null,{status,headers:header})});
+    const ticket=observationTicket(await f.confirm(await f.seal(createReview)));
+    assert.deepEqual(await f.observe(ticket),{kind:status===404?'unavailable':'denied'});
+    assert.equal(f.writes.length,1);assert.equal(f.observations.length,1);
+  }
+});
 test('a complete canonical newly created leave stays confirmed',async()=>{
   const f=fixture({mutation:()=>Response.json(pending,{status:201,headers:jsonHeader})});
   const result=await f.confirm(await f.seal(createReview));
@@ -263,4 +348,107 @@ test('a definitive stale withdrawal is not reclassified by a temporary readback 
     kind:'denied',message:'This request or category is not available in your school workspace.',
   });
   assert.deepEqual(deniedRead.calls,[member,caps,'PUT '+exact+ref+'/withdrawal',exact+ref]);
+});
+
+type Outcome=Awaited<ReturnType<typeof import('../app/workspace/[schoolId]/my-staff-leave/actions.ts').confirmMyStaffLeave>>;
+type Observation=Awaited<ReturnType<typeof import('../app/workspace/[schoolId]/my-staff-leave/actions.ts').checkRecordedMyStaffLeave>>;
+type ConfirmationProps={school:string;selection:string;readbackUrl?:string;onRetire?:()=>void};
+function controls(tree:ReactNode):ReactElement<Record<string,unknown>>[]{
+  return Children.toArray(tree).flatMap(child=>isValidElement<Record<string,unknown>>(child)?
+    [child,...controls(child.props.children as ReactNode)]:[]);
+}
+function confirmationFixture(){
+  const values:unknown[]=[],refs:{current:unknown}[]=[],effects:{deps:unknown[];cleanup?:()=>void}[]=[];
+  const pending:Promise<void>[]=[],commits:(()=>void)[]=[],writes:unknown[]=[],reads:unknown[]=[];
+  let valueIndex=0,refIndex=0,effectIndex=0;
+  let finishWrite:(result:Outcome)=>void=()=>assert.fail('No pending write');
+  let finishRead:(result:Observation)=>void=()=>assert.fail('No pending observation');
+  const source=resolve(web,'app/workspace/[schoolId]/my-staff-leave/forms.tsx');
+  const {outputText,diagnostics}=ts.transpileModule(readFileSync(source,'utf8'),{fileName:source,reportDiagnostics:true,
+    compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,target:ts.ScriptTarget.ES2022,ignoreDeprecations:'6.0'}});
+  assert.deepEqual(diagnostics,[]);
+  const mod={exports:{}};
+  compileFunction(outputText,['require','module','exports'],{filename:source})((name:string)=>{
+    if(name==='react')return{
+      useRef:(initial:unknown)=>refs[refIndex++]??(refs[refIndex-1]={current:initial}),
+      useState:(initial:unknown)=>{
+        const i=valueIndex++;if(!(i in values))values[i]=initial;
+        return [values[i],(next:unknown)=>{values[i]=typeof next==='function'?next(values[i]):next;}];
+      },
+      useLayoutEffect:(effect:()=>void|(()=>void),deps:unknown[])=>{
+        const i=effectIndex++,previous=effects[i];
+        if(!previous||deps.some((value,j)=>!Object.is(value,previous.deps[j])))commits.push(()=>{
+          previous?.cleanup?.();const cleanup=effect();effects[i]={deps,cleanup:typeof cleanup==='function'?cleanup:undefined};
+        });
+      },
+      useSyncExternalStore:(_:unknown,snapshot:()=>boolean)=>snapshot(),
+      useTransition:()=>[false,(work:()=>Promise<void>)=>pending.push(work())],
+    };
+    if(name==='./actions')return{
+      confirmMyStaffLeave:(input:unknown)=>{writes.push(input);return new Promise<Outcome>(resolve=>{finishWrite=resolve;});},
+      checkRecordedMyStaffLeave:(input:unknown)=>{reads.push(input);return new Promise<Observation>(resolve=>{finishRead=resolve;});},
+    };
+    if(name.endsWith('.module.css'))return {};
+    if(name.endsWith('/my-staff-leave-contracts'))return external(resolve(web,'lib/my-staff-leave-contracts.ts'));
+    return external(name);
+  },mod,mod.exports);
+  const forms=mod.exports as typeof import('../app/workspace/[schoolId]/my-staff-leave/forms.tsx');
+  const child=forms.StaffLeaveWithdrawalForm({school:school.id,selection:'synthetic',readbackUrl:'/synthetic'});
+  const component=child.type as (props:ConfirmationProps)=>ReactNode;
+  function render(props:ConfirmationProps){
+    valueIndex=0;refIndex=0;effectIndex=0;
+    const tree=component(props),nodes=controls(tree);
+    for(const commit of commits.splice(0))commit();
+    const onSubmit=nodes.find(x=>x.type==='form')?.props.onSubmit as ((event:{preventDefault():void})=>void)|undefined;
+    const onChange=nodes.find(x=>x.type==='input')?.props.onChange as ((event:{target:{checked:boolean}})=>void)|undefined;
+    const check=nodes.find(x=>x.type==='button'&&x.props.children==='Check exact recorded request only')?.props.onClick as (()=>void)|undefined;
+    return {tree,check,submit:onSubmit?()=>onSubmit({preventDefault(){}}):undefined,confirm:onChange?()=>onChange({target:{checked:true}}):undefined};
+  }
+  return{render,writes,reads,
+    async settleWrite(result:Outcome){finishWrite(result);await pending.shift();},
+    async settleRead(result:Observation){finishRead(result);await pending.shift();},
+  };
+}
+test('a mounted changed school or selection can never dispatch the former confirmed ticket',()=>{
+  for(const changed of [{school:id(99),selection:'first'},{school:school.id,selection:'second'}]){
+    const f=confirmationFixture(),props={school:school.id,selection:'first'};
+    f.render(props).confirm!();const previous=f.render(props);
+    const changedView=f.render(changed);
+    assert.equal(changedView.submit,undefined);
+    previous.submit!();assert.deepEqual(f.writes,[]);
+    assert.equal(f.render(props).submit,undefined,'restoring old props cannot resurrect the confirmation');
+  }
+});
+test('intentional retirement keeps the exact observation but changed review props retire it and discard late receipt',async()=>{
+  const f=confirmationFixture(),props={school:school.id,selection:'first'};
+  f.render(props).confirm!();const previous=f.render(props);previous.submit!();
+  await f.settleWrite({kind:'uncertain',message:'unknown',observation:'observed-only'});
+  const retired={...props,selection:''};
+  const recovery=f.render(retired);
+  assert.ok(recovery.check);previous.submit!();assert.equal(f.writes.length,1);
+  recovery.check!();assert.deepEqual(f.reads,[{school:school.id,selection:'observed-only'}]);
+  assert.equal(f.render({...retired,selection:'different'}).check,undefined);
+  await f.settleRead({kind:'found',url:'/old-private',state:'PENDING',revision:0});
+  recovery.check!();assert.equal(f.reads.length,1);
+  assert.doesNotMatch(renderToStaticMarkup(f.render(retired).tree),/old-private|Check exact recorded request only/);
+});
+test('a write result after a changed review cannot expose its old observation proof',async()=>{
+  const f=confirmationFixture(),props={school:school.id,selection:'first'};
+  f.render(props).confirm!();f.render(props).submit!();
+  const changed={school:id(99),selection:'second'};
+  f.render(changed);
+  await f.settleWrite({kind:'uncertain',message:'unknown',observation:'old-private-ticket'});
+  assert.equal(f.render(changed).check,undefined);assert.equal(f.render(props).check,undefined);
+  assert.equal(f.writes.length,1);assert.equal(f.reads.length,0);
+});
+
+test('a definitive observation denial synchronously retires its old handler before any new render',async()=>{
+  const f=confirmationFixture(),props={school:school.id,selection:'first'};
+  f.render(props).confirm!();f.render(props).submit!();
+  await f.settleWrite({kind:'uncertain',message:'unknown',observation:'observed-only'});
+  const retired={...props,selection:''},recovery=f.render(retired);
+  recovery.check!();await f.settleRead({kind:'denied'});
+  recovery.check!();assert.equal(f.reads.length,1);
+  assert.equal(f.render(retired).check,undefined);
+  assert.equal(f.writes.length,1);
 });

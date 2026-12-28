@@ -13,7 +13,7 @@ async function login(page: Page) {
   await expect(page.getByRole('heading', { name: 'Choose a school' })).toBeVisible();
 }
 
-test('date-only leave is explicitly reviewed and retries the same operation across a school-day change', async ({ page, request }) => {
+test('date-only leave is explicitly reviewed and observes the exact recorded operation across a school-day change', async ({ page, request }) => {
   await login(page);
   await request.post(trace, { data: { mode: 'ambiguous-request', reset: true } });
   try {
@@ -51,14 +51,20 @@ test('date-only leave is explicitly reviewed and retries the same operation acro
     await review.getByRole('checkbox').check();
     await review.getByRole('button', { name: 'Confirm and request leave' }).click();
     await expect(review.getByRole('alert')).toContainText('We could not verify the result.');
-    await review.getByRole('button', { name: 'Retry same review' }).click();
-    await expect(review.getByRole('status')).toContainText('Leave request recorded.');
-    const writes = (await (await request.get(trace)).json()).filter((row: { action: string }) => row.action === 'request');
-    expect(writes).toHaveLength(2);
-    expect(writes[1]).toEqual(writes[0]);
+    await expect(review.getByRole('button', { name: 'Retry same review' })).toHaveCount(0);
+    await expect(review.getByRole('button', { name: 'Confirm and request leave' })).toHaveCount(0);
+    await review.getByRole('button', { name: 'Check exact recorded request only' }).click();
+    await expect(review.getByRole('status')).toContainText('An exact recorded request was observed');
+    const calls = await (await request.get(trace)).json() as Array<{action:string;input:unknown}>;
+    const writes = calls.filter(row=>row.action==='request');
+    const observations=calls.filter(row=>row.action==='observation');
+    expect(writes).toHaveLength(1);
+    expect(observations).toHaveLength(1);
+    expect(observations[0].input).toEqual(writes[0].input);
+    expect(calls.filter(row=>row.action==='list')).toHaveLength(0);
     expect(writes[0].input).toEqual({ categoryId: lastCategory, startsOn: '2027-01-01', endsOn: '2027-01-30',
       operationId: expect.stringMatching(/^[0-9a-f-]{36}$/) });
-    const detail = await review.getByRole('link', { name: 'View leave request' }).getAttribute('href');
+    const detail = await review.getByRole('link', { name: 'View exact observed request' }).getAttribute('href');
     expect(detail).not.toContain(lastCategory);
     expect(detail).not.toContain('2027-01-01');
     const response = await page.goto(detail!);
