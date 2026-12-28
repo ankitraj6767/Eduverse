@@ -1,9 +1,9 @@
 {
   "version": 1,
   "lane": "flutter",
-  "base": "627c99ff20376e3f82f154b087c2db4e398c2c22",
-  "candidate": "915021e68040dbcadabc61759ada3f66c1ccebcb",
-  "tree": "c4a5ee401e4030bf2fd4c09cc833a7cd03d16ab2",
+  "base": "1b6e5584382f66c404f9a639cc36869d4475a88b",
+  "candidate": "4070a27bac5b52a004263aa449bd0a650792e4d3",
+  "tree": "e07a90330af7b7a8502dff89273ce5da8252267a",
   "paths": [
     "apps/mobile/lib/features/workspace/data/school_setup_review.dart",
     "apps/mobile/lib/features/workspace/presentation/school_setup_review_view.dart",
