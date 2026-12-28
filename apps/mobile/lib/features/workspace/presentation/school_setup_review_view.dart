@@ -71,7 +71,8 @@ class _SchoolSetupReviewState extends State<_SchoolSetupReviewView>{
     try{
       final review=await _runtime.directory.readSchoolSetupYear(_school,_lease!,year,cancel:request,
         expectedInstitutionProfile:_snapshot?.institutionProfile.value,
-        expectedAcademicPrograms:_snapshot?.academicPrograms.value);
+        expectedAcademicPrograms:_snapshot?.academicPrograms.value,
+        expectedAdmissions:_snapshot?.admissions.value);
       if(!_owns(request))return;
       setState((){_yearReview=review;_pending=null;});
     }catch(_){if(_owns(request))setState(_retire);}
@@ -200,7 +201,20 @@ class _SchoolSetupReviewState extends State<_SchoolSetupReviewView>{
           _link(SchoolSetupDestination.academicPrograms,'Open private Academic Programs draft'),
         const Text('Saved draft metadata does not verify public listing, accreditation, curriculum or delivery.'),
       ],
-      const Text('Not verified here: workflow configuration, communications or delivery, data imports, domain activation or overall readiness.'),
+      if(_school.permissions.contains('admissions.configure'))...[
+        const _Heading('Admissions configuration','Bounded saved catalogue counts only'),
+        _state(snapshot.admissions,(admissions)=>Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+          Text(admissions.pipelines==0?'No admissions pipelines were returned on the checked page.':
+            '${admissions.pipelines==100?'At least ':''}${admissions.pipelines} admissions ${admissions.pipelines==1?'pipeline':'pipelines'} recorded on the checked page.'),
+          Text(admissions.forms==0?'No configured admissions forms were returned on the checked page.':
+            '${admissions.forms==100?'At least ':''}${admissions.forms} configured admissions ${admissions.forms==1?'form':'forms'} recorded on the checked page.'),
+          Text('Intake enabled on ${admissions.enabledForms} of the ${admissions.forms} returned forms.'),
+          if(admissions.forms==100||admissions.pipelines==100)
+            const Text('Only the returned records were checked. More records may exist.'),
+        ])),
+        const Text('Saved intake settings do not verify public listing, application eligibility or applicant records.'),
+      ],
+      const Text('Not verified here: workflow definitions, communications or delivery, data imports, domain activation or overall readiness.'),
     ]);
   }
 }

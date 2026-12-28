@@ -15,7 +15,8 @@ const _year='c33f0baa-5d2d-4430-861a-e864231b1a95',_class='b12efd11-35a6-41ff-9c
 const _years='$_root/academic-years',_brand='$_root/branding',_modules='$_root/modules',
   _home='$_root/website/homepage',_campus='$_root/campuses',
   _fees='$_root/fee-plans',_grading='$_root/exam-grading-scales',_profile='$_root/institution-profile',
-  _programs='$_root/website/pages/academic-programs/draft';
+  _programs='$_root/website/pages/academic-programs/draft',
+  _pipelines='$_root/admission-pipelines',_forms='$_root/admission-forms';
 const _yearRow={'id':_year,'label':'Review year','startsOn':'2028-01-01','endsOn':'2028-12-31'};
 final _grants=['academics.manage','academics.read','schools.brand.configure','schools.modules.manage',
   'campuses.directory.manage','campuses.directory.read','website.homepage.draft'];
@@ -32,12 +33,20 @@ void main(){
   late bool profileEnabled,programsEnabled,programsNoStore,programsPeerGrant;
   late Map<String,Object?> programs;
   Completer<(int,Object?)>? heldPrograms;
-  late List<Map<String,Object?>> feeRows,gradeRows,moduleRows;
+  late List<Map<String,Object?>> feeRows,gradeRows,moduleRows,pipelineRows,formRows;
+  late int formsStatus;
+  late bool formsNoStore;
+  Completer<(int,Object?)>? heldForms;
   Completer<void>? laterStarted;
   setUp(()async{
     clock=now;grants=[..._grants];failedBrand=false;duplicateYear=false;loseCampus=false;heldBrand=null;heldModules=null;heldSubjects=null;laterStarted=null;
     heldGrading=null;heldProfile=null;profileEnabled=true;
     heldPrograms=null;programsEnabled=true;programsNoStore=true;programsPeerGrant=false;
+    heldForms=null;formsStatus=200;formsNoStore=true;
+    pipelineRows=[{'id':_class,'label':'Private pipeline definition','createdAt':'2028-01-01T09:00:00Z'}];
+    formRows=[{'id':_year,'pipelineId':_class,'formKey':'fictional-intake','title':'Private form definition',
+      'guidance':'Private setup wording','questions':[{'key':'sample','label':'Private question wording',
+        'required':true,'options':['Private choice one','Private choice two']}],'enabled':true,'revision':1}];
     programs={'revision':7,'draft':{'title':'Fictional private program review','blocks':[
       {'kind':'OVERVIEW','heading':'Private overview','body':'Fictional school overview'},
       {'kind':'PROGRAMS','heading':'Private programs','items':[{'title':'B.Tech','summary':'Fictional private program summary'}]},
@@ -87,6 +96,17 @@ void main(){
         if(heldPrograms!=null){laterStarted?.complete();return heldPrograms!.future;}
         return programsEnabled?(200,programs):(403,null);
       }
+      if(r.path==_pipelines){
+        expect(r.queryParameters,isEmpty);expect(r.followRedirects,isFalse);
+        expect(r.headers['Authorization'],'Bearer access-initial');expect(r.headers['Cache-Control'],'no-store');
+        return (200,pipelineRows);
+      }
+      if(r.path==_forms){
+        expect(r.queryParameters,isEmpty);expect(r.followRedirects,isFalse);
+        expect(r.headers['Authorization'],'Bearer access-initial');expect(r.headers['Cache-Control'],'no-store');
+        if(heldForms!=null){laterStarted?.complete();return heldForms!.future;}
+        return (formsStatus,formRows);
+      }
       if(r.path==_fees){
         expect(r.queryParameters,{'limit':25});
         return (200,feeRows);
@@ -106,7 +126,9 @@ void main(){
     });
     dio.httpClientAdapter=api;
     dio.interceptors.add(InterceptorsWrapper(onResponse:(r,h){
-      if(r.requestOptions.path!=_programs||programsNoStore)r.headers.set('Cache-Control','no-store');
+      if((r.requestOptions.path!=_programs||programsNoStore)&&(r.requestOptions.path!=_forms||formsNoStore)){
+        r.headers.set('Cache-Control','no-store');
+      }
       h.next(r);
     }));
     directory=SchoolDirectory(dio,session);
@@ -261,6 +283,72 @@ void main(){
     expect(api.requests.where((r)=>r.path==_fees),isEmpty);
     await directory.verifySchoolSetupDestination(member,lease,SchoolSetupDestination.grading,cancel:CancelToken());
     expect(api.requests.where((r)=>r.path==_grading),hasLength(1));
+  });
+
+  test('admissions counts require original setup and configure grants, only two exact catalogue reads',()async{
+    grants=['admissions.configure'];
+    expect(school().canOpenSchoolSetupReview,isFalse);
+    await expectLater(read(school()),failure(DirectoryFailureKind.signInRequired));
+    grants=['academics.manage','admissions.read'];
+    expect((await read(school())).admissions.state,SetupReviewState.noGrant);
+    expect(api.requests.where((r)=>r.path==_pipelines||r.path==_forms),isEmpty);
+    grants=['academics.manage','admissions.configure'];
+    final report=await read(school());
+    expect(report.admissions.value,(pipelines:1,forms:1,enabledForms:1));
+    expect(api.requests.where((r)=>r.path==_pipelines||r.path==_forms).map((r)=>r.path),[_pipelines,_forms]);
+    expect(api.requests.every((r)=>r.method=='GET'),isTrue);
+  });
+
+  test('saturated counts and malformed, partial or non-private catalogue never infer a completed setup',()async{
+    grants=['academics.manage','admissions.configure'];
+    String id(int n)=>'a9100000-0000-4000-8000-${n.toString().padLeft(12,'0')}';
+    final p=pipelineRows.single,f=formRows.single;
+    pipelineRows=[for(var i=1;i<=100;i++) {...p,'id':id(i)}];
+    formRows=[for(var i=1;i<=100;i++) {...f,'id':id(i+100),'formKey':'form-$i','enabled':i.isEven}];
+    expect((await read(school())).admissions.value,(pipelines:100,forms:100,enabledForms:50));
+    pipelineRows=[p];
+    for(final bad in <List<Map<String,Object?>>>[
+      [f,f],[{...f,'id':id(201),'formKey':'fictional-intake'},f],
+      [{...f,'questions':[{'key':'same','label':'Synthetic','required':true,'options':['A','A']}]}],
+      [{...f,'questions':List.filled(2,{'key':'same','label':'Synthetic','required':true,'options':['A','B']})}],
+      [{...f,'privateApplicant':'Never read'}],
+    ]){
+      formRows=bad;
+      final result=await read(school());
+      expect(result.admissions.state,SetupReviewState.unavailable);expect(result.admissions.value,isNull);
+    }
+    formRows=[f];
+    pipelineRows=[p,p];
+    final beforeForms=api.requests.where((r)=>r.path==_forms).length;
+    expect((await read(school())).admissions.value,isNull);
+    expect(api.requests.where((r)=>r.path==_forms),hasLength(beforeForms));
+    pipelineRows=[p];formsStatus=206;
+    expect((await read(school())).admissions.value,isNull);
+    formsStatus=200;formsNoStore=false;
+    expect((await read(school())).admissions.value,isNull);
+  });
+
+  test('held admissions catalogue loses grant without discarding unrelated setup evidence',()async{
+    grants=['academics.manage','schools.brand.configure','admissions.configure'];
+    heldForms=Completer<(int,Object?)>();laterStarted=Completer<void>();
+    final pending=read(school());
+    await laterStarted!.future;
+    grants.remove('admissions.configure');
+    heldForms!.complete((200,formRows));
+    final result=await pending;
+    expect(result.admissions.state,SetupReviewState.denied);
+    expect(result.admissions.value,isNull);
+    expect(result.brand.state,SetupReviewState.verified);
+  });
+
+  test('year selection refuses earlier retained admission counts when they change',()async{
+    grants=['academics.manage','academics.read','admissions.configure'];
+    final member=school(),snapshot=await read(member),lease=await session.access();
+    formRows=[{...formRows.single,'enabled':false}];
+    await expectLater(directory.readSchoolSetupYear(member,lease,snapshot.years.value!.single,
+      cancel:CancelToken(),expectedAdmissions:snapshot.admissions.value),
+      failure(DirectoryFailureKind.forbidden));
+    expect(api.requests.where((r)=>r.path==_forms),hasLength(2));
   });
 
   test('institution profile status has independent exact grant and native module proof without expanding opening gate',()async{
@@ -518,6 +606,73 @@ void main(){
     expect(api.requests.every((r)=>r.method=='GET'),isTrue);
     });
   }
+  testWidgets('admissions setup shows only capped configuration counts and no definitions',(tester)async{
+    grants=['academics.manage','admissions.configure'];
+    final p=pipelineRows.single;
+    pipelineRows=[for(var i=1;i<=100;i++) {...p,'id':'a9200000-0000-4000-8000-${i.toString().padLeft(12,'0')}'}];
+    await openReview(tester);
+    await tester.scrollUntilVisible(find.text('At least 100 admissions pipelines recorded on the checked page.'),150,
+      scrollable:find.byType(Scrollable).first,maxScrolls:150);
+    expect(find.text('At least 100 admissions pipelines recorded on the checked page.'),findsOneWidget);
+    expect(find.text('1 configured admissions form recorded on the checked page.'),findsOneWidget);
+    expect(find.text('Intake enabled on 1 of the 1 returned forms.'),findsOneWidget);
+    expect(find.text('Private pipeline definition'),findsNothing);expect(find.text('Private form definition'),findsNothing);
+    expect(find.text('Private question wording'),findsNothing);
+    expect(api.requests.where((r)=>r.path==_pipelines||r.path==_forms),hasLength(2));
+    expect(api.requests.every((r)=>r.method=='GET'),isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for(final loss in ['grant','counts']){
+    testWidgets('held year details retire admissions summary on $loss',(tester)async{
+      grants=['academics.manage','academics.read','admissions.configure'];
+      await openReview(tester);
+      await tester.scrollUntilVisible(find.text('Intake enabled on 1 of the 1 returned forms.'),150,
+        scrollable:find.byType(Scrollable).first,maxScrolls:150);
+      final year=find.text('Review year · 2028-01-01 to 2028-12-31').hitTestable();
+      await tester.scrollUntilVisible(year,-150,scrollable:find.byType(Scrollable).first,maxScrolls:150);
+      heldSubjects=Completer<(int,Object?)>();laterStarted=Completer<void>();
+      await tester.tap(year);
+      for(var i=0;i<100&&!laterStarted!.isCompleted;i++){await tester.pump(const Duration(milliseconds:10));}
+      expect(laterStarted!.isCompleted,isTrue);
+      expect(find.text('Intake enabled on 1 of the 1 returned forms.'),findsNothing);
+      if(loss=='grant'){grants.remove('admissions.configure');}
+      else{formRows=[{...formRows.single,'enabled':false}];}
+      heldSubjects!.complete((200,[{'id':_class,'code':'SCI','label':'Private subject'}]));
+      await tester.pumpAndSettle();
+      expect(find.text('School setup review unavailable'),findsOneWidget);
+      expect(find.text('Intake enabled on 1 of the 1 returned forms.'),findsNothing);
+      expect(api.requests.where((r)=>r.path==_forms),hasLength(loss=='grant'?1:2));
+      expect(api.requests.every((r)=>r.method=='GET'),isTrue);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  for(final loss in ['rotation','raw lock','expiry']){
+    testWidgets('held admissions response never returns private summary after $loss',(tester)async{
+      grants=['academics.manage','admissions.configure'];
+      heldForms=Completer<(int,Object?)>();laterStarted=Completer<void>();
+      await tester.pumpWidget(ProviderScope(overrides:[workspaceProvider.overrideWithValue(WorkspaceRuntime(session,directory))],
+        child:const EduverseApp(initialLocation:'/workspace')));
+      await tester.pumpAndSettle();await tap(tester,'Oak Grove');
+      final target=find.text('Review school setup').hitTestable();
+      await tester.scrollUntilVisible(target,150,scrollable:find.byType(Scrollable).first,maxScrolls:150);
+      await tester.tap(target);
+      for(var i=0;i<100&&!laterStarted!.isCompleted;i++){await tester.pump(const Duration(milliseconds:10));}
+      expect(laterStarted!.isCompleted,isTrue);
+      if(loss=='rotation'){final lease=await session.access();await session.access(rejected:lease);}
+      else if(loss=='raw lock'){session.suspendProtectedReads();}
+      else{clock=now.add(const Duration(days:1));await tester.pump(const Duration(milliseconds:300));clock=now;}
+      heldForms!.complete((200,formRows));
+      await tester.pumpAndSettle();
+      expect(find.text('Intake enabled on 1 of the 1 returned forms.'),findsNothing);
+      expect(find.text('Private form definition'),findsNothing);
+      expect(api.requests.where((r)=>r.path==_forms),hasLength(1));
+      expect(api.requests.every((r)=>r.method=='GET'),isTrue);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   testWidgets('Programs setup displays only saved draft metadata and opens existing private editor',(tester)async{
     grants=['academics.manage','website.pages.draft'];
     await openReview(tester);

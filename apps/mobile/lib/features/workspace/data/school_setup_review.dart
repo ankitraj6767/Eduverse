@@ -19,6 +19,7 @@ typedef SetupHomepageReview=({bool hasDraft,int draftCount,int publishedCount,bo
 typedef SetupCampusReview=({bool active,bool more,int returned});
 typedef SetupConfigurationCount=({int count,bool more});
 typedef SetupProgramsReview=({int revision,int blockCount});
+typedef SetupAdmissionsReview=({int pipelines,int forms,int enabledForms});
 typedef SchoolSetupReviewSnapshot=({
   SetupReviewEvidence<List<AcademicYear>> years,
   SetupReviewEvidence<SetupBrandReview> brand,
@@ -29,6 +30,7 @@ typedef SchoolSetupReviewSnapshot=({
   SetupReviewEvidence<SetupConfigurationCount> grading,
   SetupReviewEvidence<bool> institutionProfile,
   SetupReviewEvidence<SetupProgramsReview> academicPrograms,
+  SetupReviewEvidence<SetupAdmissionsReview> admissions,
 });
 typedef SetupYearReview=({
   SetupReviewEvidence<int> terms,SetupReviewEvidence<int> classes,SetupReviewEvidence<int> subjects,
@@ -186,6 +188,107 @@ extension SchoolSetupReviewDirectory on SchoolDirectory{
       return (revision:draft.revision,blockCount:draft.blocks.length);
     });
   }
+  // Only existing private configuration catalogues, never applicant records.
+  // Retain counts under the original bearer; discard all definition content.
+  Future<SetupAdmissionsReview> _setupAdmissions(
+    SchoolMembership school,AccessLease lease,CancelToken cancel
+  )async{
+    return _withStaffFollowupTransport(cancel,(request)async{
+      void current(){
+        _setupCurrent(school,lease,cancel);
+        if(request.isCancelled)throw _signedOut;
+      }
+      final unregister=_session.registerAccessCleanup(lease,request.cancel);
+      Future<String> read(String suffix,int bound)async{
+        ResponseBody? remaining;
+        try{
+          current();
+          final reply=await _dio.get<ResponseBody>('/api/v1/schools/${_comparisonId(school.id)}/$suffix',
+            cancelToken:request,options:Options(responseType:ResponseType.stream,followRedirects:false,
+              receiveDataWhenStatusError:false,validateStatus:(status)=>status==200,
+              headers:{'Authorization':'Bearer ${lease.token}','Accept':'application/json','Cache-Control':'no-store'}));
+          remaining=reply.data;
+          current();
+          final body=remaining,envelope=_classCreationEnvelope(reply.headers,bound);
+          if(body==null||reply.statusCode!=200)throw _invalid;
+          remaining=null;
+          final raw=await readBoundedUtf8Body(body.stream,maxBytes:bound,ensureCurrent:current,
+            abort:request.cancel,cancellation:request.whenCancel);
+          if(envelope.identity&&envelope.length!=null&&utf8.encode(raw).length!=envelope.length)throw _invalid;
+          current();return raw;
+        }on DioException catch(error){
+          current();
+          throw switch(error.response?.statusCode){
+            401=>_signedOut,403||404=>_forbidden,_=>_unavailable,
+          };
+        }finally{
+          if(remaining case final body?){
+            if(!request.isCancelled)request.cancel();
+            unawaited(_detachClassNoticeCreationBody(body));
+          }
+        }
+      }
+      Future<SetupAdmissionsReview> counts()async{
+        final pipeline=_PipelineWire(await read('admission-pipelines',_pipelineWireLimit));
+        final seenIds=<String>{};
+        final pipelines=pipeline._array(100,(){
+          final row=pipeline._object({'id':pipeline._string,'label':pipeline._string,'createdAt':pipeline._string});
+          final id=_id(row);
+          if(row['id']!=_comparisonId(id)||!seenIds.add(id))throw _invalid;
+          _field(row,'label',100);_directoryInstant(row,'createdAt');
+          return 1;
+        }).length;
+        pipeline._end();
+        // Capped lists do not prove cross-record integrity or absence.
+        final formsWire=_PipelineWire(await read('admission-forms',4*1024*1024));
+        final formIds=<String>{},formKeys=<String>{};
+        final formKey=RegExp(r'^[a-z0-9]+(?:-[a-z0-9]+)*$'),questionKey=RegExp(r'^[a-z][a-z0-9-]{0,23}$');
+        var enabled=0;
+        final forms=formsWire._array(100,(){
+          final questions=<String>{};
+          final row=formsWire._object({
+            'id':formsWire._string,'pipelineId':formsWire._string,'formKey':formsWire._string,
+            'title':formsWire._string,'guidance':(){
+              if(formsWire._string().length>600)throw _invalid;return null;
+            },
+            'questions':()=>formsWire._array(8,(){
+              final options=<String>{};
+              final question=formsWire._object({
+                'key':formsWire._string,'label':formsWire._string,'required':formsWire._bool,
+                'options':()=>formsWire._array(10,(){
+                  final option=formsWire._string();
+                  if(option.trim().isEmpty||option.length>60||!options.add(option.trim()))throw _invalid;
+                  return 1;
+                }).length,
+              });
+              final key=question['key'] as String;
+              _field(question,'label',100);
+              if(questionKey.stringMatch(key)!=key||!questions.add(key)||(question['options'] as int)<2)throw _invalid;
+              return 1;
+            }).length,
+            'enabled':formsWire._bool,'revision':formsWire._formRevision,
+          });
+          final id=_id(row),pipelineId=_id(row,'pipelineId'),key=_field(row,'formKey',48);
+          _field(row,'title',100);
+          if(row['id']!=_comparisonId(id)||row['pipelineId']!=_comparisonId(pipelineId)||
+            !formIds.add(id)||formKey.stringMatch(key)!=key||!formKeys.add(key)){
+            throw _invalid;
+          }
+          if(row['enabled']==true)enabled++;
+          return 1;
+        }).length;
+        formsWire._end();current();
+        return (pipelines:pipelines,forms:forms,enabledForms:enabled);
+      }
+      try{
+        return await Future.any<SetupAdmissionsReview>([
+          counts(),request.whenCancel.then<SetupAdmissionsReview>((_)=>throw _unavailable),
+        ]).timeout(const Duration(seconds:30),onTimeout:(){request.cancel();throw _unavailable;});
+      }finally{
+        unregister();if(!request.isCancelled)request.cancel();
+      }
+    });
+  }
   Future<SchoolSetupReviewSnapshot> readSchoolSetupReview(SchoolMembership school,AccessLease lease,
       {required CancelToken cancel})async{
     await _setupMember(school,lease,cancel);
@@ -247,6 +350,8 @@ extension SchoolSetupReviewDirectory on SchoolDirectory{
       _setupInstitutionProfile(school,lease,cancel));
     final academicPrograms=await _setupEvidence(school,lease,cancel,{'website.pages.draft'},()=>
       _setupAcademicPrograms(school,lease,cancel));
+    final admissions=await _setupEvidence(school,lease,cancel,{'admissions.configure'},()=>
+      _setupAdmissions(school,lease,cancel));
     final current=await _setupMember(school,lease,cancel);
     SetupReviewEvidence<T> retain<T>(SetupReviewEvidence<T> evidence,Set<String> grants){
       if((evidence.state==SetupReviewState.verified||evidence.state==SetupReviewState.disabled)&&
@@ -262,10 +367,12 @@ extension SchoolSetupReviewDirectory on SchoolDirectory{
       fees:retain(fees,fees.state==SetupReviewState.disabled?{'schools.modules.manage'}:{'fees.manage'}),
       grading:retain(grading,grading.state==SetupReviewState.disabled?{'schools.modules.manage'}:{'exams.manage'}),
       institutionProfile:retain(institutionProfile,{'schools.profile.configure'}),
-      academicPrograms:retain(academicPrograms,{'website.pages.draft'}));
+      academicPrograms:retain(academicPrograms,{'website.pages.draft'}),
+      admissions:retain(admissions,{'admissions.configure'}));
   }
   Future<SetupYearReview> readSchoolSetupYear(SchoolMembership school,AccessLease lease,AcademicYear year,
-      {required CancelToken cancel,bool? expectedInstitutionProfile,SetupProgramsReview? expectedAcademicPrograms})async{
+      {required CancelToken cancel,bool? expectedInstitutionProfile,SetupProgramsReview? expectedAcademicPrograms,
+      SetupAdmissionsReview? expectedAdmissions})async{
     const grant={'academics.read'};
     if(year._schoolId!=school.id||year._discoveryScope!=_academicDiscoveryScope(school))throw _forbidden;
     Future<SetupReviewEvidence<int>> count(String suffix,Set<String> fields,int limit,
@@ -303,6 +410,11 @@ extension SchoolSetupReviewDirectory on SchoolDirectory{
         throw _forbidden;
       }
     }
+    if(expectedAdmissions!=null){
+      final admissions=await _setupEvidence(school,lease,cancel,{'admissions.configure'},()=>
+        _setupAdmissions(school,lease,cancel));
+      if(admissions.state!=SetupReviewState.verified||admissions.value!=expectedAdmissions)throw _forbidden;
+    }
     final current=await _setupMember(school,lease,cancel);
     // Selecting a year temporarily leaves all earlier snapshot sections
     // retained by the owner. Do not restore them after another awaited read
@@ -310,7 +422,7 @@ extension SchoolSetupReviewDirectory on SchoolDirectory{
     // cannot substitute for a revoked one or upgrade earlier evidence.
     const snapshotGrants={
       ..._setupOpenGrants,'academics.read','campuses.directory.read',
-      'fees.manage','exams.manage','schools.profile.configure','website.pages.draft',
+      'fees.manage','exams.manage','schools.profile.configure','website.pages.draft','admissions.configure',
     };
     if(!_setupSharedGrant(school,current,grant)||
         school.permissions.any((g)=>snapshotGrants.contains(g)&&!current.permissions.contains(g))){
