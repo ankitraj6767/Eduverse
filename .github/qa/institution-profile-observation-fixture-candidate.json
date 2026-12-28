@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "base": "399471344da0bbead29c133d5394cf15ae270a72",
+  "candidate": "ed4fb678e8240fb4de52fb090c72baa394a4267c",
+  "tree": "3afcda51cc286681438a9262341d2c78ab686bbd",
+  "paths": [
+    "apps/web/app/workspace/[schoolId]/institution-profile/actions.ts",
+    "apps/web/app/workspace/[schoolId]/institution-profile/form.tsx",
+    "apps/web/e2e/fixture.mjs",
+    "apps/web/e2e/institution-profile-observation-fixture.mjs",
+    "apps/web/e2e/institution-profile-observation.spec.ts",
+    "apps/web/lib/institution-profile-contracts.ts",
+    "apps/web/test/institution-profile.test.ts"
+  ]
+}
