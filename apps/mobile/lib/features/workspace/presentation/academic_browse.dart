@@ -34,6 +34,7 @@ class _SchoolTools extends StatelessWidget {
     required this.learning,
     required this.transport,
     required this.managerTransportArchive,
+    required this.transportRouteDraftCreation,
     required this.assignedTransportRoutes,
     required this.assignedTripClosure,
     required this.campusCatalogue,
@@ -118,6 +119,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback learning;
   final VoidCallback transport;
   final VoidCallback managerTransportArchive;
+  final VoidCallback transportRouteDraftCreation;
   final VoidCallback assignedTransportRoutes;
   final VoidCallback assignedTripClosure;
   final VoidCallback campusCatalogue;
@@ -729,6 +731,9 @@ class _SchoolTools extends StatelessWidget {
           allowed: true,
           open: staffFollowups,
         ),
+      if (school.canCreateTransportRouteDraft)
+        _tool(icon: Icons.route_outlined, label: 'Create private transport route draft',
+          description: 'Review one empty route code and label only.', allowed: true, open: transportRouteDraftCreation),
       if (school.canReadManagerTransportArchive)
         _tool(
           icon: Icons.route_outlined,

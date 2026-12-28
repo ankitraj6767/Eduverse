@@ -137,6 +137,7 @@ part 'reviewed_library_title_creation_view.dart';
 part 'member_library_dashboard_tile.dart';
 part 'member_transport_view.dart';
 part 'assigned_transport_routes_view.dart';
+part 'reviewed_transport_route_draft_creation_view.dart';
 part 'transport_issue_receipt_view.dart';
 part 'reviewed_transport_issue_view.dart';
 part 'assigned_trip_closure_view.dart';
@@ -256,6 +257,7 @@ enum _WorkspaceArea {
   learning,
   transport,
   managerTransportArchive,
+  transportRouteDraftCreation,
   assignedTransportRoutes,
   assignedTripClosure,
   campusCatalogue,
@@ -1352,6 +1354,9 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   school: school,
                   runtime: widget.runtime,
                 ),
+                _WorkspaceArea.transportRouteDraftCreation => _TransportRouteDraftCreationGate(
+                  key: ObjectKey(school), school: school, runtime: widget.runtime, close: back,
+                ),
                 _WorkspaceArea.managerTransportArchive =>
                   _ManagerTransportArchiveView(
                     key: _managerTransportArchive,
@@ -1890,6 +1895,12 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   },
                   transport: () =>
                       setState(() => _area = _WorkspaceArea.transport),
+                  transportRouteDraftCreation: () {
+                    if (identical(_school,school)&&_area==null&&!_showInvite&&
+                        school.canCreateTransportRouteDraft&&session.phase==SessionPhase.signedIn&&!session.protectedReadsSuspended) {
+                      setState(()=>_area=_WorkspaceArea.transportRouteDraftCreation);
+                    }
+                  },
                   managerTransportArchive: () => setState(
                     () => _area = _WorkspaceArea.managerTransportArchive,
                   ),
