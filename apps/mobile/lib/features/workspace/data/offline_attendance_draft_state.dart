@@ -444,9 +444,10 @@ final class OfflineAttendanceDraftState {
   }
 
   /// Obtain the exact payload at the current send/verify boundary. Only the
-  /// first eligible send read returns it; subsequent reads can observe loss
-  /// of context but cannot yield another write payload. This cannot prevent
-  /// replay of bytes an adapter already holds or attest a real dispatch.
+  /// first eligible read of either command returns it. Verification attempts
+  /// require a new explicit proof for another handoff. Subsequent reads still
+  /// observe loss of context but yield no payload. This cannot prevent replay
+  /// of bytes an adapter already holds or attest a real dispatch.
   OfflineAttendancePayload? payloadForCommand(
     OfflineAttendanceContext context,
     OfflineAttendanceCommand command,
@@ -458,7 +459,8 @@ final class OfflineAttendanceDraftState {
       return null;
     }
     final payload = _currentPayload(context, command._proofStartedAt);
-    if (payload != null) command._payloadIssued = true;
+    if (payload == null || command._payloadIssued) return null;
+    command._payloadIssued = true;
     return payload;
   }
 

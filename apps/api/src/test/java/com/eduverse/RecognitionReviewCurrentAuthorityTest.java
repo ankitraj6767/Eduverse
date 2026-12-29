@@ -163,6 +163,63 @@ class RecognitionReviewCurrentAuthorityTest {
         }
     }
 
+    @Test void draftOnlyAuthorityKeepsExactReceiptAndIndependentReadGrant()throws Exception{
+        var f=fixture(true);var foreign=fixture(true);var peerBefore=snapshot(foreign);
+        try(var c=db()){
+            exec(c,"delete from role_permission where school_id=? and role_id in (select role_id from membership_role where school_id=? and subject=?) and permission in ('recognition.records.read','recognition.review')",f.school(),f.school(),AUTHOR);
+        }
+        mvc.perform(get(f.root()+"/draft-context").with(jwt().jwt(j->j.subject(AUTHOR))))
+            .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(jsonPath("$.placements.length()").value(1)).andExpect(jsonPath("$.placements[0].academicYearId").value(YEAR.toString()));
+        var reply=draft(f).andExpect(status().isCreated()).andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(jsonPath("$.length()").value(3)).andExpect(jsonPath("$.state").value("DRAFT"))
+            .andExpect(jsonPath("$.revision").value(0)).andReturn().getResponse();
+        UUID record=UUID.fromString(json.readTree(reply.getContentAsByteArray()).get("id").asText());
+        assertThat(record.version()).isEqualTo(4);
+        mvc.perform(get(f.root()+"/"+record).with(jwt().jwt(j->j.subject(AUTHOR))))
+            .andExpect(status().isForbidden());
+        try(var c=db()){
+            assertThat(count(c,"select count(*) from school_student_honour where school_id=? and student_id=? and id=? and author_subject=? and academic_year_id=? and class_id=? and state='DRAFT' and revision=0 and released_on is null",
+                f.school(),STUDENT,record,AUTHOR,YEAR,CLASS)).isOne();
+            assertThat(count(c,"select count(*) from audit_event where school_id=? and resource_id=? and actor_subject=? and action='recognition.record.drafted'",
+                f.school(),record,AUTHOR)).isOne();
+        }
+        assertThat(snapshot(foreign)).isEqualTo(peerBefore);
+    }
+
+    @Test void draftAuditCompletionRetainsOnlyCurrentDraftAuthorityAndPlacement()throws Exception{
+        for(String mode:List.of("draft","membership","module","placement")){
+            var f=fixture(true);var foreign=fixture(true);var before=snapshot(f);var peerBefore=snapshot(foreign);
+            try(var blocker=db();var observer=db();var pool=Executors.newSingleThreadExecutor()){
+                blocker.setAutoCommit(false);long pid=count(blocker,"select pg_backend_pid()");
+                exec(blocker,"lock table audit_event in access exclusive mode");
+                var pending=pool.submit(()->draft(f).andReturn().getResponse());
+                try{
+                    await(observer,pid,pending,"insert into audit_event");
+                    switch(mode){
+                        case "draft"->exec(blocker,"delete from role_permission where school_id=? and role_id in (select role_id from membership_role where school_id=? and subject=?) and permission='recognition.draft'",f.school(),f.school(),AUTHOR);
+                        case "membership"->exec(blocker,"update school_membership set active=false where school_id=? and subject=?",f.school(),AUTHOR);
+                        case "module"->exec(blocker,"update school_module_setting set enabled=false where school_id=? and module_key='recognition'",f.school());
+                        case "placement"->move(blocker,f);
+                        default->throw new AssertionError();
+                    }
+                    blocker.commit();
+                }finally{blocker.rollback();}
+                var reply=pending.get(30,TimeUnit.SECONDS);
+                assertThat(reply.getStatus()).as(mode).isEqualTo(mode.equals("placement")?409:403);
+                assertThat(reply.getHeader("Cache-Control")).contains("no-store");
+                assertThat(reply.getContentAsString()).doesNotContain(TITLE,"\"state\":\"DRAFT\"");
+            }
+            assertThat(snapshot(f)).as(mode).isEqualTo(before);
+            assertThat(snapshot(foreign)).isEqualTo(peerBefore);
+        }
+    }
+
+    private ResultActions draft(Fixture f)throws Exception{
+        return mvc.perform(post(f.root()).with(jwt().jwt(j->j.subject(AUTHOR))).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"academicYearId\":\""+YEAR+"\",\"kind\":\"ACADEMIC\",\"title\":\""+TITLE+"\"}"));
+    }
+
     private Fixture fixture(boolean review)throws Exception{
         UUID school=UUID.randomUUID(),authorRole=UUID.randomUUID(),reviewerRole=UUID.randomUUID();
         try(var c=db()){
