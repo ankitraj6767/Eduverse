@@ -15,6 +15,7 @@ class _StaffExamScheduleView extends StatefulWidget {
 }
 class _StaffExamScheduleViewState extends State<_StaffExamScheduleView> {
   StaffExamScheduleEntry? _selected;
+  StaffExamScheduleEntry? _markPolicySelection;
   bool _creating=false;
   int _refresh = 0;
   SchoolMembership get school => widget.school;
@@ -25,8 +26,8 @@ class _StaffExamScheduleViewState extends State<_StaffExamScheduleView> {
     runtime.session.addListener(_privacy);
   }
   void _privacy() {
-    if ((_selected != null || _creating) && (runtime.session.phase != SessionPhase.signedIn || runtime.session.protectedReadsSuspended)) {
-      setState(() { _selected = null; _creating=false; _refresh++; });
+    if ((_selected != null || _markPolicySelection!=null || _creating) && (runtime.session.phase != SessionPhase.signedIn || runtime.session.protectedReadsSuspended)) {
+      setState(() { _selected = null; _markPolicySelection=null; _creating=false; _refresh++; });
     }
   }
   @override
@@ -38,6 +39,7 @@ class _StaffExamScheduleViewState extends State<_StaffExamScheduleView> {
     }
     if (!identical(oldWidget.school, school) || !identical(oldWidget.runtime, runtime)) {
       _selected = null;
+      _markPolicySelection=null;
       _creating=false;
       _refresh++;
     }
@@ -46,12 +48,17 @@ class _StaffExamScheduleViewState extends State<_StaffExamScheduleView> {
   void dispose() {
     runtime.session.removeListener(_privacy);
     _selected = null;
+    _markPolicySelection=null;
     _creating=false;
     super.dispose();
   }
   @override
   Widget build(BuildContext context) {
-    final selected = _selected;
+    final selected = _selected,markPolicy=_markPolicySelection;
+    if(markPolicy!=null){
+      return _StaffExamMarkPolicyPane(school:school,runtime:runtime,selected:markPolicy,
+        close:()=>setState(()=>_markPolicySelection=null));
+    }
     if (_creating && school.canReviewManualExamDraft) {
       return _ReviewedManualExamDraftView(
         key:ValueKey(('manual-exam-draft',school,runtime,runtime.session.generation,runtime.session.protectedReadEpoch)),
@@ -122,6 +129,9 @@ class _StaffExamScheduleViewState extends State<_StaffExamScheduleView> {
                 Text(date),
                 Text('${row.startsAt} to ${row.endsAt}'),
                 if (row.room case final room?) Text('Room: $room'),
+                if(runtime.directory.canCheckStaffExamMarkPolicy(school,row))
+                  OutlinedButton(onPressed:()=>setState(()=>_markPolicySelection=row),
+                    child:const Text('Check exact exam mark policy')),
                 if (runtime.directory.canReviewExamState(school, row))
                   OutlinedButton(onPressed: () => setState(() => _selected = row), child: const Text('Review exact exam state change')),
               ],
@@ -250,6 +260,82 @@ class _ReviewedExamStatePaneState extends State<_ReviewedExamStatePane> {
       ] else if (_unavailable)
         const Text('The exact native examination session and current authority could not be verified. No state change was sent.'),
       OutlinedButton(onPressed: widget.close, child: const Text('Back to refreshed exam schedule')),
+    ]);
+  }
+}
+
+
+class _StaffExamMarkPolicyPane extends StatefulWidget{
+  const _StaffExamMarkPolicyPane({required this.school,required this.runtime,required this.selected,required this.close});
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+  final StaffExamScheduleEntry selected;
+  final VoidCallback close;
+  @override
+  State<_StaffExamMarkPolicyPane> createState()=>_StaffExamMarkPolicyPaneState();
+}
+
+class _StaffExamMarkPolicyPaneState extends State<_StaffExamMarkPolicyPane>{
+  late final _school=widget.school,_runtime=widget.runtime,_selected=widget.selected,_session=_runtime.session;
+  late final _generation=_session.generation,_epoch=_session.protectedReadEpoch;
+  AccessLease? _lease;
+  CancelToken? _request;
+  Timer? _expiry;
+  VoidCallback? _cleanup;
+  StaffExamMarkPolicyMetadata? _metadata;
+  bool _retired=false,_failed=false;
+  bool get _scope=>mounted&&!_retired&&identical(widget.school,_school)&&identical(widget.runtime,_runtime)&&
+    identical(widget.selected,_selected)&&_session.generation==_generation&&_session.protectedReadEpoch==_epoch&&
+    _runtime.directory.canCheckStaffExamMarkPolicy(_school,_selected);
+  bool get _current=>_scope&&(_lease==null||_session.isCurrentBearer(_lease!));
+  void _retire(){
+    _retired=true;_request?.cancel();_request=null;_metadata=null;_lease=null;
+    _expiry?.cancel();_expiry=null;_cleanup?.call();_cleanup=null;_failed=false;
+  }
+  void _privacy(){if(mounted&&!_retired&&!_current){setState(_retire);}}
+  @override
+  void initState(){super.initState();_session.addListener(_privacy);}
+  @override
+  void didUpdateWidget(covariant _StaffExamMarkPolicyPane oldWidget){
+    super.didUpdateWidget(oldWidget);if(!_current){_retire();}
+  }
+  @override
+  void dispose(){_session.removeListener(_privacy);_retire();super.dispose();}
+  Future<void> _check()async{
+    if(!_current||_request!=null||_metadata!=null||_failed)return;
+    final request=CancelToken();setState(()=>_request=request);
+    StaffExamMarkPolicyMetadata? metadata;
+    try{
+      final lease=await _session.access();
+      if(!_scope||request.isCancelled||!_session.isCurrentBearer(lease)){throw const NoWorkspaceSession();}
+      _cleanup=_session.registerAccessCleanup(lease,(){if(mounted&&!_retired){setState(_retire);}});
+      _lease=lease;_expiry=Timer.periodic(const Duration(milliseconds:250),(_)=>_privacy());
+      metadata=await _runtime.directory.checkStaffExamMarkPolicy(_school,_selected,lease,cancel:request);
+    }catch(_){/* No private metadata on any incomplete or denied proof. */}
+    if(!_current||!identical(_request,request)||request.isCancelled)return;
+    setState((){
+      _request=null;_metadata=metadata;_failed=metadata==null;
+      if(_failed){_cleanup?.call();_cleanup=null;_lease=null;_expiry?.cancel();_expiry=null;}
+    });
+  }
+  @override
+  Widget build(BuildContext context){
+    if(!_current&&!_retired){_retire();}
+    final metadata=_metadata;
+    return ListView(padding:const EdgeInsets.all(16),children:[
+      const _Heading('Exact examination mark policy','Private metadata only'),
+      if(_retired)const Text('Current private access is no longer verified. Return to the exam schedule.')
+      else if(_failed)const Text('Exact current session metadata could not be verified. Return to the exam schedule.')
+      else if(_request!=null)const LinearProgressIndicator(semanticsLabel:'Checking exact examination mark policy')
+      else if(metadata==null)
+        FilledButton(onPressed:_check,child:const Text('Verify this exact session policy'))
+      else ...[
+        Text(_selected.title),
+        Text(metadata.maximum==null?'No maximum points policy is configured for this exact session.':
+          'Configured maximum: ${metadata.maximum} points'),
+        const Text('This check does not read marks or learner rosters, grant access, or change an examination.'),
+      ],
+      TextButton(onPressed:(){_retire();widget.close();},child:const Text('Return to exam schedule')),
     ]);
   }
 }
