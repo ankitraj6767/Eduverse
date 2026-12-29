@@ -374,6 +374,76 @@ void main() {
   );
 
   test(
+    'held verification from a rotated bearer cannot confirm; fresh check can',
+    () async {
+      final held = Completer<(int, Object?)>();
+      final started = Completer<void>();
+      var attempts = 0;
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == _reviewed) return (503, null);
+        if (r.path == _verify) {
+          if (++attempts == 1) {
+            started.complete();
+            return held.future;
+          }
+        }
+        return _standard(r);
+      });
+      final (assigned, access) = await enter(adapter);
+      final pending = await sendUnknown(
+        assigned,
+        await planFor(assigned, access),
+      );
+      final oldBearer = await session.access();
+      final caller = CancelToken();
+      final first = directory.verifyReviewedAttendance(
+        school,
+        assigned,
+        pending,
+        cancel: caller,
+      );
+      final rejected = expectLater(
+        first,
+        failure(DirectoryFailureKind.unavailable),
+      );
+      await started.future;
+      final oldRead = adapter.requests.last;
+      final fresh = await session.access(rejected: oldBearer);
+      expect(session.isCurrentBearer(oldBearer), isFalse);
+      expect(session.isCurrentBearer(fresh), isTrue);
+      held.complete((200, {'receipt': _receipt(oldRead)}));
+      await rejected;
+      expect(caller.isCancelled, isFalse);
+      expect(attempts, 1);
+      final receipt = await directory.verifyReviewedAttendance(
+        school,
+        assigned,
+        pending,
+        cancel: CancelToken(),
+      );
+      expect(receipt?.appliedCount, 1);
+      final operations = adapter.requests
+          .where((r) => r.method != 'GET')
+          .toList();
+      expect(operations.map((r) => (r.method, r.path)), [
+        ('PUT', _reviewed),
+        ('POST', _verify),
+        ('POST', _verify),
+      ]);
+      expect(operations[1].data, operations[0].data);
+      expect(operations[2].data, operations[0].data);
+      expect(
+        operations[1].headers['Authorization'],
+        'Bearer ${oldBearer.token}',
+      );
+      expect(
+        operations[2].headers['Authorization'],
+        'Bearer ${fresh.token}',
+      );
+    },
+  );
+
+  test(
     'verification-only proof preserves exact reviewed correction revision',
     () async {
       final adapter = DirectoryAdapter(
