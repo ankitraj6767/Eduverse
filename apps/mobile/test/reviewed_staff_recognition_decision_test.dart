@@ -42,11 +42,12 @@ void main(){
   late List<String> currentGrants;
   late bool eligible,module,dropReceipt,lateLoss,pointUnavailable,wrongPoint,noChange;
   late String state;
+  late int pointStatus;
   Completer<(int,Object?)>? held;
   var writes=0;
   setUp(()async{
     clock=now;currentGrants=[...grants];eligible=true;module=true;dropReceipt=false;lateLoss=false;
-    pointUnavailable=false;wrongPoint=false;noChange=false;state='DRAFT';held=null;writes=0;
+    pointUnavailable=false;wrongPoint=false;noChange=false;state='DRAFT';pointStatus=200;held=null;writes=0;
     session=WorkspaceSession(FakeAuth()..onRefresh=(_)=>issued('rotated'),MemoryVault(),now:()=>clock);
     dio=Dio(BaseOptions(baseUrl:'https://api.example.test'));
     adapter=_WireAdapter((r)async{
@@ -62,7 +63,7 @@ void main(){
         return (200,{'canApprove':eligible&&state=='DRAFT','canDecline':eligible&&state=='DRAFT','canRelease':false,'canWithdraw':false});
       }
       if(r.path==point){
-        return writes>0&&pointUnavailable?(503,null):(200,row(state,name:writes>0&&wrongPoint?'Different title':title));
+        return writes>0&&pointUnavailable?(503,null):(pointStatus,row(state,name:writes>0&&wrongPoint?'Different title':title));
       }
       if(r.path=='$point/state'&&r.method=='PUT'){
         final data=r.data as Map<String,Object?>;
@@ -115,6 +116,12 @@ void main(){
         default:eligible=false;break;
       }
       expect(await submit(review),RecognitionReviewOutcome.notSent);expect(writes,0);
+      expect(review.record,isNull);expect(review.choice,isNull);expect(review.mayCheck,isFalse);
+      currentGrants=[...grants];module=true;eligible=true;
+      final before=adapter.requests.length;
+      expect(await submit(review),RecognitionReviewOutcome.notSent);
+      expect(await check(review),RecognitionReviewOutcome.uncertain);
+      expect(adapter.requests.length,before);
     });
   }
   test('duplicate grant or action keys are rejected before dispatch',()async{
@@ -154,8 +161,37 @@ void main(){
   test('late reviewer loss after private receipt cannot verify a saved outcome',()async{
     final review=await open();await prepare(review);lateLoss=true;
     expect(await submit(review),RecognitionReviewOutcome.uncertain);
+    expect(review.record,isNull);expect(review.choice,isNull);expect(review.mayCheck,isFalse);
+    currentGrants=[...grants];final before=adapter.requests.length;
     expect(await check(review),RecognitionReviewOutcome.uncertain);expect(writes,1);
+    expect(adapter.requests.length,before);
   });
+  test('authority denied while preparing permanently closes private reviewed recognition',()async{
+    final review=await open();module=false;
+    await expectLater(prepare(review),throwsA(isA<DirectoryFailure>()));
+    expect(review.record,isNull);expect(review.choice,isNull);expect(review.mayCheck,isFalse);
+    module=true;final before=adapter.requests.length;
+    await expectLater(prepare(review),throwsA(isA<DirectoryFailure>()));
+    expect(await submit(review),RecognitionReviewOutcome.notSent);
+    expect(adapter.requests.length,before);expect(writes,0);
+  });
+  for(final loss in ['grant','module','sign-in']){
+    test('known recognition readback explicit $loss denial scrubs and cannot revive',()async{
+      final review=await open();await prepare(review);pointUnavailable=true;
+      expect(await submit(review),RecognitionReviewOutcome.uncertain);expect(review.mayCheck,isTrue);
+      pointUnavailable=false;
+      if(loss=='grant'){currentGrants.remove(grants[2]);}
+      else if(loss=='module'){module=false;}
+      else{pointStatus=401;}
+      expect(await check(review),RecognitionReviewOutcome.uncertain);
+      expect(review.record,isNull);expect(review.choice,isNull);expect(review.mayCheck,isFalse);
+      currentGrants=[...grants];module=true;pointStatus=200;
+      final before=adapter.requests.length;
+      expect(await check(review),RecognitionReviewOutcome.uncertain);
+      expect(await submit(review),RecognitionReviewOutcome.notSent);
+      expect(adapter.requests.length,before);expect(writes,1);
+    });
+  }
   for(final rotate in [true,false]){
     test('held PUT raw or bearer loss clears reviewed record $rotate',()async{
       final review=await open();await prepare(review);held=Completer<(int,Object?)>();

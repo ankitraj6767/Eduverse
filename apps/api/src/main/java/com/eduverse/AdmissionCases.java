@@ -1,5 +1,7 @@
 package com.eduverse;
 
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
+import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
@@ -12,6 +14,7 @@ import java.util.List;
 import java.util.UUID;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.CacheControl;
@@ -62,9 +65,11 @@ class AdmissionCases {
             .contentType(MediaType.APPLICATION_PROBLEM_JSON).body(ProblemDetail.forStatus(status));
     }
     @PostMapping("/{id}/moves")
-    AdmissionCase move(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID id,
-            @Valid @RequestBody AdmissionMove body) {
-        return cases.move(SchoolDirectory.subject(jwt),school,id,body);
+    ResponseEntity<AdmissionCase> move(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID id,
+            @Valid @RequestBody AdmissionMove body,HttpServletResponse response) {
+        response.setHeader(HttpHeaders.CACHE_CONTROL,CacheControl.noStore().getHeaderValue());
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).contentType(MediaType.APPLICATION_JSON)
+            .body(cases.move(SchoolDirectory.subject(jwt),school,id,body));
     }
 }
 
@@ -72,6 +77,7 @@ record AdmissionCase(UUID id,UUID pipelineId,String reference,String applicantNa
 record NewAdmissionCase(@NotNull UUID pipelineId,@NotBlank @Pattern(regexp="^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$") String reference,
                         @NotBlank @Size(max=160) String applicantName) {}
 record AdmissionMove(@NotBlank @Pattern(regexp="^[a-z][a-z0-9-]{0,23}$") String targetStage,
+                     @JsonDeserialize(using=EnrollAdmission.RevisionToken.class)
                      @NotNull @Min(0) @Max(9007199254740990L) Long expectedRevision) {}
 record CaseHistory(long revision,String previousStage,String nextStage,OffsetDateTime occurredAt) {}
 
