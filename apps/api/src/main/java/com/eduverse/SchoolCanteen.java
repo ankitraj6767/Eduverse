@@ -280,17 +280,28 @@ class SchoolCanteenService {
         requireCategories(actor,school);
         return rows;
     }
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     CanteenCategoryReceipt createCategory(String actor,UUID school,String code,String label) {
         access(actor,school,CAT_MANAGE);
-        var category=tenant(db.sql("""
+        UUID id=UUID.randomUUID();
+        var result=tenant(db.sql("""
             insert into school_canteen_category(school_id,id,code,label) values(:school,:id,:code,:label)
             on conflict do nothing returning id,revision
-            """),school).param("id",UUID.randomUUID()).param("code",code).param("label",label)
-            .query(CanteenCategoryReceipt.class).optional().orElseThrow(SchoolCanteenService::conflict);
+            """),school).param("id",id).param("code",code).param("label",label)
+            .query(CanteenCategoryReceipt.class).optional();
         schools.require(actor,school,CAT_MANAGE);
-        audit(actor,school,category.id(),"canteen.category.created");
-        return category;
+        var saved=result.orElseThrow(SchoolCanteenService::conflict);
+        var receipt=new CanteenCategoryReceipt(id,0);
+        if(!receipt.equals(saved))throw conflict();
+        audit(actor,school,id,"canteen.category.created");
+        // Keep the original category-manager capability independent of menu
+        // reading or publishing, including after the audit and exact readback.
+        schools.require(actor,school,CAT_MANAGE);
+        var recorded=tenant(db.sql("select id,code,label,enabled,revision"+CATS+" and id=:category"),school)
+            .param("category",id).query(CanteenCategory.class).optional();
+        schools.require(actor,school,CAT_MANAGE);
+        if(recorded.isEmpty()||!new CanteenCategory(id,code,label,true,0).equals(recorded.get()))throw conflict();
+        return receipt;
     }
     @Transactional
     CanteenCategoryReceipt editCategory(String actor,UUID school,UUID category,String label,boolean enabled,long expected){

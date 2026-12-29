@@ -3,7 +3,7 @@ import {z} from 'zod';
 import {response} from './api';
 import {CANTEEN_PAGE,canteenCategory,canteenCategoryContext,canteenCategoryReceipt,canteenCategoryUpdate,canteenId,canteenMenu,
   canteenMenuActions,canteenMenuDraft,canteenMenuEdit,canteenMenuReceipt,canteenMenuTransition,canteenNewCategory,canteenScope,
-  canteenArchivedDisposition,canteenServingDay,canteenServingDate,canteenStaffCapability,type CanteenCategoryUpdate,type CanteenDraft,type CanteenEdit,type CanteenNewCategory,type CanteenScope,type CanteenTransition}
+  canteenArchivedDisposition,canteenServingDay,canteenServingDate,canteenStaffCapability,parseCanteenMenuPage,type CanteenCategoryUpdate,type CanteenDraft,type CanteenEdit,type CanteenNewCategory,type CanteenScope,type CanteenTransition}
   from './staff-canteen-contracts';
 
 const base=(school:string)=>'/api/v1/schools/'+canteenId.parse(school)+'/canteen';
@@ -59,8 +59,12 @@ export async function listCanteenMenus(token:string,scope:CanteenScope,after?:st
     void result.body?.cancel().catch(()=>{});
     throw new UnverifiedStaffCanteenMenuPage();
   }
-  const rows=z.array(canteenMenu).max(CANTEEN_PAGE+1).parse(await result.json());
-  checkOrder(rows,after);return rows;
+  let raw:unknown;
+  try{raw=await result.json();}
+  catch{throw new UnverifiedStaffCanteenMenuPage();}
+  const rows=parseCanteenMenuPage(raw,after);
+  if(rows===null)throw new UnverifiedStaffCanteenMenuPage();
+  return rows;
 }
 export async function readCanteenMenu(token:string,scope:CanteenScope,id:string){
   const res=await response(menu(scope,id),token);

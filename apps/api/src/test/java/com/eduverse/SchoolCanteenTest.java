@@ -216,6 +216,43 @@ class SchoolCanteenTest {
     }
 
     @Test
+    void categoryCreationReturnsExactReceiptWithIndependentManagerGrant()throws Exception{
+        UUID school=UUID.randomUUID(),peer=UUID.randomUUID();
+        String manager="canteen-category-exact-manager",reader="canteen-category-exact-reader";
+        for(UUID id:List.of(school,peer)){
+            try(var c=db();var statement=c.createStatement()){
+                statement.execute("insert into school(id,slug,display_name,brand_color,timezone,locale,public_enabled) values ('"+
+                    id+"','synthetic-canteen-category-"+id+"','Synthetic category school','#123456','UTC','en-IN',false)");
+                statement.execute("insert into school_module_setting(school_id,module_key,enabled,revision) values ('"+
+                    id+"','canteen',true,1)");
+                grant(statement,id,id.equals(school)?manager:manager+"-peer","canteen.categories.manage");
+                grant(statement,id,reader,"canteen.read");
+            }
+        }
+        String path="/api/v1/schools/"+school+"/canteen/categories";
+        String peerPath="/api/v1/schools/"+peer+"/canteen/categories";
+        act(post(path),reader,category("DENIED","Denied")).andExpect(status().isForbidden());
+        act(post(peerPath),manager,category("DENIED","Denied")).andExpect(status().isForbidden());
+        var saved=parse(act(post(path),manager,category(" meal_01 "," Lunch category "))
+            .andExpect(status().isCreated()).andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON)));
+        UUID id=UUID.fromString(saved.get("id").asText());
+        assertThat(id.version()).isEqualTo(4);
+        assertThat(saved).isEqualTo(json.createObjectNode().put("id",id.toString()).put("revision",0));
+        var categories=parse(act(get(path),manager,null).andExpect(status().isOk()));
+        assertThat(categories).isEqualTo(json.createArrayNode().add(json.createObjectNode()
+            .put("id",id.toString()).put("code","MEAL_01").put("label","Lunch category")
+            .put("enabled",true).put("revision",0)));
+        act(post(path),manager,category("MEAL_01","Duplicate")).andExpect(status().isConflict());
+        assertThat(count("select count(*) from school_canteen_category where school_id='"+school+"'")).isOne();
+        assertThat(count("select count(*) from school_canteen_category where school_id='"+peer+"'")).isZero();
+        assertThat(count("select count(*) from audit_event where school_id='"+school+"' and resource_id='"+id+
+            "' and actor_subject='"+manager+"' and action='canteen.category.created'")).isOne();
+        assertThat(count("select count(*) from audit_event where school_id='"+school+"'")).isOne();
+        assertThat(count("select count(*) from audit_event where school_id='"+peer+"'")).isZero();
+    }
+
+    @Test
     void rejectsLocalClockGapsAndRepeatedHours(){
         var ny=ZoneId.of("America/New_York");
         assertThatThrownBy(()->SchoolCanteenService.schedule(LocalDate.of(2030,3,10),LocalTime.of(2,30),LocalTime.of(4,0),ny))
