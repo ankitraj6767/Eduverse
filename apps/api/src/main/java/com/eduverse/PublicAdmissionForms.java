@@ -235,6 +235,46 @@ class PublicAdmissionFormService {
         return view(byId(school,id));
     }
 
+    @Transactional(isolation=Isolation.READ_COMMITTED)
+    ManagedAdmissionForm createReviewedDraft(String actor,UUID school,NewPublicForm input) {
+        input=ReviewedAdmissionFormDraftInput.exact(input);
+        manager(actor,school);
+        try { entry(school,input.pipelineId()); }
+        catch(ResponseStatusException absent){manager(actor,school);throw absent;}
+        manager(actor,school);
+        UUID id=UUID.randomUUID();
+        int inserted=db.sql("""
+            insert into public_admission_form(school_id,id,pipeline_id,form_key,title,guidance,questions,enabled,revision)
+            values(:school,:id,:pipeline,:key,:title,:guidance,cast(:questions as jsonb),false,0)
+            on conflict do nothing
+            """).param("school",school).param("id",id).param("pipeline",input.pipelineId()).param("key",input.formKey())
+            .param("title",input.title()).param("guidance",input.guidance()).param("questions",encode(input.questions())).update();
+        manager(actor,school);
+        if(inserted!=1)throw new ResponseStatusException(HttpStatus.CONFLICT);
+        audit(actor,school,id,"admissions.form.created");
+        manager(actor,school);
+        var saved=reviewedDraftPoint(actor,school,id);
+        var expected=new ManagedAdmissionForm(id,input.pipelineId(),input.formKey(),input.title(),input.guidance(),input.questions(),false,0);
+        if(!saved.equals(expected))throw new ResponseStatusException(HttpStatus.CONFLICT);
+        manager(actor,school);
+        return saved;
+    }
+
+    @Transactional(readOnly=true,isolation=Isolation.READ_COMMITTED)
+    ManagedAdmissionForm reviewedDraftPoint(String actor,UUID school,UUID id) {
+        manager(actor,school);
+        var found=db.sql(SELECT+" and id=:id and not enabled and revision=0")
+            .param("school",school).param("id",id).query(StoredAdmissionForm.class).optional();
+        manager(actor,school);
+        var row=found.orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
+        var result=view(row);
+        try{
+            ReviewedAdmissionFormDraftInput.exact(new NewPublicForm(result.pipelineId(),result.formKey(),result.title(),result.guidance(),result.questions()));
+        }catch(ResponseStatusException invalid){throw new ResponseStatusException(HttpStatus.NOT_FOUND);}
+        manager(actor,school);
+        return result;
+    }
+
     @Transactional
     ManagedAdmissionForm publish(String actor,UUID school,UUID form,FormPublication input) {
         manager(actor,school);

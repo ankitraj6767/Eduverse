@@ -11,6 +11,10 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.HexFormat;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.HashMap;
@@ -19,7 +23,9 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.CacheControl;
+import org.springframework.http.MediaType;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -63,6 +69,24 @@ class SchoolStudentRecognition {
         input.exact("academicYearId","kind","title");
         return ResponseEntity.status(HttpStatus.CREATED).cacheControl(CacheControl.noStore()).body(
             service.draft(SchoolDirectory.subject(jwt),school,student,input.year(),input.kind(),input.title()));
+    }
+    @PostMapping(value=STAFF+"/reviewed-draft/review",consumes=MediaType.APPLICATION_JSON_VALUE)
+    ResponseEntity<RecognitionReviewedDraft> reviewDraft(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+        @PathVariable UUID student,@RequestBody RecognitionReviewedDraftInput input,HttpServletRequest request){
+        reviewedRequest(request);
+        if(input.operation()!=null)throw SchoolStudentRecognitionService.invalid();
+        return ok(service.reviewDraft(SchoolDirectory.subject(jwt),school,student,input.draft()));
+    }
+    @PostMapping(value=STAFF+"/reviewed-draft/confirm",consumes=MediaType.APPLICATION_JSON_VALUE)
+    ResponseEntity<RecognitionReviewedReceipt> confirmDraft(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+        @PathVariable UUID student,@RequestBody RecognitionReviewedDraftInput input,HttpServletRequest request){
+        reviewedRequest(request);
+        if(input.operation()==null)throw SchoolStudentRecognitionService.invalid();
+        return ResponseEntity.status(HttpStatus.CREATED).cacheControl(CacheControl.noStore()).body(
+            service.confirmDraft(SchoolDirectory.subject(jwt),school,student,input));
+    }
+    private static void reviewedRequest(HttpServletRequest request){
+        if(request.getQueryString()!=null||!request.getParameterMap().isEmpty())throw SchoolStudentRecognitionService.invalid();
     }
     @GetMapping(STAFF+"/draft-context")
     ResponseEntity<RecognitionDraftContext> draftContext(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID student) {
@@ -116,6 +140,18 @@ record PrivateStudentHonour(UUID id,String kind,String title,LocalDate recordedO
 record RecognitionPlacement(UUID classId,String academicYearLabel,String classLabel,String section) {}
 record RecognitionDraftPlacement(UUID academicYearId,String academicYearLabel,String classLabel,String section) {}
 record RecognitionDraftContext(List<RecognitionDraftPlacement> placements) {}
+// Placement identity remains internal; these labels and the day are review
+// context, not an authorization or a reservation.
+record RecognitionReviewedDraft(String academicYearLabel,String classLabel,String section,LocalDate schoolDay,
+    String kind,String title,UUID operationId,String expectedFingerprint){
+    @Override public String toString(){return "RecognitionReviewedDraft";}
+}
+record RecognitionReviewedReceipt(UUID id,String state,long revision,UUID operationId,String intentFingerprint){}
+record RecognitionReviewedBasis(RecognitionClock clock,RecognitionPlacement placement){}
+record RecognitionStoredDraft(UUID academicYearId,UUID classId,String academicYearLabel,String classLabel,String section,
+    LocalDate recordedOn,String kind,String title,String authorSubject,String state,long revision){
+    @Override public String toString(){return "RecognitionStoredDraft";}
+}
 record RecognitionGuardedPlacement(UUID academicYearId,UUID classId,String academicYearLabel,String classLabel,String section) {}
 record RecognitionActions(boolean canApprove,boolean canDecline,boolean canRelease,boolean canWithdraw) {}
 record RecognitionClock(LocalDate schoolDay,OffsetDateTime happenedAt) {}
@@ -174,6 +210,46 @@ record StudentHonourInput(Map<String,JsonNode> fields) {
         }
         private static StudentHonourInput invalid(DeserializationContext context)throws IOException {
             return context.reportInputMismatch(StudentHonourInput.class,"Expected exact recognition fields");
+        }
+    }
+}
+
+@JsonDeserialize(using=RecognitionReviewedDraftInput.Decoder.class)
+record RecognitionReviewedDraftInput(StudentHonourInput draft,UUID operation,String fingerprint){
+    @Override public String toString(){return "RecognitionReviewedDraftInput";}
+    static class Decoder extends JsonDeserializer<RecognitionReviewedDraftInput>{
+        @Override public RecognitionReviewedDraftInput deserialize(JsonParser parser,DeserializationContext context)throws IOException{
+            if(!parser.isExpectedStartObjectToken())return bad(context);
+            var fields=new HashMap<String,JsonNode>();
+            while(parser.nextToken()==JsonToken.FIELD_NAME){
+                String name=parser.currentName();
+                if(fields.size()>=5||fields.containsKey(name)||parser.nextToken()!=JsonToken.VALUE_STRING)return bad(context);
+                int bound=switch(name){case "title"->100;case "academicYearId","operationId"->36;
+                    case "kind"->14;case "expectedFingerprint"->64;default->0;};
+                if(bound==0||parser.getTextLength()>bound)return bad(context);
+                fields.put(name,parser.readValueAsTree());
+            }
+            if(parser.currentToken()!=JsonToken.END_OBJECT||parser.nextToken()!=null)return bad(context);
+            boolean confirm=fields.keySet().equals(Set.of("academicYearId","kind","title","operationId","expectedFingerprint"));
+            if(!confirm&&!fields.keySet().equals(Set.of("academicYearId","kind","title")))return bad(context);
+            UUID operation=null;String proof=null;
+            if(confirm){
+                String value=fields.remove("operationId").textValue();proof=fields.remove("expectedFingerprint").textValue();
+                try{operation=UUID.fromString(value);}
+                catch(IllegalArgumentException malformed){return bad(context);}
+                if(!operation.toString().equals(value)||operation.version()!=4||operation.variant()!=2||
+                    !proof.matches("[0-9a-f]{64}"))return bad(context);
+            }
+            var draft=new StudentHonourInput(Map.copyOf(fields));
+            draft.year();draft.kind();draft.title();
+            // The framed intent uses only canonical UTF-8 strings.
+            if(!draft.year().toString().equals(fields.get("academicYearId").textValue())||
+                !draft.title().equals(fields.get("title").textValue())||
+                draft.title().codePoints().anyMatch(cp->Character.getType(cp)==Character.SURROGATE))return bad(context);
+            return new RecognitionReviewedDraftInput(draft,operation,proof);
+        }
+        private static <T>T bad(DeserializationContext context)throws IOException{
+            return context.reportInputMismatch(RecognitionReviewedDraftInput.class,"Expected exact reviewed recognition draft fields");
         }
     }
 }
@@ -370,7 +446,10 @@ class SchoolStudentRecognitionService {
             guardAssertion(school,student,year,p.classId(),fresh);
             schools.require(actor,school,DRAFT);
         }
-        var record=UUID.randomUUID();
+        return writeDraft(actor,school,student,year,kind,title,day,p,UUID.randomUUID());
+    }
+    private StudentHonourReceipt writeDraft(String actor,UUID school,UUID student,UUID year,String kind,String title,
+        RecognitionClock day,RecognitionPlacement p,UUID record){
         var saved=scope(db.sql("""
             insert into school_student_honour(school_id,student_id,id,academic_year_id,class_id,title,kind,
                 academic_year_label,class_label,section,recorded_on,author_subject)
@@ -400,6 +479,84 @@ class SchoolStudentRecognitionService {
         if(!saved.equals(new StudentHonourReceipt(record,"DRAFT",0)))throw conflict();
         return saved;
     }
+    @Transactional(readOnly=true,isolation=Isolation.READ_COMMITTED)
+    RecognitionReviewedDraft reviewDraft(String actor,UUID school,UUID student,StudentHonourInput input){
+        var year=input.year();
+        var basis=reviewedBasis(actor,school,student,year);
+        UUID operation=UUID.randomUUID();
+        var p=basis.placement();
+        return new RecognitionReviewedDraft(p.academicYearLabel(),p.classLabel(),p.section(),basis.clock().schoolDay(),
+            input.kind(),input.title(),operation,reviewedProof(actor,school,student,year,input,basis,operation));
+    }
+
+    @Transactional(isolation=Isolation.READ_COMMITTED)
+    RecognitionReviewedReceipt confirmDraft(String actor,UUID school,UUID student,RecognitionReviewedDraftInput request){
+        var input=request.draft();UUID year=input.year(),operation=request.operation();
+        var basis=reviewedBasis(actor,school,student,year);
+        String proof=reviewedProof(actor,school,student,year,input,basis,operation);
+        if(!proof.equals(request.fingerprint()))throw conflict();
+        UUID record=reviewedId(actor,school,student,operation);
+        StudentHonourReceipt saved;
+        try{saved=writeDraft(actor,school,student,year,input.kind(),input.title(),basis.clock(),basis.placement(),record);}
+        catch(DuplicateKeyException duplicate){throw conflict();}
+        // Existing draft-only internal insertion proof, no extra record-read
+        // grant or operation lookup exposed. Never replay a prior mutation.
+        var p=basis.placement();
+        var row=scope(db.sql("""
+            select academic_year_id,class_id,academic_year_label,class_label,section,recorded_on,
+                kind,title,author_subject,state,revision
+            """+FROM+EXACT),school,student).param("record",record).query(RecognitionStoredDraft.class)
+            .optional().orElseThrow(SchoolStudentRecognitionService::conflict);
+        var expected=new RecognitionStoredDraft(year,p.classId(),p.academicYearLabel(),p.classLabel(),p.section(),
+            basis.clock().schoolDay(),input.kind(),input.title(),actor,"DRAFT",0);
+        if(!expected.equals(row))throw conflict();
+        var fresh=reviewedBasis(actor,school,student,year);
+        if(!proof.equals(reviewedProof(actor,school,student,year,input,fresh,operation)))throw conflict();
+        return new RecognitionReviewedReceipt(saved.id(),saved.state(),saved.revision(),operation,proof);
+    }
+
+    private RecognitionReviewedBasis reviewedBasis(String actor,UUID school,UUID student,UUID year){
+        prospectiveGate(actor,school,DRAFT);
+        staffAccess(actor,school,DRAFT);
+        var first=clock(school);
+        var selected=placement(school,student,year,first.schoolDay(),null);
+        schools.require(actor,school,DRAFT);
+        var fresh=clock(school);
+        if(!first.schoolDay().equals(fresh.schoolDay()))throw conflict();
+        var current=placement(school,student,year,fresh.schoolDay(),selected.classId());
+        if(!selected.equals(current))throw conflict();
+        if(withdrawalRecognitionGuardEnabled)guardAssertion(school,student,year,current.classId(),fresh);
+        schools.require(actor,school,DRAFT);
+        if(!clock(school).schoolDay().equals(fresh.schoolDay()))throw conflict();
+        schools.require(actor,school,DRAFT);
+        return new RecognitionReviewedBasis(fresh,current);
+    }
+
+    // Publicly recomputable consistency fingerprint, never proof of authority.
+    private static String reviewedProof(String actor,UUID school,UUID student,UUID year,StudentHonourInput input,
+        RecognitionReviewedBasis basis,UUID operation){
+        var p=basis.placement();
+        return HexFormat.of().formatHex(reviewedDigest("eduverse:recognition-reviewed-intent-v1",actor,school.toString(),
+            student.toString(),year.toString(),p.classId().toString(),p.academicYearLabel(),p.classLabel(),p.section(),
+            basis.clock().schoolDay().toString(),input.kind(),input.title(),operation.toString()));
+    }
+    private static UUID reviewedId(String actor,UUID school,UUID student,UUID operation){
+        byte[] value=reviewedDigest("eduverse:recognition-reviewed-record-v1",actor,school.toString(),student.toString(),operation.toString());
+        value[6]=(byte)((value[6]&0x0f)|0x80);value[8]=(byte)((value[8]&0x3f)|0x80);
+        var bytes=ByteBuffer.wrap(value);return new UUID(bytes.getLong(),bytes.getLong());
+    }
+    private static byte[] reviewedDigest(String... fields){
+        try{
+            var digest=MessageDigest.getInstance("SHA-256");
+            for(String field:fields){
+                if(field.codePoints().anyMatch(cp->Character.getType(cp)==Character.SURROGATE))throw invalid();
+                byte[] value=field.getBytes(StandardCharsets.UTF_8);
+                digest.update(ByteBuffer.allocate(4).putInt(value.length).array());digest.update(value);
+            }
+            return digest.digest();
+        }catch(java.security.NoSuchAlgorithmException impossible){throw new IllegalStateException(impossible);}
+    }
+
     @Transactional(isolation=Isolation.READ_COMMITTED)
     StudentHonourReceipt change(String actor,UUID school,UUID student,UUID id,String target,long expected){
         boolean reviews=target.equals("APPROVED")||target.equals("DECLINED");

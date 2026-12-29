@@ -220,6 +220,76 @@ class RecognitionReviewCurrentAuthorityTest {
             .content("{\"academicYearId\":\""+YEAR+"\",\"kind\":\"ACADEMIC\",\"title\":\""+TITLE+"\"}"));
     }
 
+    @Test void reviewedDraftRetainsIndependentAuthorityAndExactOpaquePlacement()throws Exception{
+        var f=fixture(true);var foreign=fixture(true);var before=snapshot(f);var peer=snapshot(foreign);
+        try(var c=db()){
+            exec(c,"delete from role_permission where school_id=? and role_id in (select role_id from membership_role where school_id=? and subject=?) and permission in ('recognition.records.read','recognition.review')",f.school(),f.school(),AUTHOR);
+        }
+        var input=json.createObjectNode().put("academicYearId",YEAR.toString()).put("kind","ARTS").put("title","Synthetic reviewed achievement");
+        var review=reviewed(f,"review",input).andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(jsonPath("$.length()").value(8)).andExpect(jsonPath("$.academicYearLabel").value("Synthetic year"))
+            .andExpect(jsonPath("$.classLabel").value("Synthetic class")).andExpect(jsonPath("$.section").value("A"))
+            .andExpect(jsonPath("$.classId").doesNotExist()).andExpect(jsonPath("$.studentId").doesNotExist())
+            .andExpect(jsonPath("$.kind").value("ARTS")).andExpect(jsonPath("$.title").value("Synthetic reviewed achievement"))
+            .andReturn().getResponse();
+        assertThat(snapshot(f)).isEqualTo(before);
+        var proof=json.readTree(review.getContentAsByteArray());var operation=proof.get("operationId").asText();
+        assertThat(UUID.fromString(operation).version()).isEqualTo(4);
+        input.put("operationId",operation).put("expectedFingerprint",proof.get("expectedFingerprint").asText());
+        var response=reviewed(f,"confirm",input).andExpect(status().isCreated()).andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(jsonPath("$.length()").value(5)).andExpect(jsonPath("$.state").value("DRAFT"))
+            .andExpect(jsonPath("$.revision").value(0)).andExpect(jsonPath("$.operationId").value(operation))
+            .andExpect(jsonPath("$.intentFingerprint").value(proof.get("expectedFingerprint").asText())).andReturn().getResponse();
+        UUID record=UUID.fromString(json.readTree(response.getContentAsByteArray()).get("id").asText());
+        assertThat(record.version()).isEqualTo(8);
+        try(var c=db()){
+            assertThat(count(c,"select count(*) from school_student_honour where school_id=? and student_id=? and id=? and academic_year_id=? and class_id=? and author_subject=? and recorded_on=? and state='DRAFT' and revision=0 and kind='ARTS' and title='Synthetic reviewed achievement'",
+                f.school(),STUDENT,record,YEAR,CLASS,AUTHOR,java.time.LocalDate.parse(proof.get("schoolDay").asText()))).isOne();
+            assertThat(count(c,"select count(*) from audit_event where school_id=? and resource_id=? and actor_subject=? and action='recognition.record.drafted'",f.school(),record,AUTHOR)).isOne();
+        }
+        var saved=snapshot(f);
+        reviewed(f,"confirm",input).andExpect(status().isConflict());
+        reviewed(foreign,"confirm",input).andExpect(status().isConflict());
+        mvc.perform(get(f.root()+"/"+record).with(jwt().jwt(j->j.subject(AUTHOR)))).andExpect(status().isForbidden());
+        assertThat(snapshot(f)).isEqualTo(saved);assertThat(snapshot(foreign)).isEqualTo(peer);
+    }
+
+    @Test void reviewedDraftRefusesStaleContextAndUnconfirmedInputsWithoutWriting()throws Exception{
+        var f=fixture(true);var before=snapshot(f);
+        var input=json.createObjectNode().put("academicYearId",YEAR.toString()).put("kind","ARTS").put("title","Synthetic reviewed achievement");
+        reviewed(f,"confirm",input).andExpect(status().isBadRequest());
+        var reply=reviewed(f,"review",input).andExpect(status().isOk()).andReturn().getResponse();
+        var proof=json.readTree(reply.getContentAsByteArray());
+        input.put("operationId",proof.get("operationId").asText()).put("expectedFingerprint",proof.get("expectedFingerprint").asText());
+        reviewed(f,"review",input).andExpect(status().isBadRequest());
+        var changed=input.deepCopy().put("title","Changed synthetic title");
+        reviewed(f,"confirm",changed).andExpect(status().isConflict());
+        var extra=input.deepCopy().put("classId",CLASS.toString());
+        reviewed(f,"confirm",extra).andExpect(status().isBadRequest());
+        try(var c=db()){move(c,f);}
+        reviewed(f,"confirm",input).andExpect(status().isConflict());
+        assertThat(snapshot(f)).isEqualTo(before);
+    }
+
+    @Test void reviewedDraftCurrentDraftGrantRequiredAtReviewAndConfirm()throws Exception{
+        var f=fixture(true);var before=snapshot(f);
+        var input=json.createObjectNode().put("academicYearId",YEAR.toString()).put("kind","ARTS").put("title","Synthetic reviewed achievement");
+        var reply=reviewed(f,"review",input).andExpect(status().isOk()).andReturn().getResponse();
+        var proof=json.readTree(reply.getContentAsByteArray());
+        try(var c=db()){
+            exec(c,"delete from role_permission where school_id=? and role_id in (select role_id from membership_role where school_id=? and subject=?) and permission='recognition.draft'",f.school(),f.school(),AUTHOR);
+        }
+        reviewed(f,"review",input).andExpect(status().isForbidden());
+        input.put("operationId",proof.get("operationId").asText()).put("expectedFingerprint",proof.get("expectedFingerprint").asText());
+        reviewed(f,"confirm",input).andExpect(status().isForbidden());
+        assertThat(snapshot(f)).isEqualTo(before);
+    }
+
+    private ResultActions reviewed(Fixture f,String action,com.fasterxml.jackson.databind.JsonNode input)throws Exception{
+        return mvc.perform(post(f.root()+"/reviewed-draft/"+action).with(jwt().jwt(j->j.subject(AUTHOR)))
+            .contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(input)));
+    }
+
     private Fixture fixture(boolean review)throws Exception{
         UUID school=UUID.randomUUID(),authorRole=UUID.randomUUID(),reviewerRole=UUID.randomUUID();
         try(var c=db()){

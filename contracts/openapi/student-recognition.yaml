@@ -122,6 +122,65 @@ paths:
           $ref: '#/components/responses/Error403'
         '404':
           $ref: '#/components/responses/Error404'
+  /api/v1/schools/{school}/students/{student}/recognition/reviewed-draft/review:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/student'
+    post:
+      operationId: reviewExactPositiveRecognitionDraft
+      summary: Review the current exact immutable draft intent without creating a record
+      description: Requires recognition.draft only and current enabled module and eligible placement. Returns current labels,
+        school-local date, exact title and kind, an opaque operation UUID and a consistency fingerprint that binds the
+        exact current placement identity internally. No class identifier, student identity, raw record or authorization token.
+        Review is neither authorization nor a reservation. No query parameters, no mutation, no audit.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/HonourDraft'
+      responses:
+        '200':
+          description: Exact private review, no record created.
+          headers: {Cache-Control: {$ref: '#/components/headers/NoStore'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RecognitionDraftReview'}
+        '400': {$ref: '#/components/responses/Error400'}
+        '401': {$ref: '#/components/responses/Error401'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '404': {$ref: '#/components/responses/Error404'}
+        '409': {$ref: '#/components/responses/Error409'}
+  /api/v1/schools/{school}/students/{student}/recognition/reviewed-draft/confirm:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/student'
+    post:
+      operationId: confirmExactPositiveRecognitionDraft
+      summary: Confirm one exact reviewed immutable private draft
+      description: Reproves existing recognition.draft, current module and current exact placement and school day,
+        and compares the reviewed fingerprint. No new grant, read grant, publication or notification. The operation
+        is bound to the actor and exact school/student; repeated or conflicting creation is a conflict, not replay.
+        A fingerprint is a consistency check, never authorization. No query parameters or operation lookup.
+        If receipt uncertain, do not resend. Existing independent records.read is required for a known-record detail read.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RecognitionDraftConfirmation'
+      responses:
+        '201':
+          description: Exact private saved draft receipt following current authority and placement reproof.
+          headers: {Cache-Control: {$ref: '#/components/headers/NoStore'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RecognitionDraftConfirmationReceipt'}
+        '400': {$ref: '#/components/responses/Error400'}
+        '401': {$ref: '#/components/responses/Error401'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '404': {$ref: '#/components/responses/Error404'}
+        '409': {$ref: '#/components/responses/Error409'}
   /api/v1/schools/{school}/students/{student}/recognition/draft-context:
     parameters:
     - $ref: '#/components/parameters/school'
@@ -528,6 +587,39 @@ components:
           description: One positive achievement title on one plain line only. No names, sensitive details, rankings,
             scores, or discipline.
       additionalProperties: false
+    RecognitionDraftReview:
+      type: object
+      required: [academicYearLabel, classLabel, section, schoolDay, kind, title, operationId, expectedFingerprint]
+      additionalProperties: false
+      properties:
+        academicYearLabel: {type: string, minLength: 1, maxLength: 100}
+        classLabel: {type: string, minLength: 1, maxLength: 100}
+        section: {type: string, maxLength: 80}
+        schoolDay: {type: string, format: date}
+        kind: {type: string, enum: [ACADEMIC, SPORT, ARTS, SERVICE, TEAMWORK, OTHER_POSITIVE]}
+        title: {type: string, minLength: 1, maxLength: 100}
+        operationId: {type: string, format: uuid}
+        expectedFingerprint: {type: string, pattern: '^[0-9a-f]{64}$'}
+    RecognitionDraftConfirmation:
+      type: object
+      required: [academicYearId, kind, title, operationId, expectedFingerprint]
+      additionalProperties: false
+      properties:
+        academicYearId: {type: string, format: uuid}
+        kind: {type: string, enum: [ACADEMIC, SPORT, ARTS, SERVICE, TEAMWORK, OTHER_POSITIVE]}
+        title: {type: string, minLength: 1, maxLength: 100}
+        operationId: {type: string, format: uuid}
+        expectedFingerprint: {type: string, pattern: '^[0-9a-f]{64}$'}
+    RecognitionDraftConfirmationReceipt:
+      type: object
+      required: [id, state, revision, operationId, intentFingerprint]
+      additionalProperties: false
+      properties:
+        id: {type: string, format: uuid}
+        state: {type: string, const: DRAFT}
+        revision: {type: integer, const: 0}
+        operationId: {type: string, format: uuid}
+        intentFingerprint: {type: string, pattern: '^[0-9a-f]{64}$'}
     ReviewedState:
       type: object
       required:

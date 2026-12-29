@@ -1,0 +1,99 @@
+openapi: 3.1.0
+info:
+  title: Eduverse exact private reviewed admission form drafts
+  version: 0.1.0
+security: [{bearerAuth: []}]
+paths:
+  /api/v1/schools/{school}/admission-forms/reviewed-drafts:
+    parameters: [{$ref: '#/components/parameters/school'}]
+    post:
+      operationId: createReviewedAdmissionFormDraft
+      summary: Create one exact closed admission form under existing admissions.configure
+      description: Requires current active school and effective admissions.configure. Exact existing pipeline entry, canonical plain text, distinct ordered questions and distinct options. Creates only disabled revision zero. No application, publication, upload, or provider operation. An uncertain response must not be replayed or inferred from a later matching form.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DraftInput'}
+      responses:
+        '201': {$ref: '#/components/responses/DraftReceipt'}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '401': {$ref: '#/components/responses/Denied'}
+        '403': {$ref: '#/components/responses/Denied'}
+        '404': {$ref: '#/components/responses/Absent'}
+        '409': {description: Exact school form key conflict or immutable receipt mismatch}
+  /api/v1/schools/{school}/admission-forms/reviewed-drafts/{form}:
+    parameters:
+      - {$ref: '#/components/parameters/school'}
+      - {in: path, name: form, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: readExactReviewedAdmissionFormDraft
+      summary: Observe one known closed revision-zero form with current configure authority
+      description: Only an independently known exact form ID. A matching observation establishes current stored metadata only, not author or the outcome of a lost creation receipt. No enumeration, application data, or publication.
+      responses:
+        '200': {$ref: '#/components/responses/DraftReceipt'}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '401': {$ref: '#/components/responses/Denied'}
+        '403': {$ref: '#/components/responses/Denied'}
+        '404': {$ref: '#/components/responses/Absent'}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
+  parameters:
+    school: {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+  responses:
+    DraftReceipt:
+      description: Exact private disabled draft revision zero.
+      headers:
+        Cache-Control: {schema: {type: string, const: no-store}}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/DraftReceipt'}
+    Invalid: {description: Invalid exact bounded request or query}
+    Denied: {description: Current configure authority unavailable}
+    Absent: {description: No exact authorized closed draft or pipeline}
+  schemas:
+    Question:
+      type: object
+      required: [key, label, required, options]
+      additionalProperties: false
+      properties:
+        key: {type: string, pattern: '^[a-z][a-z0-9-]{0,23}$'}
+        label: {type: string, minLength: 1, maxLength: 100}
+        required: {type: boolean}
+        options:
+          type: array
+          minItems: 2
+          maxItems: 10
+          uniqueItems: true
+          items: {type: string, minLength: 1, maxLength: 60}
+    DraftInput:
+      type: object
+      required: [pipelineId, formKey, title, guidance, questions]
+      additionalProperties: false
+      properties:
+        pipelineId: {type: string, format: uuid}
+        formKey: {type: string, maxLength: 48, pattern: '^[a-z0-9]+(-[a-z0-9]+)*$'}
+        title: {type: string, minLength: 1, maxLength: 100}
+        guidance: {type: string, maxLength: 600}
+        questions:
+          type: array
+          maxItems: 8
+          description: Distinct question keys with exact ordered options. All text is already canonical, with no outer whitespace or control or format characters.
+          items: {$ref: '#/components/schemas/Question'}
+    DraftReceipt:
+      type: object
+      required: [id, pipelineId, formKey, title, guidance, questions, enabled, revision]
+      additionalProperties: false
+      properties:
+        id: {type: string, format: uuid}
+        pipelineId: {type: string, format: uuid}
+        formKey: {type: string, maxLength: 48, pattern: '^[a-z0-9]+(-[a-z0-9]+)*$'}
+        title: {type: string, minLength: 1, maxLength: 100}
+        guidance: {type: string, maxLength: 600}
+        questions:
+          type: array
+          maxItems: 8
+          items: {$ref: '#/components/schemas/Question'}
+        enabled: {type: boolean, const: false}
+        revision: {type: integer, const: 0}
