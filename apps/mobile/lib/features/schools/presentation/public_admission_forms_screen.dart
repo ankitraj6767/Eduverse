@@ -78,8 +78,8 @@ class _PublicAdmissionFormsScreenState
     try {
       // Hide the previous preview first and reprove the public school before
       // issuing a new exact form or catalogue request.
-      await ref.refresh(schoolBrandProvider(slug).future);
-      published = true;
+      final brand = await ref.refresh(schoolBrandProvider(slug).future);
+      published = brand.slug == slug;
     } on Object {
       // The profile provider retains its normal error and retry presentation.
     }
