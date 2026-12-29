@@ -105,6 +105,40 @@ class _ExamMutationWire extends DirectoryAdapter {
   }
 }
 
+
+class _MarkPolicyAdapter extends DirectoryAdapter{
+  _MarkPolicyAdapter():super((_) => (404,null));
+  bool manager=true,lateLoss=false;
+  int status=200;
+  String? raw;
+  bool private=true;
+  final row=_exam(1);
+  String get policy=>'/api/v1/schools/$schoolId/exam-mark-sessions/${row['id']}';
+  Map<String,Object?> get metadata=>{
+    for(final key in ['id','title','examOn','classLabel','section','subjectLabel','state'])key:row[key],
+    'maximumPoints':25.5,
+  };
+  @override
+  Future<ResponseBody> fetch(RequestOptions request,Stream<Uint8List>? data,Future<void>? cancel)async{
+    requests.add(request);
+    if(request.path==membershipPath){
+      return ResponseBody.fromString(jsonEncode([{...activeMember,'permissions':[manager?'exams.manage':'exams.read']}]),200,
+        headers:{'content-type':['application/json'],'cache-control':['no-store']});
+    }
+    if(request.path==_aList){
+      return ResponseBody.fromString(jsonEncode([row]),200,headers:{'content-type':['application/json'],'cache-control':['no-store']});
+    }
+    if(request.path==policy){
+      expect(request.method,'GET');expect(request.data,isNull);expect(request.queryParameters,isEmpty);
+      expect(request.followRedirects,isFalse);expect(request.headers['Cache-Control'],'no-store');
+      if(lateLoss){manager=false;}
+      return ResponseBody.fromString(raw??jsonEncode(metadata),status,
+        headers:{'content-type':['application/json'],'cache-control':[private?'no-store':'public']});
+    }
+    return ResponseBody.fromString('{}',404);
+  }
+}
+
 void main() {
   late Dio dio;
   late WorkspaceSession session;
@@ -161,6 +195,105 @@ void main() {
     if (settle) await tester.pumpAndSettle();
   }
 
+
+  final markPolicySchool=SchoolMembership.fromJson({...activeMember,'permissions':['exams.manage']});
+  Future<StaffExamScheduleEntry> policySelection(_MarkPolicyAdapter adapter)async{
+    await signIn(adapter);
+    return (await directory.staffExamSchedule(markPolicySchool,cancel:CancelToken())).rows.single;
+  }
+  Future<StaffExamMarkPolicyMetadata> readPolicy(StaffExamScheduleEntry row,{CancelToken? caller})async=>
+    directory.checkStaffExamMarkPolicy(markPolicySchool,row,await session.access(),cancel:caller??CancelToken());
+  test('known manager schedule metadata gets exact decimal or null maximum only',()async{
+    final adapter=_MarkPolicyAdapter(),row=await policySelection(adapter);
+    final before=adapter.requests.length;
+    expect(await readPolicy(row),(maximum:'25.5'));
+    adapter.raw=jsonEncode({...adapter.metadata,'maximumPoints':null});
+    expect(await readPolicy(row),(maximum:null));
+    expect(adapter.requests.skip(before).where((q)=>q.path==adapter.policy),hasLength(2));
+    expect(adapter.requests.skip(before).every((q)=>q.method=='GET'&&(q.path==adapter.policy||q.path==membershipPath)),isTrue);
+  });
+  test('manager only exact selected school identity; read and mark grant cannot open this pane',()async{
+    final adapter=_MarkPolicyAdapter(),row=await policySelection(adapter);
+    final before=adapter.requests.length;
+    for(final candidate in [a,b,SchoolMembership.fromJson({...activeMember,'permissions':['exams.marks.enter']}),
+      SchoolMembership.fromJson({...activeMember,'permissions':['exams.manage']})]){
+      expect(directory.canCheckStaffExamMarkPolicy(candidate,row),isFalse);
+      await expectLater(directory.checkStaffExamMarkPolicy(candidate,row,await session.access(),cancel:CancelToken()),
+        failure(DirectoryFailureKind.forbidden));
+    }
+    expect(adapter.requests.length,before);
+  });
+  for(final loss in ['before grant','late grant','404','401','public']){
+    test('known exact mark metadata fails closed on $loss',()async{
+      final adapter=_MarkPolicyAdapter(),row=await policySelection(adapter);
+      if(loss=='before grant'){adapter.manager=false;}
+      else if(loss=='late grant'){adapter.lateLoss=true;}
+      else if(loss=='404'){adapter.status=404;}
+      else if(loss=='401'){adapter.status=401;}
+      else{adapter.private=false;}
+      await expectLater(readPolicy(row),throwsA(isA<DirectoryFailure>()));
+      expect(adapter.requests.where((q)=>q.path==adapter.policy),hasLength(loss=='before grant'?0:1));
+      expect(adapter.requests.every((q)=>q.method=='GET'),isTrue);
+    });
+  }
+  test('strict eight metadata fields match selected schedule; no malformed points or extra/duplicate keys',()async{
+    final adapter=_MarkPolicyAdapter(),row=await policySelection(adapter);
+    for(final raw in [
+      jsonEncode({...adapter.metadata,'id':_exam(2)['id']}),
+      jsonEncode({...adapter.metadata,'title':'Different'}),
+      jsonEncode({...adapter.metadata,'examOn':'2028-03-01'}),
+      jsonEncode({...adapter.metadata,'classLabel':'Other class'}),
+      jsonEncode({...adapter.metadata,'section':'Other'}),
+      jsonEncode({...adapter.metadata,'subjectLabel':'Other subject'}),
+      jsonEncode({...adapter.metadata,'state':'PUBLISHED'}),
+      jsonEncode({...adapter.metadata,'marks':[]}),
+      jsonEncode({...adapter.metadata,'maximumPoints':0}),
+      jsonEncode({...adapter.metadata,'maximumPoints':1000000}),
+      jsonEncode({...adapter.metadata,'maximumPoints':25.555}),
+      jsonEncode({...adapter.metadata,'maximumPoints':'25.5'}),
+      jsonEncode(adapter.metadata).replaceFirst('25.5','2.55e1'),
+      jsonEncode(adapter.metadata).replaceFirst('"maximumPoints":25.5','"maximumPoints":25.5,"maximumPoints":50'),
+    ]){
+      adapter.raw=raw;await expectLater(readPolicy(row),failure(DirectoryFailureKind.invalidResponse));
+    }
+    expect(adapter.requests.every((q)=>q.method=='GET'),isTrue);
+  });
+  test('held private mark policy body detaches on raw relock without cancelling caller',()async{
+    final adapter=_MarkPolicyAdapter(),row=await policySelection(adapter),caller=CancelToken();
+    final listening=Completer<void>(),detached=Completer<void>(),prefix=Completer<void>();
+    var delivered=0;
+    final stream=StreamController<Uint8List>.broadcast(onListen:(){listening.complete();},onCancel:(){detached.complete();});
+    dio.interceptors.add(InterceptorsWrapper(onResponse:(response,handler){
+      if(response.requestOptions.path==adapter.policy){
+        response.data=ResponseBody(stream.stream.map((chunk){delivered++;if(!prefix.isCompleted){prefix.complete();}return chunk;}),
+          200,headers:{'content-type':['application/json'],'cache-control':['no-store']});
+      }handler.next(response);
+    }));
+    final pending=expectLater(readPolicy(row,caller:caller),throwsA(isA<DirectoryFailure>()));
+    try{
+      await listening.future.timeout(const Duration(seconds:2));
+      stream.add(Uint8List.fromList('{"id":"'.codeUnits));await prefix.future.timeout(const Duration(seconds:2));
+      session.suspendProtectedReads();
+      await pending.timeout(const Duration(seconds:2));await detached.future.timeout(const Duration(seconds:2));
+      expect(caller.isCancelled,isFalse);stream.add(Uint8List.fromList('late'.codeUnits));
+      await Future<void>.delayed(Duration.zero);expect(delivered,1);
+    }finally{await stream.close().timeout(const Duration(seconds:2));}
+  });
+  testWidgets('manager exact mark policy is explicitly checked and no roster or marks are opened',(tester)async{
+    final adapter=_MarkPolicyAdapter();
+    await mount(tester,adapter);await open(tester,activeMember['displayName'] as String);
+    final button=find.text('Check exact exam mark policy');
+    await tester.scrollUntilVisible(button,140,scrollable:find.byType(Scrollable).first);
+    await tester.tap(button.hitTestable());await tester.pumpAndSettle();
+    expect(adapter.requests.where((q)=>q.path==adapter.policy),isEmpty);
+    await tester.tap(find.text('Verify this exact session policy'));await tester.pumpAndSettle();
+    expect(find.text('Configured maximum: 25.5 points'),findsOneWidget);
+    expect(adapter.requests.where((q)=>q.path==adapter.policy),hasLength(1));
+    expect(adapter.requests.where((q)=>q.path.contains('/marks')||q.path.contains('/roster')),isEmpty);
+    session.suspendProtectedReads();await tester.pumpAndSettle();
+    expect(find.text('Configured maximum: 25.5 points'),findsNothing);
+    expect(adapter.requests.every((q)=>q.method=='GET'),isTrue);
+  });
   test(
     'fresh school grant and exact opaque cursor gate UUID-ordered schedule pages',
     () async {

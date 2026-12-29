@@ -505,3 +505,98 @@ extension ReviewedExamStateDirectory on SchoolDirectory {
     }
   }
 }
+
+
+/// Only the maximum configured for the exact manager-selected session.
+/// A null maximum is a verified absence of a policy, not a zero-mark result.
+typedef StaffExamMarkPolicyMetadata = ({String? maximum});
+
+extension StaffExamMarkPolicyMetadataDirectory on SchoolDirectory {
+  bool canCheckStaffExamMarkPolicy(SchoolMembership school,StaffExamScheduleEntry selected)=>
+      school.permissions.contains('exams.manage')&&selected._scope==_staffExamScope(school)&&
+      _session.phase==SessionPhase.signedIn&&!_session.protectedReadsSuspended;
+
+  Future<StaffExamMarkPolicyMetadata> checkStaffExamMarkPolicy(SchoolMembership school,
+      StaffExamScheduleEntry selected,AccessLease lease,{required CancelToken cancel})async{
+    if(cancel.isCancelled||!canCheckStaffExamMarkPolicy(school,selected)||!_session.isCurrentBearer(lease)){
+      throw _forbidden;
+    }
+    final request=CancelToken();
+    CancelToken? forward=request;
+    unawaited(cancel.whenCancel.then<void>((_)=>forward?.cancel()));
+    void current(){
+      if(request.isCancelled||cancel.isCancelled||!_session.isCurrentBearer(lease)){
+        throw _signedOut;
+      }
+      if(!canCheckStaffExamMarkPolicy(school,selected)){throw _forbidden;}
+    }
+    Future<void> prove()async{
+      current();
+      final members=await _readMemberships(cancel:request,retryUnauthorized:false,
+        requireCompleteResponse:true,exactPrivateJson:true);
+      current();
+      final exact=members.where((m)=>m.id==school.id);
+      if(members.map((m)=>_comparisonId(m.id)).toSet().length!=members.length||
+          exact.length!=1||exact.single.slug.value!=school.slug.value||
+          exact.single.displayName!=school.displayName||!exact.single.permissions.contains('exams.manage')){
+        throw _forbidden;
+      }
+    }
+    Future<StaffExamMarkPolicyMetadata> exactRead()async{
+      ResponseBody? remaining;
+      try{
+        await prove();current();
+        final response=await _dio.get<ResponseBody>(
+          '/api/v1/schools/${_comparisonId(school.id)}/exam-mark-sessions/${_comparisonId(selected._id)}',
+          cancelToken:request,
+          options:Options(responseType:ResponseType.stream,followRedirects:false,
+            receiveDataWhenStatusError:false,validateStatus:(code)=>code==200,
+            headers:{'Authorization':'Bearer ${lease.token}','Accept':'application/json','Cache-Control':'no-store'}));
+        remaining=response.data;current();
+        final envelope=_classCreationEnvelope(response.headers,8192),body=remaining;
+        if(body==null||response.statusCode!=200){throw _invalid;}
+        remaining=null;
+        final raw=await readBoundedUtf8Body(body.stream,maxBytes:8192,ensureCurrent:current,
+          abort:request.cancel,cancellation:request.whenCancel);
+        if(envelope.identity&&envelope.length!=null&&utf8.encode(raw).length!=envelope.length){throw _invalid;}
+        current();
+        final wire=_StaffCategoryWire(raw);
+        final row=wire._object(8,(key)=>switch(key){
+          'id'||'title'||'classLabel'||'section'||'subjectLabel'||'examOn'||'state'=>wire._string(),
+          'maximumPoints'=>_nullableMarkField(wire,()=>_readMarkPoints(wire)),_=>throw _invalid,
+        });
+        wire._end();
+        final maximum=row['maximumPoints'];
+        final expectedState=switch(selected.state){
+          StaffExamScheduleState.draft=>'DRAFT',StaffExamScheduleState.published=>'PUBLISHED',
+          StaffExamScheduleState.cancelled=>'CANCELLED',
+        };
+        if(_id(row)!=selected._id||row['title']!=selected.title||
+          row['classLabel']!=selected.classLabel||row['section']!=selected.section||
+          row['subjectLabel']!=selected.subjectLabel||_date(row,'examOn')!=selected.examOn||
+          row['state']!=expectedState||maximum==0){throw _invalid;}
+        await prove();current();
+        return (maximum:maximum is int?_displayMarkPoints(maximum):null);
+      }on DioException catch(error){
+        current();throw switch(error.response?.statusCode){
+          401=>_signedOut,403||404=>_forbidden,_=>_unavailable,
+        };
+      }on FormatException{throw _invalid;}
+      finally{
+        if(remaining case final body?){
+          if(!request.isCancelled){request.cancel();}
+          unawaited(_detachClassNoticeCreationBody(body));
+        }
+      }
+    }
+    void Function()? cleanup;
+    try{
+      cleanup=_session.registerAccessCleanup(lease,request.cancel);
+      final result=await Future.any<StaffExamMarkPolicyMetadata>([
+        exactRead(),request.whenCancel.then<StaffExamMarkPolicyMetadata>((_)=>throw _signedOut),
+      ]).timeout(const Duration(seconds:30),onTimeout:(){request.cancel();throw _unavailable;});
+      current();return result;
+    }on NoWorkspaceSession{throw _signedOut;}
+    finally{forward=null;cleanup?.call();if(!request.isCancelled){request.cancel();}}
+  }
+}
