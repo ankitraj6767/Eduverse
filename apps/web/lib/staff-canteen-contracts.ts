@@ -45,6 +45,14 @@ export const canteenMenuEdit=z.object({...schedule,expectedRevision}).refine(ord
 export const canteenMenuTransition=z.object({state:canteenMenuTarget,expectedRevision});
 export const canteenMenuReceipt=z.object({id:canteenId,state:canteenMenuState,revision});
 export const canteenMenu=canteenMenuReceipt.extend({...schedule,categoryLabel:label,servingOn:calendarDay,timezone}).refine(ordered);
+// A malformed or out-of-order page is unavailable, never an empty verified page.
+export function parseCanteenMenuPage(raw:unknown,after?:string){
+  const cursor=canteenId.optional().safeParse(after);
+  const parsed=z.array(canteenMenu).max(CANTEEN_PAGE+1).safeParse(raw);
+  if(!cursor.success||!parsed.success)return null;
+  if(parsed.data.some((row,index)=>row.id<=(index?parsed.data[index-1].id:cursor.data??'')))return null;
+  return parsed.data;
+}
 export const canteenServingDate=calendarDay.refine(day=>day>='1900-01-01'&&day<='9999-12-31');
 export const canteenServingDayQuery=z.strictObject({day:canteenServingDate,after:canteenId.optional()});
 export const canteenServingDay=z.strictObject({schoolId:canteenId,categoryId:canteenId,servingOn:canteenServingDate,
