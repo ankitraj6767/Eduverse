@@ -200,19 +200,31 @@ class StaffLeaveService {
         active(actor,school,REQUEST);
         return page("select id,code,label"+CATEGORIES+" and enabled",school,limit,after).query(AvailableStaffLeaveCategory.class).list();
     }
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     StaffLeaveCategory addCategory(String actor,UUID school,NewStaffLeaveCategory input) {
         active(actor,school,CONFIG);
         var code=input.code().strip();
         if(!code.matches("[A-Za-z0-9][A-Za-z0-9_-]{0,31}")) throw invalid();
-        var created=exact(db.sql("""
+        UUID id=UUID.randomUUID();
+        String normalized=code.toUpperCase(Locale.ROOT),name=label(input.label());
+        var result=exact(db.sql("""
             insert into school_leave_category(school_id,id,code,label) values(:school,:id,:code,:label)
             on conflict do nothing returning
-            """+CATEGORY_FIELDS),school,UUID.randomUUID()).param("code",code.toUpperCase(Locale.ROOT))
-            .param("label",label(input.label())).query(StaffLeaveCategory.class).optional().orElseThrow(StaffLeaveService::conflict);
+            """+CATEGORY_FIELDS),school,id).param("code",normalized)
+            .param("label",name).query(StaffLeaveCategory.class).optional();
         schools.require(actor,school,CONFIG);
-        audit(actor,school,created.id(),"leave.category.created");
-        return created;
+        var created=result.orElseThrow(StaffLeaveService::conflict);
+        var expected=new StaffLeaveCategory(id,normalized,name,true,0);
+        if(!expected.equals(created)) throw conflict();
+        audit(actor,school,id,"leave.category.created");
+        schools.require(actor,school,CONFIG);
+        var receipt=exact(db.sql("select "+CATEGORY_FIELDS+CATEGORIES+" and id=:id"),school,id)
+            .query(StaffLeaveCategory.class).optional();
+        // Current configuration authority and the exact recorded metadata
+        // are both required before returning the existing creation receipt.
+        schools.require(actor,school,CONFIG);
+        if(receipt.isEmpty()||!expected.equals(receipt.get())) throw conflict();
+        return receipt.get();
     }
     @Transactional
     StaffLeaveCategory saveCategory(String actor,UUID school,UUID category,EditStaffLeaveCategory input) {
