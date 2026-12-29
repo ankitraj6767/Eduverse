@@ -431,8 +431,11 @@ extension ReviewedAttendanceDirectory on SchoolDirectory {
     if (!_currentReviewed(school, assigned, scope, lease, cancel)) {
       throw _forbidden;
     }
+    // Write receipts deliberately survive ordinary bearer rotation. A separate
+    // read-only verification must instead remain tied to its exact bearer.
     bool currentScope() =>
-        _currentReviewed(school, assigned, scope, lease, cancel);
+        _currentReviewed(school, assigned, scope, lease, cancel) &&
+        _session.isCurrentBearer(lease);
     try {
       // A POST with private proof, but the server VERIFIES only. Do not reread
       // names or compare current revisions to the original committed review.
@@ -447,12 +450,23 @@ extension ReviewedAttendanceDirectory on SchoolDirectory {
       final receipt = _ReviewedReceiptJson(wire).parse(verification: true);
       return receipt == null ? null : _matchingReviewedReceipt(receipt, proof);
     } on DioException catch (error) {
-      if (!currentScope()) throw _forbidden;
+      if (!_currentReviewed(school, assigned, scope, lease, cancel)) {
+        throw _forbidden;
+      }
+      if (!currentScope()) throw _unavailable;
       throw switch (error.response?.statusCode) {
         401 => _signedOut,
         400 || 403 || 404 || 422 || 423 => _forbidden,
         _ => _unavailable,
       };
+    } on DirectoryFailure {
+      if (!_currentReviewed(school, assigned, scope, lease, cancel)) {
+        throw _forbidden;
+      }
+      // A superseded bearer cannot establish receipt evidence or denial for
+      // the new bearer. The original pending proof remains verification-only.
+      if (!currentScope()) throw _unavailable;
+      rethrow;
     }
   }
 
