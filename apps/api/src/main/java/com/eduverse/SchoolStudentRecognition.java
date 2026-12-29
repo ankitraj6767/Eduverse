@@ -370,24 +370,34 @@ class SchoolStudentRecognitionService {
             guardAssertion(school,student,year,p.classId(),fresh);
             schools.require(actor,school,DRAFT);
         }
+        var record=UUID.randomUUID();
         var saved=scope(db.sql("""
             insert into school_student_honour(school_id,student_id,id,academic_year_id,class_id,title,kind,
                 academic_year_label,class_label,section,recorded_on,author_subject)
             values(:school,:student,:record,:year,:class,:title,:kind,:yearLabel,:classLabel,:section,:day,:actor)
             returning id,state,revision
-            """),school,student).param("record",UUID.randomUUID()).param("year",year).param("class",p.classId()).param("title",title).param("kind",kind)
+            """),school,student).param("record",record).param("year",year).param("class",p.classId()).param("title",title).param("kind",kind)
             .param("yearLabel",p.academicYearLabel()).param("classLabel",p.classLabel()).param("section",p.section())
             .param("day",day.schoolDay()).param("actor",actor).query(StudentHonourReceipt.class).single();
         schools.require(actor,school,DRAFT);
         placement(school,student,year,day.schoolDay(),p.classId());
         audit(actor,school,saved.id(),"recognition.record.drafted");
-        if(withdrawalRecognitionGuardEnabled){
-            var fresh=clock(school);
-            if(!fresh.schoolDay().equals(day.schoolDay()))throw conflict();
-            placement(school,student,year,fresh.schoolDay(),p.classId());
-            guardAssertion(school,student,year,p.classId(),fresh);
-            schools.require(actor,school,DRAFT);
+        // Retain the existing independent draft grant. The audit and final
+        // placement reads may wait even with the prospective guard disabled.
+        schools.require(actor,school,DRAFT);
+        var fresh=clock(school);
+        if(!fresh.schoolDay().equals(day.schoolDay()))throw conflict();
+        try{
+            if(!p.equals(placement(school,student,year,fresh.schoolDay(),p.classId())))throw conflict();
+        }catch(ResponseStatusException denied){
+            if(denied.getStatusCode()==HttpStatus.NOT_FOUND)throw conflict();
+            throw denied;
         }
+        if(withdrawalRecognitionGuardEnabled)guardAssertion(school,student,year,p.classId(),fresh);
+        schools.require(actor,school,DRAFT);
+        if(!clock(school).schoolDay().equals(day.schoolDay()))throw conflict();
+        schools.require(actor,school,DRAFT);
+        if(!saved.equals(new StudentHonourReceipt(record,"DRAFT",0)))throw conflict();
         return saved;
     }
     @Transactional(isolation=Isolation.READ_COMMITTED)
