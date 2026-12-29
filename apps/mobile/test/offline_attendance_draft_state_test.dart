@@ -481,6 +481,54 @@ void main() {
     expect(draft.payloadForCommand(f.at(8), send), isNull);
   });
 
+  test('a current verification command hands off the exact payload once', () {
+    final f = _Fixture();
+    final draft = f.reviewed();
+    final send = f.dispatch(draft);
+    final payload = draft.payloadForCommand(f.at(6), send)!;
+    draft.resolveWriteFailure(
+      f.at(7),
+      send,
+      OfflineAttendanceWriteResult.uncertain,
+    );
+    final verify = f.verify(draft, 8);
+    expect(draft.payloadForCommand(f.at(9), verify), payload);
+    expect(draft.payloadForCommand(f.at(9), verify), isNull);
+    expect(draft.payloadForCommand(f.at(10), verify), isNull);
+    expect(draft.phase, OfflineAttendancePhase.verifyOnly);
+    expect(draft.requestFreshProof(f.at(10)), isNull);
+    expect(draft.resolveReceipt(f.at(11), verify, receipt), isTrue);
+    expect(draft.readHistoricalReceipt(f.at(11)), receipt);
+  });
+
+  test('repeated verification still observes expiry and scope loss', () {
+    final f = _Fixture();
+    final draft = f.reviewed();
+    final send = f.dispatch(draft);
+    final payload = draft.payloadForCommand(f.at(6), send)!;
+    draft.resolveWriteFailure(
+      f.at(7),
+      send,
+      OfflineAttendanceWriteResult.uncertain,
+    );
+    final verify = f.verify(draft, 8);
+    expect(draft.payloadForCommand(f.at(9), verify), payload);
+    expect(draft.payloadForCommand(f.at(37), verify), isNull);
+    expect(draft.requestFreshProof(f.at(37)), isNull);
+    expect(draft.payloadForCommand(f.at(38), verify), isNull);
+    expect(draft.resolveReceipt(f.at(38), verify, receipt), isFalse);
+    expect(draft.phase, OfflineAttendancePhase.verifyOnly);
+    final next = f.verify(draft, 39);
+    expect(draft.payloadForCommand(f.at(40), next), payload);
+    expect(
+      draft.payloadForCommand(f.at(41, scopeSchool: f.other), next),
+      isNull,
+    );
+    expect(draft.phase, OfflineAttendancePhase.closed);
+    expect(draft.resolveReceipt(f.at(42), next, receipt), isFalse);
+    expect(draft.payloadForCommand(f.at(42), send), isNull);
+  });
+
   test('an unacquired send cannot confirm; only fresh verify remains', () {
     final f = _Fixture();
     final draft = f.reviewed();
