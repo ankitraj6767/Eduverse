@@ -1,5 +1,3 @@
-import 'dart:async' show unawaited;
-
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
@@ -9,7 +7,7 @@ import '../data/public_admission_forms.dart';
 import '../data/school_providers.dart';
 import '../domain/school_brand.dart';
 
-class PublicAdmissionFormsScreen extends ConsumerStatefulWidget {
+class PublicAdmissionFormsScreen extends ConsumerWidget {
   const PublicAdmissionFormsScreen({
     required this.rawSlug,
     this.rawFormKey,
@@ -22,88 +20,7 @@ class PublicAdmissionFormsScreen extends ConsumerStatefulWidget {
   final String? rawAfter;
 
   @override
-  ConsumerState<PublicAdmissionFormsScreen> createState() =>
-      _PublicAdmissionFormsScreenState();
-}
-
-class _PublicAdmissionFormsScreenState
-    extends ConsumerState<PublicAdmissionFormsScreen> {
-  late final AppLifecycleListener _lifecycle;
-  ModalRoute<dynamic>? _route;
-  bool _refreshing = false;
-  int _refreshTicket = 0;
-
-  String get rawSlug => widget.rawSlug;
-  String? get rawFormKey => widget.rawFormKey;
-  String? get rawAfter => widget.rawAfter;
-
-  @override
-  void initState() {
-    super.initState();
-    _lifecycle = AppLifecycleListener(
-      onResume: () => unawaited(_refreshPublishedRoute()),
-    );
-  }
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _route = ModalRoute.of(context);
-  }
-
-  @override
-  void didUpdateWidget(PublicAdmissionFormsScreen oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.rawSlug != rawSlug ||
-        oldWidget.rawFormKey != rawFormKey ||
-        oldWidget.rawAfter != rawAfter) {
-      _refreshTicket++;
-      _refreshing = false;
-    }
-  }
-
-  Future<void> _refreshPublishedRoute() async {
-    if (!mounted || _route?.isCurrent != true) return;
-    final slug = SchoolSlug.tryParse(rawSlug);
-    final key = rawFormKey == null ? null : PublicFormKey.tryParse(rawFormKey!);
-    final after = rawAfter == null ? null : PublicFormKey.tryParse(rawAfter!);
-    if (slug == null ||
-        (rawFormKey != null && key == null) ||
-        (rawAfter != null && after == null)) {
-      return;
-    }
-    final ticket = ++_refreshTicket;
-    setState(() => _refreshing = true);
-    var published = false;
-    try {
-      // Hide the previous preview first and reprove the public school before
-      // issuing a new exact form or catalogue request.
-      final brand = await ref.refresh(schoolBrandProvider(slug).future);
-      published = brand.slug == slug;
-    } on Object {
-      // The profile provider retains its normal error and retry presentation.
-    }
-    if (!mounted || ticket != _refreshTicket) return;
-    if (published) {
-      if (key == null) {
-        ref.invalidate(
-          publishedAdmissionFormsProvider((slug: slug, after: after)),
-        );
-      } else {
-        ref.invalidate(publicAdmissionFormProvider((slug: slug, key: key)));
-      }
-    }
-    setState(() => _refreshing = false);
-  }
-
-  @override
-  void dispose() {
-    _lifecycle.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final slug = SchoolSlug.tryParse(rawSlug);
     final rawKey = rawFormKey;
     final key = rawKey == null ? null : PublicFormKey.tryParse(rawKey);
@@ -139,16 +56,9 @@ class _PublicAdmissionFormsScreenState
             child: const Text('Check my application status'),
           )
         : null;
-    final profile = ref.watch(schoolBrandProvider(slug));
-    if (_refreshing) {
-      return _FormsFrame(
-        fallback: fallback,
-        backLabel: backLabel,
-        statusLink: statusLink,
-        child: const _Loading('Checking the public school profile'),
-      );
-    }
-    return profile.when(
+    return ref
+        .watch(schoolBrandProvider(slug))
+        .when(
           skipLoadingOnRefresh: false,
           loading: () => _FormsFrame(
             statusLink: statusLink,
