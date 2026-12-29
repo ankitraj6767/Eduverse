@@ -48,11 +48,15 @@ class AdmissionCaseMoveAuthorityTest {
         move(b.school(),CASE,MANAGER,"review",0).andExpect(status().isForbidden());
         move(a.school(),CASE,OPEN_ONLY,"admitted",0).andExpect(status().isUnprocessableEntity());
         move(a.school(),CASE,OPEN_ONLY,"review",0).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
             .andExpect(jsonPath("$.stageKey").value("review")).andExpect(jsonPath("$.revision").value(1));
         move(a.school(),CASE,MANAGER,"review",0).andExpect(status().isConflict());
         move(a.school(),CASE,OPEN_ONLY,"admitted",1).andExpect(status().isForbidden());
         assertState(a,"review",1,2,1);
         move(a.school(),CASE,MANAGER,"admitted",1).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
             .andExpect(jsonPath("$.stageKey").value("admitted")).andExpect(jsonPath("$.outcome").value("ADMITTED"))
             .andExpect(jsonPath("$.revision").value(2));
         assertState(a,"admitted",2,3,2);
@@ -61,6 +65,21 @@ class AdmissionCaseMoveAuthorityTest {
             assertThat(count(c,"select count(*) from audit_event where school_id=? and action='admissions.case.decided'",a.school())).isEqualTo(1);
         }
         assertState(b,"entry",0,1,0);
+    }
+
+    @Test void moveRequiresExactJsonIntegerRevisionAndLeavesRejectedRequestsUnchanged()throws Exception{
+        var a=fixture(MANAGER);
+        for(String token:List.of("\"0\"","0.0","false","null","-1","9007199254740991")){
+            mvc.perform(post("/api/v1/schools/"+a.school()+"/admission-cases/"+CASE+"/moves")
+                .with(jwt().jwt(j->j.subject(MANAGER))).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"targetStage\":\"review\",\"expectedRevision\":"+token+"}"))
+                .andExpect(status().isBadRequest());
+        }
+        assertState(a,"entry",0,1,0);
+        move(a.school(),CASE,MANAGER,"review",0).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(jsonPath("$.revision").value(1));
+        assertState(a,"review",1,2,1);
     }
 
     @Test void actualCaseRowWaitAndLateTransitionGrantLossCannotMove()throws Exception{
