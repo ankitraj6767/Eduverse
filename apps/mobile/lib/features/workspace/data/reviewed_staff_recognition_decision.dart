@@ -92,6 +92,9 @@ extension RecognitionDecisionDirectory on SchoolDirectory{
       await review._run(cancel,(request)=>_RecognitionReviewReader(this,school,selected,lease,request).draft());
       if(cancel.isCancelled||!_recognitionCurrent(school,review)||!review._fence.available(claim))throw _forbidden;
       review._choice=choice;
+    }on DirectoryFailure catch(error){
+      if(_recognitionDecisionAuthorityDenied(error)){review.forget();}
+      rethrow;
     }finally{review._busy=false;}
   }
   bool canConfirmRecognitionReview(SchoolMembership school,ReviewedRecognitionDecision review)=>
@@ -143,6 +146,9 @@ extension RecognitionDecisionDirectory on SchoolDirectory{
       });
       if(cancel.isCancelled||!_recognitionCurrent(school,review)||review._contradiction)return RecognitionReviewOutcome.uncertain;
       review._finished=true;return RecognitionReviewOutcome.recorded;
+    }on DirectoryFailure catch(error){
+      if(_recognitionDecisionAuthorityDenied(error)){review.forget();}
+      return review._attempted?RecognitionReviewOutcome.uncertain:RecognitionReviewOutcome.notSent;
     }catch(_){return review._attempted?RecognitionReviewOutcome.uncertain:RecognitionReviewOutcome.notSent;}
     finally{review._busy=false;}
   }
@@ -158,10 +164,16 @@ extension RecognitionDecisionDirectory on SchoolDirectory{
         _RecognitionReviewReader(this,school,selected,lease,request)));
       if(cancel.isCancelled||!_recognitionCurrent(school,review)||review._contradiction)return RecognitionReviewOutcome.uncertain;
       review._finished=true;return RecognitionReviewOutcome.observed;
+    }on DirectoryFailure catch(error){
+      if(_recognitionDecisionAuthorityDenied(error)){review.forget();}
+      return RecognitionReviewOutcome.uncertain;
     }catch(_){return RecognitionReviewOutcome.uncertain;}
     finally{review._busy=false;}
   }
 }
+bool _recognitionDecisionAuthorityDenied(DirectoryFailure error)=>
+  error.kind==DirectoryFailureKind.forbidden||error.kind==DirectoryFailureKind.signInRequired;
+
 final class _RecognitionReviewReader{
   _RecognitionReviewReader(this.directory,this.school,this.selected,this.lease,this.request);
   final SchoolDirectory directory;
