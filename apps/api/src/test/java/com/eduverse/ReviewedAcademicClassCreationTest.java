@@ -74,6 +74,37 @@ class ReviewedAcademicClassCreationTest {
         assertThat(stored(f)).isEqualTo(after);assertThat(stored(peer)).isEqualTo(peerBefore);
     }
 
+    @Test void reviewedSectionsRemainDistinctUnderOneOrdinaryClassLabel()throws Exception{
+        var f=fixture(MANAGER);
+        String label="Synthetic Grade Two";
+        var before=stored(f);
+        review(f,YEAR,MANAGER,label,"A").andExpect(status().isOk())
+            .andExpect(jsonPath("$.observation").value("UNUSED_AT_REVIEW"));
+        review(f,YEAR,MANAGER,label,"B").andExpect(status().isOk())
+            .andExpect(jsonPath("$.observation").value("UNUSED_AT_REVIEW"));
+        assertThat(stored(f)).isEqualTo(before);
+        var first=create(f,YEAR,MANAGER,label,"A").andExpect(status().isCreated()).andReturn().getResponse();
+        var second=create(f,YEAR,MANAGER,label,"B").andExpect(status().isCreated()).andReturn().getResponse();
+        UUID a=UUID.fromString(json.readTree(first.getContentAsString()).path("id").asText());
+        UUID b=UUID.fromString(json.readTree(second.getContentAsString()).path("id").asText());
+        assertThat(a).isNotEqualTo(b);
+        var after=stored(f);
+        observe(f,YEAR,MANAGER,label,"A").andExpect(status().isOk())
+            .andExpect(jsonPath("$.id").value(a.toString())).andExpect(jsonPath("$.yearId").value(YEAR.toString()))
+            .andExpect(jsonPath("$.label").value(label)).andExpect(jsonPath("$.section").value("A"));
+        observe(f,YEAR,MANAGER,label,"B").andExpect(status().isOk())
+            .andExpect(jsonPath("$.id").value(b.toString())).andExpect(jsonPath("$.yearId").value(YEAR.toString()))
+            .andExpect(jsonPath("$.label").value(label)).andExpect(jsonPath("$.section").value("B"));
+        assertThat(stored(f)).isEqualTo(after);
+        try(var c=db()){
+            assertThat(count(c,"select count(*) from academic_class where school_id=? and year_id=? and label=?",f.school(),YEAR,label)).isEqualTo(2);
+            assertThat(count(c,"select count(*) from academic_class where school_id=? and year_id=? and id=? and label='Synthetic existing class' and section='A'",f.school(),YEAR,KNOWN)).isOne();
+            assertThat(count(c,"select count(*) from audit_event where school_id=? and action='academic.class.created'",f.school())).isEqualTo(2);
+            assertThat(count(c,"select count(*) from student_placement where school_id=?",f.school())).isZero();
+            assertThat(count(c,"select count(*) from class_staff where school_id=?",f.school())).isZero();
+        }
+    }
+
     @Test void bothExistingGrantsAndExactYearRequiredAndStrictNoRawQueryOrBodyExtras()throws Exception{
         var f=fixture(MANAGER);var before=stored(f);
         for(String actor:List.of(READER,MANAGE_ONLY)){
