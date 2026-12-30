@@ -45,6 +45,7 @@ export default async function AdmissionFormsPage({ params, searchParams }: {
       <p className="eyebrow">{school.displayName}</p><h1>Admissions forms</h1>
       <p className="lead">Define what applicants see and control when each form accepts applications. Both open intake and public school branding are required for a form to appear on the school website.</p>
 
+      {definitions.length > 0 && <p><Link className="button secondary" href={url + '/forms/reviewed'}>Review a new closed form</Link></p>}
       {definitions.length ? <FormEditor schoolId={school.id} pipelines={definitions} /> :
         <section className={'panel ' + styles.panel}><h2>No admissions pipeline available</h2>
           <p className="hint">Create a <Link href={url + '/pipelines/new'}>pipeline</Link> before setting up a form.</p></section>}
