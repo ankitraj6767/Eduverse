@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "base": "653a6de46cde6d3832a686d18959c2f61c559407",
+  "candidate": "3b6b627b221e7eb2d380214958c2d49beeece067",
+  "tree": "c3bbd2ee01906f02def74ef27ab3edacf2d8d2aa",
+  "paths": [
+    "apps/web/e2e/fixture.mjs",
+    "apps/web/e2e/reviewed-admission-form-draft-fixture.mjs",
+    "apps/web/e2e/reviewed-admission-form-draft.spec.ts"
+  ]
+}
