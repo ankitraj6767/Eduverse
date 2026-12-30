@@ -183,6 +183,119 @@ void main() {
     if (show) await tap(tester, 'My teacher cover');
   }
 
+  test('reviewed self cover enable and disable each send one exact preference', () async {
+    bool? enabled;
+    final adapter = _CoverProofAdapter((r) {
+      if (r.path == _profile) {
+        if (r.method == 'PUT') {
+          final data = r.data as Map<String, Object?>;
+          expect(data.keys, ['enabled']);
+          enabled = data['enabled'] as bool;
+        }
+        return (200, _ownProfile(enabled: enabled));
+      }
+      return _standard(r);
+    });
+    await signIn(adapter);
+    final life = CancelToken();
+    for (final desired in [true, false]) {
+      final window = await directory.teacherCoverWindow(school);
+      final before = adapter.requests.where((r) => r.method == 'PUT').length;
+      final review = await directory.reviewCoverPreference(school, window,
+        enabled: desired, cancel: life);
+      expect(adapter.requests.where((r) => r.method == 'PUT'), hasLength(before));
+      expect(await directory.confirmCoverPreference(school, review, cancel: life),
+        CoverPreferenceOutcome.recorded);
+      expect(await directory.confirmCoverPreference(school, review, cancel: life),
+        CoverPreferenceOutcome.notSent);
+      final writes = adapter.requests.where((r) => r.method == 'PUT').toList();
+      expect(writes, hasLength(before + 1));
+      expect(writes.last.path, _profile);
+      expect(writes.last.data, {'enabled': desired});
+      expect(writes.last.followRedirects, isFalse);
+      expect(writes.last.headers['Cache-Control'], 'no-store');
+    }
+    expect(adapter.requests.where((r) => r.path == _mine), isEmpty);
+  });
+
+  test('cover preference current authority loss before confirm sends no write', () async {
+    var allowed = true;
+    final adapter = _CoverProofAdapter((r) {
+      if (r.path == membershipPath && !allowed) return (200, [activeMember]);
+      if (r.path == _profile) return (200, _ownProfile(enabled: false));
+      return _standard(r);
+    });
+    await signIn(adapter);
+    final life = CancelToken();
+    final window = await directory.teacherCoverWindow(school);
+    final review = await directory.reviewCoverPreference(school, window,
+      enabled: true, cancel: life);
+    allowed = false;
+    expect(await directory.confirmCoverPreference(school, review, cancel: life),
+      CoverPreferenceOutcome.notSent);
+    expect(adapter.requests.where((r) => r.method != 'GET'), isEmpty);
+  });
+
+  for (final condition in ['receipt', 'readback']) {
+    test('uncertain cover preference $condition never resends', () async {
+      var wrote = false;
+      final adapter = _CoverProofAdapter((r) {
+        if (r.path == _profile) {
+          if (r.method == 'PUT') {
+            wrote = true;
+            return (200, condition == 'receipt'
+              ? {..._ownProfile(), 'extra': 'unexpected'} : _ownProfile());
+          }
+          return (200, _ownProfile(enabled: false,
+            number: wrote && condition == 'readback' ? 901 : 900));
+        }
+        return _standard(r);
+      });
+      await signIn(adapter);
+      final life = CancelToken();
+      final window = await directory.teacherCoverWindow(school);
+      final review = await directory.reviewCoverPreference(school, window,
+        enabled: true, cancel: life);
+      expect(await directory.confirmCoverPreference(school, review, cancel: life),
+        CoverPreferenceOutcome.uncertain);
+      expect(await directory.confirmCoverPreference(school, review, cancel: life),
+        CoverPreferenceOutcome.notSent);
+      expect(adapter.requests.where((r) => r.method == 'PUT'), hasLength(1));
+    });
+  }
+
+  test('relock invalidates reviewed cover preference before write', () async {
+    final adapter = _CoverProofAdapter((r) => r.path == _profile
+      ? (200, _ownProfile(enabled: false)) : _standard(r));
+    await signIn(adapter);
+    final life = CancelToken();
+    final window = await directory.teacherCoverWindow(school);
+    final review = await directory.reviewCoverPreference(school, window,
+      enabled: true, cancel: life);
+    session.suspendProtectedReads();
+    expect(await directory.confirmCoverPreference(school, review, cancel: life),
+      CoverPreferenceOutcome.notSent);
+    expect(adapter.requests.where((r) => r.method != 'GET'), isEmpty);
+  });
+
+  testWidgets('cover preference needs explicit separate confirmation', (tester) async {
+    var enabled = false;
+    final adapter = _CoverProofAdapter((r) {
+      if (r.path == _profile) {
+        if (r.method == 'PUT') enabled = true;
+        return (200, _ownProfile(enabled: enabled));
+      }
+      return _standard(r);
+    });
+    await open(tester, adapter);
+    await tap(tester, 'Review cover preference');
+    expect(find.text('Enable my cover profile'), findsOneWidget);
+    expect(adapter.requests.where((r) => r.method != 'GET'), isEmpty);
+    await tap(tester, 'Confirm this cover preference');
+    expect(find.text('Exact cover preference verified.'), findsOneWidget);
+    expect(adapter.requests.where((r) => r.method == 'PUT'), hasLength(1));
+  });
+
   test(
     'independent exact cover grant and current capability must precede profile',
     () async {

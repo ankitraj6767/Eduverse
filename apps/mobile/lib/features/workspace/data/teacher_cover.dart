@@ -344,3 +344,172 @@ extension TeacherCoverDirectory on SchoolDirectory {
     return fresh;
   }
 }
+
+enum CoverPreferenceOutcome { recorded, uncertain, notSent }
+
+typedef _CoverPreferenceProfile = (String?, String?, bool);
+
+final class CoverPreferenceReview {
+  CoverPreferenceReview._(this._scope, this._profile, this.enabled);
+  final _CoverScope _scope;
+  final _CoverPreferenceProfile _profile;
+  final bool enabled;
+  bool _started = false;
+  bool _sent = false;
+}
+
+final _coverPreferenceAttempts = Expando<(int, Set<String>)>();
+final _coverPreferenceNull = Object();
+
+_CoverPreferenceProfile _coverPreferenceWire(String raw) {
+  final wire = _StaffCategoryWire(raw);
+  Object nullable() {
+    wire._space();
+    if (raw.startsWith('null', wire._at)) {
+      wire._at += 4;
+      return _coverPreferenceNull;
+    }
+    return wire._string();
+  }
+  final row = wire._object(3, (name) => switch (name) {
+    'id' || 'label' => nullable(),
+    'enabled' => wire._boolean(),
+    _ => throw _invalid,
+  });
+  wire._end();
+  final enabled = row['enabled']! as bool;
+  if (identical(row['id'], _coverPreferenceNull)) {
+    if (enabled || !identical(row['label'], _coverPreferenceNull)) throw _invalid;
+    return (null, null, false);
+  }
+  return (_id(row), _coverLabel(row, 'label'), enabled);
+}
+
+extension CoverPreferenceDirectory on SchoolDirectory {
+  void _requireCoverPreference(SchoolMembership school, _CoverScope scope,
+      CancelToken request) {
+    if (!school.canReadOwnTeacherCover || scope != _coverScope(school) ||
+        request.isCancelled || _session.phase != SessionPhase.signedIn ||
+        _session.protectedReadsSuspended) {
+      throw _forbidden;
+    }
+  }
+
+  Future<void> _proveCoverPreference(SchoolMembership school, _CoverScope scope,
+      CancelToken request) async {
+    _requireCoverPreference(school, scope, request);
+    final rows = await _readMemberships(cancel: request, retryUnauthorized: false,
+        requireCompleteResponse: true, exactPrivateJson: true);
+    _requireCoverPreference(school, scope, request);
+    final exact = rows.where((row) => row.id == school.id).toList();
+    if (exact.length != 1 || exact.single.slug != school.slug ||
+        !exact.single.canReadOwnTeacherCover) {
+      throw _forbidden;
+    }
+    final allowed = await _read<bool>(
+      '/api/v1/schools/${school.id}/timetable-substitutions/capabilities',
+      cancel: request, retryUnauthorized: false, requireCompleteResponse: true,
+      requirePrivateNoStore: true, requireExactUtf8JsonMediaType: true,
+      rawJsonByteLimit: 4096, parse: (raw) {
+        if (raw is! String) throw _invalid;
+        final wire = _StaffCategoryWire(raw);
+        final row = wire._object(6, (name) => switch (name) {
+          'canRead' || 'canDraft' || 'canPublish' || 'canCover' => wire._boolean(),
+          'schoolToday' || 'timezone' => wire._string(),
+          _ => throw _invalid,
+        });
+        wire._end();
+        _date(row, 'schoolToday');
+        final zone = _field(row, 'timezone', 64);
+        if (_transportZoneLabel.stringMatch(zone) != zone) throw _invalid;
+        return row['canCover'] == true;
+      });
+    _requireCoverPreference(school, scope, request);
+    if (!allowed) throw _forbidden;
+  }
+
+  Future<_CoverPreferenceProfile> _coverPreferenceProfile(SchoolMembership school,
+      _CoverScope scope, CancelToken request) async {
+    await _proveCoverPreference(school, scope, request);
+    final profile = await _read<_CoverPreferenceProfile>(
+      '${_ownCoverPath(school)}/profile',
+      cancel: request, retryUnauthorized: false, requireCompleteResponse: true,
+      requirePrivateNoStore: true, requireExactUtf8JsonMediaType: true,
+      rawJsonByteLimit: 4096, parse: (raw) {
+        if (raw is! String) throw _invalid;
+        return _coverPreferenceWire(raw);
+      });
+    await _proveCoverPreference(school, scope, request);
+    return profile;
+  }
+
+  Future<CoverPreferenceReview> reviewCoverPreference(SchoolMembership school,
+      TeacherCoverWindow window, {required bool enabled, required CancelToken cancel}) async {
+    final scope = window._scope;
+    final profile = await _withStaffFollowupTransport(cancel,
+      (request) => _coverPreferenceProfile(school, scope, request));
+    if (profile.$3 != window.profileEnabled || profile.$3 == enabled) throw _invalid;
+    if (window.profileEnabled && profile.$1 != window._enabledProfile) throw _invalid;
+    return CoverPreferenceReview._(scope, profile, enabled);
+  }
+
+  Future<CoverPreferenceOutcome> confirmCoverPreference(SchoolMembership school,
+      CoverPreferenceReview review, {required CancelToken cancel}) async {
+    if (review._started) return CoverPreferenceOutcome.notSent;
+    review._started = true;
+    final scope = review._scope;
+    try {
+      return await _withStaffFollowupTransport(cancel, (request) async {
+        final prior = await _coverPreferenceProfile(school, scope, request);
+        if (prior != review._profile) return CoverPreferenceOutcome.notSent;
+        final lease = await _session.access();
+        void current() {
+          _requireCoverPreference(school, scope, request);
+          if (!_session.isCurrentBearer(lease)) throw _signedOut;
+        }
+        current();
+        var attempts = _coverPreferenceAttempts[this];
+        if (attempts == null || attempts.$1 != _session.generation) {
+          attempts = (_session.generation, <String>{});
+          _coverPreferenceAttempts[this] = attempts;
+        }
+        if (!attempts.$2.add(school.id)) return CoverPreferenceOutcome.notSent;
+        review._sent = true;
+        final response = await _dio.put<ResponseBody>(
+          '${_ownCoverPath(school)}/profile',
+          data: {'enabled': review.enabled},
+          cancelToken: request,
+          options: Options(
+            contentType: Headers.jsonContentType,
+            responseType: ResponseType.stream, validateStatus: (status) => status == 200,
+            receiveDataWhenStatusError: false, followRedirects: false,
+            headers: {'Authorization': 'Bearer ${lease.token}', 'Accept': 'application/json',
+              'Cache-Control': 'no-store'},
+          ),
+        );
+        current();
+        final body = response.data;
+        if (body == null || response.statusCode != 200 ||
+            !_staffFollowupPrivateReceipt(response.headers)) {
+          request.cancel();
+          return CoverPreferenceOutcome.uncertain;
+        }
+        final raw = await readBoundedUtf8Body(body.stream, maxBytes: 4096,
+            ensureCurrent: current, abort: request.cancel);
+        final receipt = _coverPreferenceWire(raw);
+        if (receipt.$1 == null || receipt.$3 != review.enabled ||
+            (prior.$1 != null && receipt.$1 != prior.$1)) {
+          throw _invalid;
+        }
+        current();
+        final fresh = await _coverPreferenceProfile(school, scope, request);
+        current();
+        if (fresh != receipt) throw _invalid;
+        attempts.$2.remove(school.id);
+        return CoverPreferenceOutcome.recorded;
+      });
+    } catch (_) {
+      return review._sent ? CoverPreferenceOutcome.uncertain : CoverPreferenceOutcome.notSent;
+    }
+  }
+}

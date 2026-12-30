@@ -24,6 +24,7 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
   StaffReportReviewObservation? _release;
   StaffReportReviewObservation? _attendanceSource;
   StaffReportReviewObservation? _examSource;
+  StaffReportReviewObservation? _schedule;
   StaffReportReviewContinuity? _statusContinuity;
   ({StaffReviewCohort after, int page})? _cohortPosition;
   ({StaffReviewLearner after, int page})? _learnerPosition;
@@ -55,6 +56,7 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
       _release = null;
       _attendanceSource = null;
       _examSource = null;
+      _schedule = null;
       _statusContinuity = null;
       _learner = null;
       _cohort = null;
@@ -72,7 +74,9 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
   bool _back() {
     if (!_current || _cohort == null) return false;
     setState(() {
-      if (_release != null) {
+      if (_schedule != null) {
+        _schedule = null;
+      } else if (_release != null) {
         _release = null;
       } else if (_approval != null) {
         _approval = null;
@@ -109,6 +113,7 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
     final preview = _draftPreview;
     final source = _attendanceSource;
     final exam = _examSource;
+    final schedule = _schedule;
     if (cohort == null) return _cohorts();
     final release = _release;
     if (release != null && learner != null && widget.runtime.directory.canReviewAssignedReportRelease(widget.school, cohort, learner, release)) {
@@ -134,7 +139,7 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
           child: TextButton(
             onPressed: _back,
             child: Text(
-              check != null || preview != null || source != null || exam != null
+              check != null || preview != null || source != null || exam != null || schedule != null
                   ? 'Back to recorded report status'
                   : learner == null
                   ? 'Back to report cohorts'
@@ -145,6 +150,8 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
         Expanded(
           child: learner == null
               ? _learners(cohort)
+              : schedule != null
+              ? _scheduleEvidence(cohort, learner, schedule)
               : exam != null
               ? _examSourceEvidence(cohort, learner, exam)
               : source != null
@@ -363,6 +370,7 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
             observed.canCheckReleasedExamSource;
         final showApproval = runtime.directory.canReviewAssignedReportApproval(school,cohort,learner,observed);
         final showRelease = runtime.directory.canReviewAssignedReportRelease(school, cohort, learner, observed);
+        final showSchedule = observed.canCheckSchedule && school.permissions.contains('reports.cards.publish');
         final firstIntent = 6 + (showPreview ? 1 : 0) + (showApproval ? 1 : 0) + (showRelease ? 1 : 0);
         bool current() =>
             mounted &&
@@ -373,13 +381,15 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
             _release == null &&
             _attendanceSource == null &&
             _examSource == null &&
+            _schedule == null &&
             identical(_cohort, cohort) &&
             identical(_learner, learner);
         return _List(
           count: firstIntent +
               intents.length +
               (showSource ? 1 : 0) +
-              (showExam ? 1 : 0),
+              (showExam ? 1 : 0) +
+              (showSchedule ? 1 : 0),
           item: (_, index) => switch (index) {
             0 => _Heading(
               'Recorded report review status',
@@ -438,6 +448,14 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
                   if (current()) setState(() => _examSource = observed);
                 },
                 child: const Text('Check released exam evidence'),
+              ),
+            _ when showSchedule && index == firstIntent + intents.length +
+                (showSource ? 1 : 0) + (showExam ? 1 : 0) =>
+              OutlinedButton(
+                onPressed: () {
+                  if (current()) setState(() => _schedule = observed);
+                },
+                child: const Text('Check recorded publication schedule'),
               ),
             _ => OutlinedButton(
               onPressed: () {
@@ -532,6 +550,34 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
       }
       return _List(count: rows.length, item: (_, i) => rows[i]);
     },
+  );
+
+  Widget _scheduleEvidence(
+    StaffReviewCohort cohort,
+    StaffReviewLearner learner,
+    StaffReportReviewObservation selected,
+  ) => _WorkspacePager<StaffReportScheduleObservation, Never>(
+    key: ValueKey(('report-schedule-observation', selected)),
+    load: (_, cancel) => widget.runtime.directory.checkStaffReportSchedule(
+      widget.school, cohort, learner, selected, cancel: cancel,
+    ),
+    signOut: _session.signOut,
+    errorTitle: 'Recorded publication schedule unavailable',
+    content: (result, _, refresh, _) => _List(
+      count: 7,
+      item: (_, index) => switch (index) {
+        0 => const _Heading('Recorded publication schedule', 'Exact report · Read only'),
+        1 => ListTile(title: const Text('Scheduled card version'), subtitle: Text('${result.cardVersion}')),
+        2 => ListTile(title: const Text('Schedule revision'), subtitle: Text('${result.scheduleRevision}')),
+        3 => ListTile(title: const Text('Recorded schedule state'), subtitle: Text(result.state.name)),
+        4 => ListTile(title: const Text('Scheduled instant (UTC)'), subtitle: Text(result.publishAt.toIso8601String())),
+        5 => Text(result.processedAt == null ? 'Not processed' : 'Processed instant (UTC): ${result.processedAt?.toIso8601String()}'),
+        _ => Column(children: [
+          const Text('This recorded schedule does not confirm report availability, release readiness or family delivery. No changes made.'),
+          OutlinedButton(onPressed: refresh, child: const Text('Check recorded publication schedule again')),
+        ]),
+      },
+    ),
   );
 
   Widget _examSourceEvidence(

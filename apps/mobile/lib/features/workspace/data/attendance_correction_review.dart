@@ -535,3 +535,180 @@ List<AttendanceCorrectionReviewRow> _parseCorrectionReviewPage(
   reader._end();
   return rows;
 }
+
+/// Separate school-wide read-only observation. The day carries the exact
+/// discovered year and class and never represents an assigned teacher.
+final class ManagedCorrectionObservationDay {
+  const ManagedCorrectionObservationDay._(this._year, this._course, this._day);
+  final AcademicYear _year;
+  final AcademicClass _course;
+  final AttendanceCorrectionReviewDay _day;
+  DateTime get date => _day.date;
+}
+
+extension ManagedCorrectionObservationGrant on SchoolMembership {
+  bool get canObserveManagedCorrections =>
+      canReadClassAttendance &&
+      permissions.contains('attendance.manage') &&
+      permissions.contains('attendance.corrections.decide');
+}
+
+extension ManagedCorrectionObservationDirectory on SchoolDirectory {
+  _CorrectionScope _managedCorrectionScope(
+    SchoolMembership school, AcademicYear year, AcademicClass course,
+  ) => (
+    _academicDiscoveryAuthority, school.id, year.id, course.id,
+    _session.generation, _session.protectedReadEpoch,
+  );
+
+  void _requireManagedCorrectionSelection(
+    SchoolMembership school, AcademicYear year, AcademicClass course,
+  ) {
+    if (_session.phase != SessionPhase.signedIn ||
+        _session.protectedReadsSuspended ||
+        !school.canObserveManagedCorrections ||
+        !_matchesClass(school, year, course) ||
+        year._discoveryScope != _academicDiscoveryScope(school) ||
+        !identical(course._selectedYear, year)) {
+      throw _forbidden;
+    }
+  }
+
+  ManagedCorrectionObservationDay? selectManagedCorrectionObservationDay(
+    SchoolMembership school, AcademicYear year, AcademicClass course,
+    String input,
+  ) {
+    try {
+      _requireManagedCorrectionSelection(school, year, course);
+      final date = _date({'day': input.trim()}, 'day');
+      if (date.isBefore(year.startsOn) || date.isAfter(year.endsOn)) return null;
+      return ManagedCorrectionObservationDay._(
+        year, course, AttendanceCorrectionReviewDay._(AttendanceCorrectionDay._(
+          _managedCorrectionScope(school, year, course), date,
+          '/api/v1/schools/${school.id}/academic-years/${year.id}/classes/${course.id}'
+          '/attendance/${_schoolDatePath(date)}/corrections',
+        )),
+      );
+    } on DirectoryFailure {
+      return null;
+    }
+  }
+
+  Future<T> _managedCorrectionObservation<T>(
+    SchoolMembership school, ManagedCorrectionObservationDay access,
+    CancelToken lifetime, Future<T> Function(CancelToken) read,
+  ) => _withStaffFollowupTransport(lifetime, (request) async {
+    final year = access._year, course = access._course;
+    final lease = await _session.access();
+    void current() {
+      _requireManagedCorrectionSelection(school, year, course);
+      if (lifetime.isCancelled || request.isCancelled ||
+          !_session.isCurrentBearer(lease) ||
+          access._day._proof._scope != _managedCorrectionScope(school, year, course)) {
+        throw _signedOut;
+      }
+    }
+
+    Future<void> prove() async {
+      current();
+      final memberships = await _readMemberships(
+        cancel: request, retryUnauthorized: false,
+        requireCompleteResponse: true, exactPrivateJson: true,
+      );
+      current();
+      final exact = memberships.where((row) => row.id == school.id);
+      if (memberships.map((row) => row.id).toSet().length != memberships.length ||
+          exact.length != 1 || !exact.single.canObserveManagedCorrections ||
+          exact.single.slug.value != school.slug.value ||
+          exact.single.displayName != school.displayName) {
+        throw _forbidden;
+      }
+      // Current native capability also verifies school, academic year,
+      // exact class and civil date; compare the selected catalogue labels.
+      await _read<void>(
+        '${access._day._proof._path}/capabilities',
+        cancel: request, retryUnauthorized: false,
+        requireCompleteResponse: true, requirePrivateNoStore: true,
+        requireExactUtf8JsonMediaType: true, rawJsonByteLimit: 4096,
+        badRequest: _invalidDate,
+        parse: (wire) {
+          if (wire is! String) throw _invalid;
+          final reader = _StaffCategoryWire(wire);
+          final fields = reader._object(6, (name) => switch (name) {
+            'classLabel' || 'section' || 'yearLabel' => reader._string(),
+            'canRequest' || 'canDecide' || 'requiresApprovalForExisting' =>
+                reader._boolean(),
+            _ => throw _invalid,
+          });
+          reader._end();
+          if (fields['canDecide'] != true || fields['classLabel'] != course.label ||
+              fields['section'] != course.section || fields['yearLabel'] != year.label) {
+            throw _forbidden;
+          }
+        },
+      );
+      current();
+    }
+
+    // Reject stale selection before any protected correction read.
+    current();
+    await prove();
+    final result = await read(request);
+    current();
+    await prove();
+    current();
+    return result;
+  });
+
+  Future<AttendanceCorrectionReviewPage> managedCorrectionObservationPage(
+    SchoolMembership school, ManagedCorrectionObservationDay access, {
+    AttendanceCorrectionReviewCursor? after, required CancelToken cancel,
+  }) => _managedCorrectionObservation(school, access, cancel, (request) async {
+    final day = access._day;
+    if (after != null && !identical(after._day, day)) throw _forbidden;
+    final raw = await _read<List<AttendanceCorrectionReviewRow>>(
+      day._proof._path,
+      query: {'limit': _reviewCorrectionPageSize + 1, 'after': ?after?._after},
+      cancel: request, retryUnauthorized: false, requireCompleteResponse: true,
+      requirePrivateNoStore: true, requireExactUtf8JsonMediaType: true,
+      rawJsonByteLimit: 128 * 1024, badRequest: _invalidDate,
+      parse: (wire) => _parseCorrectionReviewPage(wire, day, after?._after),
+    );
+    final visible = raw.take(_reviewCorrectionPageSize)
+        .map((row) => AttendanceCorrectionReviewRow._(day, row._record, false))
+        .toList(growable: false);
+    return AttendanceCorrectionReviewPage._(
+      List.unmodifiable(visible),
+      raw.length > _reviewCorrectionPageSize
+          ? AttendanceCorrectionReviewCursor._(day, visible.last._record._recordId)
+          : null,
+    );
+  });
+
+  Future<AttendanceCorrectionReviewRow> exactManagedCorrectionObservation(
+    SchoolMembership school, ManagedCorrectionObservationDay access,
+    AttendanceCorrectionReviewRow selected, {required CancelToken cancel}
+  ) => _managedCorrectionObservation(school, access, cancel, (request) async {
+    final day = access._day;
+    if (!identical(selected._day, day) || selected.canReviewDecision) throw _forbidden;
+    final prior = selected._record;
+    final after = _reviewCorrectionPredecessor(prior._recordId);
+    final rows = await _read<List<AttendanceCorrectionReviewRow>>(
+      day._proof._path, query: {'limit': 1, 'after': ?after},
+      cancel: request, retryUnauthorized: false, requireCompleteResponse: true,
+      requirePrivateNoStore: true, requireExactUtf8JsonMediaType: true,
+      rawJsonByteLimit: 16 * 1024, badRequest: _invalidDate,
+      parse: (wire) => _parseCorrectionReviewPage(wire, day, after),
+    );
+    if (rows.length != 1) throw _invalid;
+    final record = rows.single._record;
+    if (record._recordId != prior._recordId || record.studentId != prior.studentId ||
+        record.original != prior.original || record.requested != prior.requested ||
+        record._originalRevision != prior._originalRevision || record.reason != prior.reason ||
+        (prior.state != AttendanceCorrectionState.pending &&
+          (record.state != prior.state || record.decisionReason != prior.decisionReason))) {
+      throw _invalid;
+    }
+    return AttendanceCorrectionReviewRow._(day, record, false);
+  });
+}

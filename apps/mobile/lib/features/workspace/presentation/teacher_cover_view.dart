@@ -17,8 +17,13 @@ class _OwnTeacherCoverView extends StatefulWidget {
 class _OwnTeacherCoverViewState extends State<_OwnTeacherCoverView> {
   TeacherCoverDates? _dates;
   OwnTeacherCover? _selected;
+  TeacherCoverWindow? _profileWindow;
 
   bool _back() {
+    if (_profileWindow != null) {
+      setState(() => _profileWindow = null);
+      return true;
+    }
     if (_selected != null) {
       _closeOccurrence();
       return true;
@@ -37,6 +42,13 @@ class _OwnTeacherCoverViewState extends State<_OwnTeacherCoverView> {
     final school = widget.school;
     final runtime = widget.runtime;
     final dates = _dates;
+    final profileWindow = _profileWindow;
+    if (profileWindow != null) {
+      return _CoverPreferencePanel(
+        school: school, runtime: runtime, window: profileWindow,
+        onBack: () => setState(() => _profileWindow = null),
+      );
+    }
     if (dates == null) {
       return _WorkspacePager<TeacherCoverWindow, Never>(
         load: (_, cancel) =>
@@ -48,13 +60,18 @@ class _OwnTeacherCoverViewState extends State<_OwnTeacherCoverView> {
                 school: school,
                 window: window,
                 onReview: (dates) => setState(() => _dates = dates),
+                onPreference: () => setState(() => _profileWindow = window),
               )
             : _List(
-                count: 3,
+                count: 4,
                 item: (_, index) => switch (index) {
                   0 => _Heading('My teacher cover', school.displayName),
                   1 => const Text(
-                    'Your cover profile is not enabled. This screen only reads confirmed cover.',
+                    'Your cover profile is not enabled.',
+                  ),
+                  2 => OutlinedButton(
+                    onPressed: () => setState(() => _profileWindow = window),
+                    child: const Text('Review cover preference'),
                   ),
                   _ => _WorkspacePageStart(
                     page: page,
@@ -218,10 +235,12 @@ class _TeacherCoverDatePicker extends StatefulWidget {
     required this.school,
     required this.window,
     required this.onReview,
+    required this.onPreference,
   });
   final SchoolMembership school;
   final TeacherCoverWindow window;
   final ValueChanged<TeacherCoverDates> onReview;
+  final VoidCallback onPreference;
 
   @override
   State<_TeacherCoverDatePicker> createState() =>
@@ -276,7 +295,7 @@ class _TeacherCoverDatePickerState extends State<_TeacherCoverDatePicker> {
   Widget build(BuildContext context) {
     final window = widget.window;
     return _List(
-      count: 7,
+      count: 8,
       item: (_, index) => switch (index) {
         0 => _Heading('My teacher cover', widget.school.displayName),
         1 => Text(
@@ -298,11 +317,90 @@ class _TeacherCoverDatePickerState extends State<_TeacherCoverDatePicker> {
                   ),
                 )
               : const SizedBox.shrink(),
-        _ => FilledButton(
+        6 => FilledButton(
           onPressed: _review,
           child: const Text('Show my confirmed cover'),
         ),
+        _ => OutlinedButton(
+          onPressed: widget.onPreference,
+          child: const Text('Review cover preference'),
+        ),
       },
     );
+  }
+}
+
+class _CoverPreferencePanel extends StatefulWidget {
+  const _CoverPreferencePanel({required this.school, required this.runtime,
+      required this.window, required this.onBack});
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+  final TeacherCoverWindow window;
+  final VoidCallback onBack;
+
+  @override
+  State<_CoverPreferencePanel> createState() => _CoverPreferencePanelState();
+}
+
+class _CoverPreferencePanelState extends State<_CoverPreferencePanel> {
+  final _life = CancelToken();
+  CoverPreferenceReview? _review;
+  CoverPreferenceOutcome? _outcome;
+  bool _busy = true;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_load());
+  }
+
+  Future<void> _load() async {
+    try {
+      final review = await widget.runtime.directory.reviewCoverPreference(
+        widget.school, widget.window, enabled: !widget.window.profileEnabled, cancel: _life);
+      if (!mounted || _life.isCancelled) return;
+      setState(() { _review = review; _busy = false; });
+    } catch (_) {
+      if (!mounted || _life.isCancelled) return;
+      setState(() { _busy = false; });
+    }
+  }
+
+  Future<void> _confirm() async {
+    final review = _review;
+    if (review == null || _busy || _outcome != null) return;
+    setState(() { _busy = true; _review = null; });
+    final outcome = await widget.runtime.directory.confirmCoverPreference(
+      widget.school, review, cancel: _life);
+    if (!mounted || _life.isCancelled) return;
+    setState(() { _busy = false; _outcome = outcome; });
+  }
+
+  @override
+  void dispose() {
+    _life.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final review = _review;
+    final outcome = _outcome;
+    return _List(count: 5, item: (_, index) => switch (index) {
+      0 => _Heading('Review cover preference', widget.school.displayName),
+      1 => const Text('Your preference does not assign or cancel cover. Existing assignments remain subject to school rules.'),
+      2 => Text(_busy ? 'Checking your private cover preference…' :
+        outcome != null ? switch (outcome) {
+          CoverPreferenceOutcome.recorded => 'Exact cover preference verified.',
+          CoverPreferenceOutcome.uncertain => 'Cover preference could not be verified. No automatic retry.',
+          CoverPreferenceOutcome.notSent => 'Cover preference change was not sent.',
+        } : review == null ? 'Cover preference review is unavailable.' :
+          review.enabled ? 'Enable my cover profile' : 'Disable my cover profile'),
+      3 => review != null && !_busy ? FilledButton(
+        onPressed: _confirm,
+        child: const Text('Confirm this cover preference'),
+      ) : const SizedBox.shrink(),
+      _ => OutlinedButton(onPressed: widget.onBack, child: const Text('Back to cover')),
+    });
   }
 }

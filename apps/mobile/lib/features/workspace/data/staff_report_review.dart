@@ -147,6 +147,9 @@ final class StaffReportReviewObservation {
     return StaffReportReviewContinuity._(_learner, _card, pointers);
   }
 
+  bool get canCheckSchedule =>
+      _allowed.contains(StaffReportReviewIntent.release._permission);
+
   bool get canPreviewDraft =>
       _allowed.contains(StaffReportReviewIntent.approval._permission);
 
@@ -714,6 +717,112 @@ extension StaffReportReviewDirectory on SchoolDirectory {
     );
   });
 
+  Future<StaffReportScheduleObservation> checkStaffReportSchedule(
+    SchoolMembership school,
+    StaffReviewCohort cohort,
+    StaffReviewLearner learner,
+    StaffReportReviewObservation selected, {
+    required CancelToken cancel,
+  }) => _withStaffFollowupTransport(cancel, (request) async {
+    final scope = _staffReviewScope(school);
+    const permission = 'reports.cards.publish';
+    if (cohort._scope != scope ||
+        !identical(learner._cohort, cohort) ||
+        !identical(selected._learner, learner) ||
+        !selected.canCheckSchedule ||
+        !school.permissions.contains(permission)) {
+      throw _forbidden;
+    }
+
+    void current() {
+      if (request.isCancelled || cancel.isCancelled ||
+          _session.phase != SessionPhase.signedIn ||
+          _session.protectedReadsSuspended ||
+          _staffReviewScope(school) != scope) {
+        throw _unavailable;
+      }
+    }
+
+    Future<StaffReportReviewObservation> prove() async {
+      current();
+      final schools = await _readMemberships(
+        cancel: request,
+        retryUnauthorized: false,
+        requireCompleteResponse: true,
+        exactPrivateJson: true,
+      );
+      current();
+      final exact = schools.where((row) => row.id == school.id);
+      if (exact.length != 1 || !exact.single.permissions.contains(permission)) {
+        throw _forbidden;
+      }
+      final fresh = await staffReportReviewStatus(
+        school, cohort, learner, cancel: request,
+      );
+      current();
+      if (!fresh.canCheckSchedule || fresh._card != selected._card ||
+          fresh.continuationOf(selected.continuationOf(null)) == null) {
+        throw _forbidden;
+      }
+      return fresh;
+    }
+
+    final path =
+        '/api/v1/schools/${school.id}/academic-years/${cohort._year}/terms/'
+        '${cohort._position.$1}/students/${learner._id}/report-card/schedule';
+
+    Future<StaffReportScheduleObservation> read() async {
+      await prove();
+      await _read<bool>(
+        '$path/availability',
+        cancel: request,
+        retryUnauthorized: false,
+        requireCompleteResponse: true,
+        requirePrivateNoStore: true,
+        requireExactUtf8JsonMediaType: true,
+        rawJsonByteLimit: 256,
+        parse: (wire) {
+          current();
+          if (wire is! String) throw _invalid;
+          final data = _staffReviewFields(_decodeStaffReview(wire), const {'enabled'});
+          if (data['enabled'] != true) throw _invalid;
+          return true;
+        },
+      );
+      final before = await prove();
+      final result = await _read<StaffReportScheduleObservation>(
+        path,
+        cancel: request,
+        retryUnauthorized: false,
+        requireCompleteResponse: true,
+        requirePrivateNoStore: true,
+        requireExactUtf8JsonMediaType: true,
+        rawJsonByteLimit: 1024,
+        parse: (wire) {
+          current();
+          if (wire is! String) throw _invalid;
+          return _parseStaffReportSchedule(_decodeStaffReview(wire));
+        },
+      );
+      final after = await prove();
+      current();
+      if (result.cardVersion > before.pointers.draft ||
+          after.continuationOf(before.continuationOf(null)) == null) {
+        throw _invalid;
+      }
+      return result;
+    }
+
+    try {
+      return await read().timeout(const Duration(seconds: 15), onTimeout: () {
+        request.cancel();
+        throw _unavailable;
+      });
+    } on DirectoryFailure {
+      throw _unavailable;
+    }
+  });
+
   Future<T> _readStaffReview<T>(
     SchoolMembership school,
     _StaffReviewScope scope,
@@ -994,5 +1103,68 @@ StaffDraftPreview _parseStaffDraftPreview(Object? value) {
       'principalRemarks',
       StaffDraftPreviewSection.principalRemarks,
     ),
+  );
+}
+
+enum StaffReportScheduleState { pending, cancelled, released, blocked }
+
+typedef StaffReportScheduleObservation = ({
+  int scheduleRevision,
+  int cardVersion,
+  DateTime publishAt,
+  StaffReportScheduleState state,
+  DateTime? processedAt,
+});
+
+final _staffScheduleInstant = RegExp(
+  r'^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.[0-9]{1,6})?(Z|[+-][0-9]{2}:[0-9]{2})$',
+);
+
+DateTime _parseStaffScheduleInstant(Object? value) {
+  if (value is! String) throw _invalid;
+  final match = _staffScheduleInstant.firstMatch(value);
+  if (match == null || match.end != value.length) throw _invalid;
+  int part(int index) => int.parse(match.group(index)!);
+  final year = part(1), month = part(2), day = part(3);
+  if (year == 0 || month < 1 || month > 12 || day < 1 ||
+      DateTime.utc(year, month, day).month != month ||
+      part(4) > 23 || part(5) > 59 || part(6) > 59) {
+    throw _invalid;
+  }
+  final offset = match.group(7)!;
+  if (offset != 'Z') {
+    final hours = int.parse(offset.substring(1, 3));
+    final minutes = int.parse(offset.substring(4));
+    if (hours > 18 || minutes > 59 || (hours == 18 && minutes != 0)) {
+      throw _invalid;
+    }
+  }
+  final parsed = DateTime.tryParse(value);
+  if (parsed == null || !parsed.isUtc) throw _invalid;
+  return parsed;
+}
+
+StaffReportScheduleObservation _parseStaffReportSchedule(Object? wire) {
+  final data = _staffReviewFields(wire, const {
+    'scheduleRevision', 'cardVersion', 'publishAt', 'state', 'processedAt',
+  });
+  final state = switch (data['state']) {
+    'PENDING' => StaffReportScheduleState.pending,
+    'CANCELLED' => StaffReportScheduleState.cancelled,
+    'RELEASED' => StaffReportScheduleState.released,
+    'BLOCKED' => StaffReportScheduleState.blocked,
+    _ => throw _invalid,
+  };
+  final processed = data['processedAt'] == null
+      ? null : _parseStaffScheduleInstant(data['processedAt']);
+  if ((state == StaffReportScheduleState.pending) != (processed == null)) {
+    throw _invalid;
+  }
+  return (
+    scheduleRevision: _staffReviewVersion(data['scheduleRevision']),
+    cardVersion: _staffReviewVersion(data['cardVersion']),
+    publishAt: _parseStaffScheduleInstant(data['publishAt']),
+    state: state,
+    processedAt: processed,
   );
 }

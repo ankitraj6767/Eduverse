@@ -19,6 +19,7 @@ class _ClassTools extends StatelessWidget {
     this.openStaffCourses,
     this.openClosureDraft,
     this.openCorrectionReview,
+    this.correctionReviewSubtitle = 'Read requests for this assigned class and school date.',
     this.openConferenceSchedule,
     this.ownConferenceSchedule,
     this.openClassActivity,
@@ -42,6 +43,7 @@ class _ClassTools extends StatelessWidget {
   final VoidCallback? openStaffCourses;
   final VoidCallback? openClosureDraft;
   final VoidCallback? openCorrectionReview;
+  final String correctionReviewSubtitle;
   final VoidCallback? openConferenceSchedule;
   final VoidCallback? ownConferenceSchedule;
   final VoidCallback? openClassActivity;
@@ -162,9 +164,7 @@ class _ClassTools extends StatelessWidget {
           child: ListTile(
             leading: const Icon(Icons.rule_outlined),
             title: const Text('Attendance correction review'),
-            subtitle: const Text(
-              'Read requests for this assigned class and school date.',
-            ),
+            subtitle: Text(correctionReviewSubtitle),
             trailing: const Icon(Icons.chevron_right),
             onTap: openCorrectionReview,
           ),

@@ -21,7 +21,7 @@ class _TransportRouteDraftCreationGateState extends State<_TransportRouteDraftCr
   AccessLease? _lease;
   Timer? _transportRouteDraftExpiry;
   VoidCallback? _unregister;
-  bool _ready = false, _failed = false;
+  bool _ready = false, _failed = false, _catalogue = false;
 
   bool get _scope => mounted && !_life.isCancelled &&
       identical(widget.school, _school) && identical(widget.runtime, _runtime) &&
@@ -36,6 +36,7 @@ class _TransportRouteDraftCreationGateState extends State<_TransportRouteDraftCr
     _unregister = null;
     _lease = null;
     _ready = false;
+    _catalogue = false;
     _failed = true;
   }
 
@@ -94,8 +95,18 @@ class _TransportRouteDraftCreationGateState extends State<_TransportRouteDraftCr
   Widget build(BuildContext context) {
     final lease = _lease;
     if (_ready && _scope && lease != null && _session.isCurrentBearer(lease)) {
+      if (_catalogue) {
+        return _ManagerRouteCatalogueView(
+          school: _school, runtime: _runtime, lease: lease, close: widget.close,
+        );
+      }
       return _ReviewedTransportRouteDraftCreationView(
         school: _school, runtime: _runtime, lease: lease, close: widget.close,
+        openCatalogue: () {
+          if (_scope && _session.isCurrentBearer(lease)) {
+            setState(() => _catalogue = true);
+          }
+        },
       );
     }
     if (_failed || !_scope) {
@@ -110,11 +121,12 @@ class _TransportRouteDraftCreationGateState extends State<_TransportRouteDraftCr
 class _ReviewedTransportRouteDraftCreationView extends StatefulWidget {
   const _ReviewedTransportRouteDraftCreationView({
     required this.school, required this.runtime, required this.lease, required this.close,
+    required this.openCatalogue,
   });
   final SchoolMembership school;
   final WorkspaceRuntime runtime;
   final AccessLease lease;
-  final VoidCallback close;
+  final VoidCallback close, openCatalogue;
   @override
   State<_ReviewedTransportRouteDraftCreationView> createState() =>
       _ReviewedTransportRouteDraftCreationViewState();
@@ -292,6 +304,7 @@ class _ReviewedTransportRouteDraftCreationViewState extends State<_ReviewedTrans
         TextField(controller: _label, maxLength: 120,
           decoration: const InputDecoration(labelText: 'Transport route draft label')),
         FilledButton(onPressed: _prepare, child: const Text('Review exact empty transport route draft')),
+        OutlinedButton(onPressed: widget.openCatalogue, child: const Text('Browse private route catalogue')),
       ],
       if (review != null && text != null && outcome == null && !busy) ...[
         const Text('Exact reviewed empty transport route draft'),
@@ -329,6 +342,163 @@ class _ReviewedTransportRouteDraftCreationViewState extends State<_ReviewedTrans
       if (outcome == TransportRouteDraftCreationOutcome.uncertain && review != null && !busy &&
           _runtime.directory.canObserveTransportRouteDraftCreation(_school, review))
         OutlinedButton(onPressed: _observe, child: const Text('Check exact empty transport route draft without creating')),
+    ]);
+  }
+}
+
+class _ManagerRouteCatalogueView extends StatefulWidget {
+  const _ManagerRouteCatalogueView({
+    required this.school, required this.runtime, required this.lease, required this.close,
+  });
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+  final AccessLease lease;
+  final VoidCallback close;
+  @override
+  State<_ManagerRouteCatalogueView> createState() => _ManagerRouteCatalogueViewState();
+}
+
+class _ManagerRouteCatalogueViewState extends State<_ManagerRouteCatalogueView> {
+  late final _school = widget.school;
+  late final _runtime = widget.runtime;
+  late final _lease = widget.lease;
+  late final _session = _runtime.session;
+  CancelToken? _request;
+  ManagerRoutePage? _page;
+  ManagerRouteDetail? _detail;
+  bool _failed = false;
+
+  bool get _current => mounted && identical(widget.school, _school) &&
+      identical(widget.runtime, _runtime) && identical(widget.lease, _lease) &&
+      _school.canCreateTransportRouteDraft && _session.phase == SessionPhase.signedIn &&
+      !_session.protectedReadsSuspended && _session.isCurrentBearer(_lease);
+
+  void _clear() {
+    _request?.cancel();
+    _request = null;
+    _page = null;
+    _detail = null;
+    _failed = false;
+  }
+
+  void _changed() {
+    if (mounted && !_current) setState(_clear);
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _session.addListener(_changed);
+  }
+
+  @override
+  void didUpdateWidget(covariant _ManagerRouteCatalogueView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_current) _clear();
+  }
+
+  @override
+  void dispose() {
+    _session.removeListener(_changed);
+    _clear();
+    super.dispose();
+  }
+
+  bool _pending(CancelToken request) =>
+      _current && identical(_request, request) && !request.isCancelled;
+
+  Future<void> _load({ManagerRouteCursor? after}) async {
+    if (!_current || _request != null) return;
+    final request = CancelToken();
+    setState(() {
+      _clear();
+      _request = request;
+    });
+    try {
+      final page = await _runtime.directory.managerRouteCatalogue(
+        _school, _lease, after: after, cancel: request,
+      );
+      if (!_pending(request)) return;
+      setState(() {
+        _request = null;
+        _page = page;
+      });
+    } catch (_) {
+      if (!_pending(request)) return;
+      setState(() {
+        _clear();
+        _failed = true;
+      });
+    }
+  }
+
+  Future<void> _select(ManagerRoute route) async {
+    if (!_current || _request != null || !(_page?.routes.contains(route) ?? false)) {
+      return;
+    }
+    final request = CancelToken();
+    setState(() {
+      _clear();
+      _request = request;
+    });
+    try {
+      final detail = await _runtime.directory.managerRouteDetail(
+        _school, _lease, route, cancel: request,
+      );
+      if (!_pending(request)) return;
+      setState(() {
+        _request = null;
+        _detail = detail;
+      });
+    } catch (_) {
+      if (!_pending(request)) return;
+      setState(() {
+        _clear();
+        _failed = true;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_current) return const SizedBox.shrink();
+    final page = _page, detail = _detail;
+    final busy = _request != null;
+    return ListView(padding: const EdgeInsets.all(16), children: [
+      OutlinedButton(onPressed: widget.close, child: const Text('Return to school tools')),
+      const _Heading('Private transport route catalogue', 'Manager read only'),
+      const Text('Saved route plans and scheduled stops only. No live tracking, assignments, trips or publication.'),
+      if (busy) const LinearProgressIndicator(semanticsLabel: 'Checking private route catalogue'),
+      if (_failed) const Text('Current private route catalogue could not be verified. Return for a fresh check.'),
+      if (!busy && !_failed && detail == null && page == null)
+        FilledButton(onPressed: _load, child: const Text('Read private route catalogue')),
+      if (page != null) ...[
+        if (page.routes.isEmpty) const Text('No routes on this verified page.'),
+        for (final route in page.routes)
+          ListTile(
+            title: Text(route.label),
+            subtitle: Text('${route.code} · ${route.state}'),
+            onTap: () => _select(route),
+          ),
+        if (page.next case final next?)
+          OutlinedButton(onPressed: () => _load(after: next), child: const Text('Read next route page')),
+        OutlinedButton(onPressed: _load, child: const Text('Refresh from start')),
+      ],
+      if (detail != null) ...[
+        Text(detail.route.label),
+        Text('${detail.route.code} · ${detail.route.state}'),
+        Text('School timezone: ${detail.timezone}'),
+        if (detail.stops.isEmpty) const Text('No scheduled stops are listed.'),
+        for (final stop in detail.stops)
+          ListTile(
+            title: Text(stop.label),
+            subtitle: Text([
+              if (stop.pickup case final pickup?) 'Pickup $pickup',
+              if (stop.dropOff case final dropOff?) 'Drop-off $dropOff',
+            ].join(' · ')),
+          ),
+        OutlinedButton(onPressed: _load, child: const Text('Read catalogue from start')),
+      ],
     ]);
   }
 }

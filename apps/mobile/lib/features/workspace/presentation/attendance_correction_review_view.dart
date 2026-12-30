@@ -512,3 +512,202 @@ class _AttendanceCorrectionReviewViewState
     );
   }
 }
+
+class _ManagedCorrectionObservationView extends StatefulWidget {
+  const _ManagedCorrectionObservationView({super.key, required this.school,
+    required this.year, required this.course, required this.runtime});
+  final SchoolMembership school;
+  final AcademicYear year;
+  final AcademicClass course;
+  final WorkspaceRuntime runtime;
+
+  @override
+  State<_ManagedCorrectionObservationView> createState() =>
+      _ManagedCorrectionObservationViewState();
+}
+
+class _ManagedCorrectionObservationViewState
+    extends State<_ManagedCorrectionObservationView> {
+  late final _runtime = widget.runtime;
+  late final _school = widget.school;
+  late final _year = widget.year;
+  late final _course = widget.course;
+  late final _session = _runtime.session;
+  late final _generation = _session.generation;
+  late final _epoch = _session.protectedReadEpoch;
+  final _date = TextEditingController();
+  ManagedCorrectionObservationDay? _day;
+  AttendanceCorrectionReviewPage? _page;
+  AttendanceCorrectionReviewRow? _row;
+  CancelToken? _pending;
+  String? _notice;
+  bool get _current => mounted && identical(widget.runtime, _runtime) &&
+      identical(widget.school, _school) && identical(widget.year, _year) &&
+      identical(widget.course, _course) &&
+      _school.canObserveManagedCorrections &&
+      _session.phase == SessionPhase.signedIn && !_session.protectedReadsSuspended &&
+      _session.generation == _generation && _session.protectedReadEpoch == _epoch;
+
+  @override
+  void initState() {
+    super.initState();
+    _session.addListener(_privacyChanged);
+  }
+
+  void _privacyChanged() {
+    if (mounted && !_current) {
+      setState(() {
+        _pending?.cancel();
+        _pending = null;
+        _day = null;
+        _page = null;
+        _row = null;
+        _notice = null;
+        _date.clear();
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _session.removeListener(_privacyChanged);
+    _pending?.cancel();
+    _date.dispose();
+    super.dispose();
+  }
+
+  Future<void> _readDay() async {
+    if (!_current || _pending != null) return;
+    final access = _runtime.directory.selectManagedCorrectionObservationDay(
+      _school, _year, _course, _date.text,
+    );
+    FocusScope.of(context).unfocus();
+    if (access == null) {
+      setState(() {
+        _day = null;
+        _page = null;
+        _row = null;
+        _notice = 'The selected school date could not be verified.';
+      });
+      return;
+    }
+    await _pageFor(access);
+  }
+
+  Future<void> _pageFor(ManagedCorrectionObservationDay access,
+      {AttendanceCorrectionReviewCursor? after}) async {
+    if (!_current || _pending != null) return;
+    final cancel = CancelToken();
+    setState(() {
+      _pending = cancel;
+      _day = access;
+      _page = null;
+      _row = null;
+      _notice = null;
+    });
+    try {
+      final page = await _runtime.directory.managedCorrectionObservationPage(
+        _school, access, after: after, cancel: cancel,
+      );
+      if (!_current || !identical(_pending, cancel) || cancel.isCancelled) return;
+      setState(() { _pending = null; _page = page; });
+    } catch (_) {
+      if (!_current || !identical(_pending, cancel)) return;
+      setState(() {
+        _pending = null;
+        _day = null;
+        _notice = 'The correction records could not be verified.';
+      });
+    }
+  }
+
+  Future<void> _exact(AttendanceCorrectionReviewRow selected) async {
+    final access = _day;
+    if (!_current || _pending != null || access == null) return;
+    final cancel = CancelToken();
+    setState(() {
+      _pending = cancel;
+      _page = null;
+      _row = null;
+      _notice = null;
+    });
+    try {
+      final row = await _runtime.directory.exactManagedCorrectionObservation(
+        _school, access, selected, cancel: cancel,
+      );
+      if (!_current || !identical(_pending, cancel) || cancel.isCancelled) return;
+      setState(() { _pending = null; _row = row; });
+    } catch (_) {
+      if (!_current || !identical(_pending, cancel)) return;
+      setState(() {
+        _pending = null;
+        _day = null;
+        _notice = 'The exact correction could not be verified.';
+      });
+    }
+  }
+
+  Widget _record(AttendanceCorrectionReviewRow row, {bool exact = false}) =>
+      Card(child: Padding(padding: const EdgeInsets.all(12),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(row.studentName ?? 'Student name unavailable'),
+          Text('Review state: ${row.state.label}'),
+          Text('Recorded at request: ${row.original.label}'),
+          Text('Requested change: ${row.requested.label}'),
+          Text('Request reason: ${row.reason}'),
+          if (row.decisionReason case final reason?)
+            Text('Recorded review reason: $reason'),
+          if (!exact) OutlinedButton(
+            onPressed: () => _exact(row),
+            child: const Text('Open exact correction record'),
+          ),
+        ]),
+      ));
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_current) return const SizedBox.shrink();
+    final access = _day;
+    final page = _page;
+    final row = _row;
+    return ListView(padding: const EdgeInsets.all(16), children: [
+      _Heading('School attendance correction records',
+          '${_course.label} · Section: ${_course.section} · ${_year.label}'),
+      const Text('Read only. These are recorded requests, not current official attendance marks.'),
+      if (access == null) ...[
+        Text('Choose an exact school date within ${_labelDateRange(context, _year.startsOn, _year.endsOn)}.'),
+        TextField(controller: _date, maxLength: 10,
+          keyboardType: TextInputType.datetime, autocorrect: false,
+          enableSuggestions: false,
+          decoration: const InputDecoration(labelText: 'School date', hintText: 'YYYY-MM-DD')),
+        FilledButton(onPressed: _readDay, child: const Text('Read school correction records')),
+      ] else ...[
+        Text(MaterialLocalizations.of(context).formatFullDate(access.date)),
+        if (_pending == null) TextButton(
+          onPressed: () => setState(() {
+            _day = null; _page = null; _row = null; _notice = null;
+          }), child: const Text('Change school date')),
+      ],
+      if (_pending != null)
+        const LinearProgressIndicator(semanticsLabel: 'Checking correction records'),
+      if (_notice != null) Semantics(liveRegion: true, child: Text(_notice!)),
+      if (access != null && page != null) ...[
+        if (page.rows.isEmpty) const Text('No correction records were returned on this verified page.'),
+        for (final record in page.rows) _record(record),
+        if (page.next != null) OutlinedButton(
+          onPressed: () => _pageFor(access, after: page.next),
+          child: const Text('Next recorded correction page')),
+        OutlinedButton(onPressed: () => _pageFor(access),
+          child: const Text('Refresh this school date')),
+      ],
+      if (access != null && row != null) ...[
+        const Text('Exact recorded correction'),
+        _record(row, exact: true),
+        OutlinedButton(onPressed: () => _exact(row),
+          child: const Text('Refresh exact correction record')),
+        TextButton(onPressed: () => _pageFor(access),
+          child: const Text('Back to correction records')),
+      ],
+    ]);
+  }
+}

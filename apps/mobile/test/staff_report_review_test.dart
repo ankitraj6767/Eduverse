@@ -1146,4 +1146,121 @@ void main() {
       );
     },
   );
+  final schedulePath =
+      '$_root/academic-years/$_year/terms/$_term/students/'
+      '${_learner(1)}/report-card/schedule';
+  const scheduleWire = {
+    'scheduleRevision': 1,
+    'cardVersion': 3,
+    'publishAt': '2027-01-03T12:00:00Z',
+    'state': 'PENDING',
+    'processedAt': null,
+  };
+
+  for (final scenario in [
+    'pending', 'terminal', 'disabled', 'malformed', 'late loss', 'cache',
+  ]) {
+    test('exact read-only publication schedule: $scenario', () async {
+      var grant = _publish;
+      late _PrivateAdapter adapter;
+      adapter = _PrivateAdapter((r) {
+        if (r.path == '$schedulePath/availability') {
+          return scenario == 'disabled' ? (404, null) : (200, {'enabled': true});
+        }
+        if (r.path == schedulePath) {
+          if (scenario == 'late loss') grant = _approve;
+          if (scenario == 'cache') adapter.validPrivate = false;
+          if (scenario == 'malformed') {
+            return (200, {...scheduleWire, 'publishAt': '2027-02-31T12:00:00Z'});
+          }
+          if (scenario == 'terminal') {
+            return (200, {
+              ...scheduleWire, 'scheduleRevision': 2, 'state': 'BLOCKED',
+              'processedAt': '2027-01-03T12:00:01Z',
+            });
+          }
+          return (200, scheduleWire);
+        }
+        return switch (r.path) {
+          membershipPath => (200, [_member(grant)]),
+          _cohorts => (200, [_cohort()]),
+          _learners => (200, _page([1])),
+          _ when r.path == _status(1) => (200, _recorded(1)),
+          _ => (404, null),
+        };
+      })..privateMembership = true;
+      await signIn(adapter);
+      final school = SchoolMembership.fromJson(_member(_publish));
+      final cohort = (await directory.staffReportReviewCohorts(
+        school, cancel: CancelToken(),
+      )).rows.single;
+      final learner = (await directory.staffReportReviewLearners(
+        school, cohort, cancel: CancelToken(),
+      )).rows.single;
+      final selected = await directory.staffReportReviewStatus(
+        school, cohort, learner, cancel: CancelToken(),
+      );
+      expect(selected.canCheckSchedule, isTrue);
+      expect(adapter.reviewRequests.where((r) => r.path.startsWith(schedulePath)), isEmpty);
+      final request = directory.checkStaffReportSchedule(
+        school, cohort, learner, selected, cancel: CancelToken(),
+      );
+      if (scenario == 'pending' || scenario == 'terminal') {
+        final result = await request;
+        expect(result.cardVersion, 3);
+        expect(result.publishAt, DateTime.utc(2027, 1, 3, 12));
+        expect(result.state, scenario == 'pending'
+            ? StaffReportScheduleState.pending : StaffReportScheduleState.blocked);
+        expect(result.processedAt, scenario == 'pending'
+            ? null : DateTime.utc(2027, 1, 3, 12, 0, 1));
+      } else {
+        await expectLater(request, failure(DirectoryFailureKind.unavailable));
+      }
+      final exact = adapter.reviewRequests.where((r) => r.path.startsWith(schedulePath)).toList();
+      expect(exact.map((r) => r.path), [
+        '$schedulePath/availability', if (scenario != 'disabled') schedulePath,
+      ]);
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+      expect(exact.every((r) => r.queryParameters.isEmpty && !r.followRedirects), isTrue);
+    });
+  }
+
+  testWidgets('publication schedule is deliberate and late lock hides it', (tester) async {
+    final pending = Completer<(int, Object?)>();
+    final adapter = _PrivateAdapter((r) {
+      if (r.path == '$schedulePath/availability') return (200, {'enabled': true});
+      if (r.path == schedulePath) return pending.future;
+      return switch (r.path) {
+        membershipPath => (200, [_member(_publish)]),
+        _cohorts => (200, [_cohort()]),
+        _learners => (200, _page([1])),
+        _ when r.path == _status(1) => (200, _recorded(1)),
+        _ => (404, null),
+      };
+    })..privateMembership = true;
+    await mount(tester, adapter);
+    await tapVisible(tester, _tile);
+    await tapVisible(tester, 'Example class · B');
+    await tapVisible(tester, 'Example learner 1');
+    expect(adapter.reviewRequests.where((r) => r.path.startsWith(schedulePath)), isEmpty);
+    final action = find.text('Check recorded publication schedule').hitTestable();
+    for (var i = 0; i < 35 && action.evaluate().isEmpty; i++) {
+      await tester.drag(find.byType(Scrollable).first, const Offset(0, -150));
+      await tester.pumpAndSettle();
+    }
+    expect(action, findsOneWidget);
+    await tester.tap(action);
+    for (var i = 0; i < 40 && adapter.reviewRequests.where((r) => r.path == schedulePath).isEmpty; i++) {
+      await tester.pump(const Duration(milliseconds: 25));
+    }
+    expect(adapter.reviewRequests.last.path, schedulePath);
+    session.suspendProtectedReads();
+    await tester.pump();
+    pending.complete((200, scheduleWire));
+    await tester.pumpAndSettle();
+    expect(find.text('Scheduled card version'), findsNothing);
+    expect(find.text('Example learner 1'), findsNothing);
+    expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+  });
+
 }

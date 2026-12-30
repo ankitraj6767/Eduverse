@@ -12,8 +12,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart'
     show AppLifecycleState, Offset, Scrollable, Size, TextField;
 
+import 'academic_browse_test.dart' show firstClass, firstClassesPath, firstYear, yearsPath;
 import 'assigned_classes_test.dart' show firstAssignment, myClassesPath;
-import 'workspace_directory_test.dart' show allowedSchool, schoolId;
+import 'workspace_directory_test.dart' show allowedSchool, failure, schoolId;
 import 'workspace_session_test.dart' show FakeAuth, issued, MemoryVault, now;
 
 const _membership = '/api/v1/me/schools';
@@ -144,6 +145,57 @@ class _ReviewFake implements HttpClientAdapter {
       return chosen == null
           ? _wire([_row(1), _row(2, name: null, approved: true)])
           : await chosen(options);
+    }
+    return _wire(null, status: 404);
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
+
+const _managedGrants = [
+  'academics.read', 'students.read', 'attendance.read', 'attendance.manage', _decide,
+];
+final _managedYear = {...firstYear, 'startsOn': '2026-08-01', 'endsOn': '2027-06-30'};
+final _managedPath = "$firstClassesPath/${firstClass['id']}/attendance/$_day/corrections";
+final _managedLabels = {
+  ..._labels, 'classLabel': firstClass['label'], 'yearLabel': firstYear['label'],
+};
+
+class _ManagedCorrectionFake implements HttpClientAdapter {
+  List<String> grants = _managedGrants;
+  final calls = <RequestOptions>[];
+  int listReads = 0;
+  bool revokeAfter = false;
+  bool badLabels = false;
+  bool privateList = true;
+  bool wrongExact = false;
+  Completer<ResponseBody>? pending;
+
+  @override
+  Future<ResponseBody> fetch(RequestOptions options,
+      Stream<Uint8List>? data, Future<void>? cancel) async {
+    calls.add(options);
+    if (options.method != 'GET') return _wire(null, status: 405);
+    if (options.path == _membership) {
+      return _wire([{
+        ...allowedSchool,
+        'permissions': revokeAfter && listReads > 0
+            ? grants.where((grant) => grant != 'attendance.manage').toList()
+            : grants,
+      }]);
+    }
+    if (options.path == yearsPath) return _wire([_managedYear]);
+    if (options.path == firstClassesPath) return _wire([firstClass]);
+    if (options.path == '$_managedPath/capabilities') {
+      return _wire(badLabels ? {..._managedLabels, 'section': 'Other'} : _managedLabels);
+    }
+    if (options.path == _managedPath) {
+      listReads++;
+      if (pending case final wait?) return await wait.future;
+      final exact = options.queryParameters['limit'] == 1;
+      return _wire([_row(exact && wrongExact ? 2 : 1)], private: privateList);
     }
     return _wire(null, status: 404);
   }
@@ -917,4 +969,151 @@ void main() {
       expect(api.listReads, 1);
     },
   );
+
+  Future<(SchoolDirectory, SchoolMembership, AcademicYear, AcademicClass, WorkspaceSession)>
+      managedDirectory(_ManagedCorrectionFake api) async {
+    final dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'))
+      ..httpClientAdapter = api;
+    final session = WorkspaceSession(FakeAuth(), MemoryVault(), now: () => now);
+    addTearDown(() { session.dispose(); dio.close(force: true); });
+    await session.restore();
+    await session.signIn();
+    final directory = SchoolDirectory(dio, session);
+    final school = (await directory.memberships()).single;
+    final year = (await directory.academicYears(school)).single;
+    final course = (await directory.academicClasses(school, year)).single;
+    return (directory, school, year, course, session);
+  }
+
+  Future<void> openManagedClass(WidgetTester t, _ManagedCorrectionFake api) async {
+    final dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'))
+      ..httpClientAdapter = api;
+    final session = WorkspaceSession(FakeAuth(), MemoryVault(), now: () => now);
+    addTearDown(() {
+      session.dispose();
+      dio.close(force: true);
+    });
+    await session.restore();
+    await session.signIn();
+    final directory = SchoolDirectory(dio, session);
+    await t.pumpWidget(ProviderScope(
+      overrides: [workspaceProvider.overrideWithValue(WorkspaceRuntime(session, directory))],
+      child: const EduverseApp(initialLocation: '/workspace'),
+    ));
+    await t.pumpAndSettle();
+    for (final label in ['Oak Grove', 'Academic years and classes', 'Year One', 'Grade One']) {
+      await tapText(t, label);
+    }
+    await tapText(t, _entry);
+  }
+
+  test('school-wide correction observation requires exact selected class and reads only', () async {
+    final api = _ManagedCorrectionFake();
+    final (directory, school, year, course, _) = await managedDirectory(api);
+    final day = directory.selectManagedCorrectionObservationDay(school, year, course, _day)!;
+    final page = await directory.managedCorrectionObservationPage(school, day, cancel: CancelToken());
+    final row = page.rows.single;
+    expect(row.studentName, _positive);
+    expect(row.canReviewDecision, isFalse);
+    expect(row.reviewDecision(AttendanceReviewDecision.approve, 'Synthetic observation'), isNull);
+    final exact = await directory.exactManagedCorrectionObservation(
+      school, day, row, cancel: CancelToken());
+    expect(exact.sameCorrection(row), isTrue);
+    expect(exact.canReviewDecision, isFalse);
+    final reads = api.calls.where((call) => call.path == _managedPath).toList();
+    expect(reads.map((call) => call.queryParameters['limit']), [16, 1]);
+    expect(reads.last.queryParameters['after'], isNotNull);
+    expect(reads.every((call) => !call.followRedirects && call.headers['Cache-Control'] == 'no-store'), isTrue);
+    expect(api.calls.every((call) => call.method == 'GET' && call.path != myClassesPath), isTrue);
+  });
+
+  test('school-wide correction observation requires existing management and decision grants', () async {
+    final api = _ManagedCorrectionFake();
+    final (directory, school, year, course, _) = await managedDirectory(api);
+    final day = directory.selectManagedCorrectionObservationDay(school, year, course, _day)!;
+    for (final missing in ['attendance.manage', _decide, 'attendance.read']) {
+      final limited = SchoolMembership.fromJson({...allowedSchool,
+        'permissions': _managedGrants.where((grant) => grant != missing).toList()});
+      expect(directory.selectManagedCorrectionObservationDay(limited, year, course, _day), isNull);
+      await expectLater(directory.managedCorrectionObservationPage(limited, day, cancel: CancelToken()),
+        failure(DirectoryFailureKind.forbidden));
+    }
+    expect(api.listReads, 0);
+    expect(api.calls.where((call) => call.path.endsWith('/capabilities')), isEmpty);
+  });
+
+  test('school-wide correction observation discards late grant loss', () async {
+    final api = _ManagedCorrectionFake()..revokeAfter = true;
+    final (directory, school, year, course, _) = await managedDirectory(api);
+    final day = directory.selectManagedCorrectionObservationDay(school, year, course, _day)!;
+    await expectLater(directory.managedCorrectionObservationPage(school, day, cancel: CancelToken()),
+      failure(DirectoryFailureKind.forbidden));
+    expect(api.listReads, 1);
+    expect(api.calls.every((call) => call.method == 'GET'), isTrue);
+  });
+
+  test('school-wide correction observation refuses mismatched capability labels before reading', () async {
+    final api = _ManagedCorrectionFake()..badLabels = true;
+    final (directory, school, year, course, _) = await managedDirectory(api);
+    final day = directory.selectManagedCorrectionObservationDay(school, year, course, _day)!;
+    await expectLater(directory.managedCorrectionObservationPage(school, day, cancel: CancelToken()),
+      failure(DirectoryFailureKind.forbidden));
+    expect(api.listReads, 0);
+  });
+
+  test('school-wide correction observation refuses a non-private page', () async {
+    final api = _ManagedCorrectionFake()..privateList = false;
+    final (directory, school, year, course, _) = await managedDirectory(api);
+    final day = directory.selectManagedCorrectionObservationDay(school, year, course, _day)!;
+    await expectLater(directory.managedCorrectionObservationPage(school, day, cancel: CancelToken()),
+      failure(DirectoryFailureKind.invalidResponse));
+    expect(api.listReads, 1);
+  });
+
+  test('school-wide correction observation refuses an unverified exact record', () async {
+    final api = _ManagedCorrectionFake();
+    final (directory, school, year, course, _) = await managedDirectory(api);
+    final day = directory.selectManagedCorrectionObservationDay(school, year, course, _day)!;
+    final page = await directory.managedCorrectionObservationPage(school, day, cancel: CancelToken());
+    api.wrongExact = true;
+    await expectLater(directory.exactManagedCorrectionObservation(school, day, page.rows.single,
+      cancel: CancelToken()), failure(DirectoryFailureKind.invalidResponse));
+    expect(api.listReads, 2);
+    expect(api.calls.every((call) => call.method == 'GET'), isTrue);
+  });
+
+  testWidgets('school-wide manager opens a correction record but receives no action controls', (t) async {
+    final api = _ManagedCorrectionFake();
+    await openManagedClass(t, api);
+    await t.enterText(find.byType(TextField), _day);
+    await tapText(t, 'Read school correction records');
+    expect(find.text(_positive), findsOneWidget);
+    await tapText(t, 'Open exact correction record');
+    expect(find.text('Exact recorded correction'), findsOneWidget);
+    expect(find.text('Review approval'), findsNothing);
+    expect(find.text('Review rejection'), findsNothing);
+    expect(api.calls.every((call) => call.method == 'GET'), isTrue);
+  });
+
+  testWidgets('school-wide observation relock cancels its pending read without replay', (t) async {
+    final pending = Completer<ResponseBody>();
+    final api = _ManagedCorrectionFake()..pending = pending;
+    await openManagedClass(t, api);
+    await t.enterText(find.byType(TextField), _day);
+    await tapText(t, 'Read school correction records', settle: false);
+    for (var i = 0; i < 25 && api.listReads == 0; i++) {
+      await t.pump(const Duration(milliseconds: 40));
+    }
+    expect(api.listReads, 1);
+    final sent = api.calls.last;
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await t.pump();
+    expect(sent.cancelToken?.isCancelled, isTrue);
+    pending.complete(_wire([_row(1)]));
+    await t.pumpAndSettle();
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await t.pumpAndSettle();
+    expect(find.text(_positive), findsNothing);
+    expect(api.listReads, 1);
+  });
 }

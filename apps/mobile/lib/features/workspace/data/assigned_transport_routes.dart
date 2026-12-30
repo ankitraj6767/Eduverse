@@ -589,3 +589,189 @@ extension ManagerArchivedTransportDirectory on SchoolDirectory {
     );
   });
 }
+
+/// Read-only manager route catalogue. Independent of the assigned-only lane.
+typedef _ManagerRouteScope = (SchoolDirectory, SchoolMembership, AccessLease, int, int);
+
+class ManagerRouteCursor {
+  const ManagerRouteCursor._(this._scope, this._last);
+  final _ManagerRouteScope _scope;
+  final String _last;
+}
+
+class ManagerRoute {
+  const ManagerRoute._(this._scope, this._id, this.code, this.label,
+      this.state, this._revision);
+  final _ManagerRouteScope _scope;
+  final String _id;
+  final String code, label, state;
+  final int _revision;
+
+  bool _same(ManagerRoute other) =>
+      _scope == other._scope && _id == other._id && code == other.code &&
+      label == other.label && state == other.state && _revision == other._revision;
+}
+
+typedef ManagerRoutePage = ({
+  List<ManagerRoute> routes,
+  ManagerRouteCursor? next,
+});
+
+typedef ManagerRouteDetail = ({
+  ManagerRoute route,
+  String timezone,
+  List<AssignedTransportStop> stops,
+});
+
+ManagerRoute _parseManagerRoute(_ManagerRouteScope scope, _StaffCategoryWire wire) {
+  final row = _transportDraftRouteWire(wire);
+  final code = _field(row, 'code', 30);
+  final state = _field(row, 'state', 10);
+  final label = _assignedRouteLabel(row);
+  if (_assignedRouteCode.stringMatch(code) != code ||
+      !const {'DRAFT', 'PUBLISHED', 'ARCHIVED'}.contains(state) ||
+      !_wellFormedCurriculumAuthorUnicode(label) || _appendJavaStrip(label) != label) {
+    throw _invalid;
+  }
+  return ManagerRoute._(scope, _comparisonId(_id(row)), code, label, state,
+      row['revision']! as int);
+}
+
+List<AssignedTransportStop> _parseManagerStops(_StaffCategoryWire wire) {
+  final stops = <AssignedTransportStop>[];
+  final ids = <String>{};
+  final nil = Object();
+  Object nullableClock() {
+    wire._space();
+    if (wire._wire.startsWith('null', wire._at)) {
+      wire._at += 4;
+      return nil;
+    }
+    final value = wire._string();
+    if (_transportClock.stringMatch(value) != value) throw _invalid;
+    return value;
+  }
+  wire._require(0x5b);
+  if (!wire._take(0x5d)) {
+    do {
+      if (stops.length >= _assignedStopLimit) throw _invalid;
+      final row = wire._object(5, (key) => switch (key) {
+        'id' || 'label' => wire._string(),
+        'position' => wire._revision(),
+        'pickup' || 'dropOff' => nullableClock(),
+        _ => throw _invalid,
+      });
+      if (row['position'] != stops.length + 1 ||
+          !ids.add(_comparisonId(_id(row)))) {
+        throw _invalid;
+      }
+      final label = _assignedRouteLabel(row);
+      if (!_wellFormedCurriculumAuthorUnicode(label) || _appendJavaStrip(label) != label) {
+        throw _invalid;
+      }
+      String? clock(String key) {
+        if (!row.containsKey(key)) throw _invalid;
+        return identical(row[key], nil) ? null : row[key]! as String;
+      }
+      final pickup = clock('pickup'), dropOff = clock('dropOff');
+      if (pickup == null && dropOff == null) throw _invalid;
+      stops.add(AssignedTransportStop._(label, pickup, dropOff));
+    } while (wire._take(0x2c));
+    wire._require(0x5d);
+  }
+  return List.unmodifiable(stops);
+}
+
+Future<T> _withManagerRouteRead<T>(CancelToken cancel,
+    Future<T> Function(CancelToken) run) async {
+  try {
+    return await _withTransportRouteDraftRequest(cancel, run);
+  } on FormatException {
+    throw _invalid;
+  }
+}
+
+extension ManagerRouteCatalogueDirectory on SchoolDirectory {
+  _ManagerRouteScope _managerRouteScope(SchoolMembership school, AccessLease lease) =>
+      (this, school, lease, _session.generation, _session.protectedReadEpoch);
+
+  Future<String> _readManagerRouteWire(_TransportRouteDraftCreationReader reader,
+      String path, {Map<String, Object>? query, required int bytes}) async {
+    await reader.live();
+    final raw = await _read<String>(
+      '${_transportRouteDraftRoot(reader.school)}$path',
+      query: query, cancel: reader.request, retryUnauthorized: false,
+      requireCompleteResponse: true, requirePrivateNoStore: true,
+      requireExactUtf8JsonMediaType: true, rawJsonByteLimit: bytes,
+      parse: (body) => body is String ? body : throw _invalid,
+    );
+    await reader.live();
+    return raw;
+  }
+
+  Future<ManagerRoutePage> managerRouteCatalogue(
+    SchoolMembership school, AccessLease lease, {
+    ManagerRouteCursor? after, required CancelToken cancel,
+  }) => _withManagerRouteRead(cancel, (request) async {
+    final scope = _managerRouteScope(school, lease);
+    if (after != null && after._scope != scope) throw _forbidden;
+    final reader = _TransportRouteDraftCreationReader(this, school,
+        _transportRouteDraftScope(school), lease, request);
+    final zone = await reader.prove();
+    final wire = _StaffCategoryWire(await _readManagerRouteWire(reader, '',
+        query: {'limit': _assignedRoutePageSize, 'after': ?after?._last},
+        bytes: 32 * 1024));
+    wire._require(0x5b);
+    final routes = <ManagerRoute>[];
+    final codes = <String>{};
+    var previous = after?._last;
+    if (!wire._take(0x5d)) {
+      do {
+        if (routes.length >= _assignedRoutePageSize) throw _invalid;
+        final route = _parseManagerRoute(scope, wire);
+        if ((previous != null && route._id.compareTo(previous) <= 0) ||
+            !codes.add(route.code)) {
+          throw _invalid;
+        }
+        routes.add(route);
+        previous = route._id;
+      } while (wire._take(0x2c));
+      wire._require(0x5d);
+    }
+    wire._end();
+    if (await reader.prove() != zone || scope != _managerRouteScope(school, lease)) {
+      throw _forbidden;
+    }
+    return (
+      routes: List<ManagerRoute>.unmodifiable(routes),
+      next: routes.length == _assignedRoutePageSize
+          ? ManagerRouteCursor._(scope, routes.last._id) : null,
+    );
+  });
+
+  Future<ManagerRouteDetail> managerRouteDetail(
+    SchoolMembership school, AccessLease lease, ManagerRoute selected, {
+    required CancelToken cancel,
+  }) => _withManagerRouteRead(cancel, (request) async {
+    final scope = _managerRouteScope(school, lease);
+    if (selected._scope != scope) throw _forbidden;
+    final reader = _TransportRouteDraftCreationReader(this, school,
+        _transportRouteDraftScope(school), lease, request);
+    final zone = await reader.prove();
+    final wire = _StaffCategoryWire(await _readManagerRouteWire(reader,
+        '/${selected._id}', bytes: 96 * 1024));
+    final body = wire._object(2, (name) => switch (name) {
+      'route' => _parseManagerRoute(scope, wire),
+      'stops' => _parseManagerStops(wire),
+      _ => throw _invalid,
+    });
+    wire._end();
+    final route = body['route']! as ManagerRoute;
+    final stops = body['stops']! as List<AssignedTransportStop>;
+    if (!route._same(selected) ||
+        await reader.prove() != zone || scope != _managerRouteScope(school, lease)) {
+      throw _forbidden;
+    }
+    return (route: route, timezone: zone, stops: stops);
+  });
+}

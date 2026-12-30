@@ -2843,6 +2843,12 @@ class _SchoolPickerState extends State<_SchoolPicker> {
     final course = _course;
     final runtime = widget.runtime;
     if (course != null && year != null) {
+      if (_showCorrectionReview && school.canObserveManagedCorrections) {
+        return _ManagedCorrectionObservationView(
+          key: ValueKey(('managed-correction-observation', school, year, course, runtime)),
+          school: school, year: year, course: course, runtime: runtime,
+        );
+      }
       if (_showReviewedClassStaff && school.canInspectReviewedClassStaff) {
         return ReviewedClassStaffView(
           key: ValueKey(('reviewed-class-staff', school, year, course)),
@@ -2949,6 +2955,9 @@ class _SchoolPickerState extends State<_SchoolPicker> {
             attendanceAvailable: school.canReadClassAttendance,
             recordedSummaryAvailable: school.canReadRecordedClassAttendance,
             open: _selectClassTool,
+            openCorrectionReview: school.canObserveManagedCorrections
+                ? _openCorrectionReview : null,
+            correctionReviewSubtitle: 'Read only for this selected class and school date.',
             openReviewedClassStaff: school.canInspectReviewedClassStaff
                 ? () => setState(() => _showReviewedClassStaff = true)
                 : null,

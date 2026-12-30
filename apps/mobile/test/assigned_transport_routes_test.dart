@@ -236,6 +236,49 @@ class _ManagerArchiveAdapter implements HttpClientAdapter {
   void close({bool force = false}) {}
 }
 
+
+class _ManagerRouteCatalogueAdapter implements HttpClientAdapter {
+  final requests = <RequestOptions>[];
+  List<String> grants = [_manage];
+  List<Map<String, Object?>> routes = [
+    _route(1, state: 'DRAFT'),
+    _route(2, state: 'ARCHIVED'),
+  ];
+  Object point = _detail(route: _route(1, state: 'DRAFT'));
+  bool allowManager = true, loseGrantOnPoint = false, sharedPage = false;
+  Future<void> Function()? pausePoint;
+
+  @override
+  Future<ResponseBody> fetch(RequestOptions options, Stream<Uint8List>? data,
+      Future<void>? cancel) async {
+    requests.add(options);
+    expect(options.method, 'GET');
+    expect(options.queryParameters.containsKey('assignedOnly'), isFalse);
+    final path = options.path;
+    if (path == _exact) {
+      await pausePoint?.call();
+      if (loseGrantOnPoint) grants = [_read];
+    }
+    final cursor = options.queryParameters['after'] as String?;
+    final (status, body) = switch (path) {
+      membershipPath => (200, [_member(grants)]),
+      _caps => (200, _capability(manage: allowManager)),
+      _routes => (200, routes.where((row) =>
+          cursor == null || (row['id'] as String).compareTo(cursor) > 0)
+          .take(24).toList()),
+      _ when path == _exact => (200, point),
+      _ => (404, null),
+    };
+    return ResponseBody.fromString(jsonEncode(body), status, headers: {
+      Headers.contentTypeHeader: ['application/json'],
+      'cache-control': [sharedPage && path == _routes ? 'public' : 'no-store'],
+    });
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
 void main() {
   late WorkspaceSession session;
   late Dio dio;
@@ -300,6 +343,142 @@ void main() {
     await tester.pumpAndSettle();
     if (choose) await tap(tester, _entry);
   }
+
+
+  final catalogueManager = SchoolMembership.fromJson(_member([_manage]));
+
+  test('manager catalogue reads bounded pages and only an exact selected point', () async {
+    final adapter = _ManagerRouteCatalogueAdapter();
+    await start(adapter);
+    final lease = await session.access();
+    final page = await directory.managerRouteCatalogue(catalogueManager, lease,
+        cancel: CancelToken());
+    expect(page.routes.map((r) => r.state), ['DRAFT', 'ARCHIVED']);
+    expect(page.next, isNull);
+    expect(adapter.requests.where((r) => r.path == _exact), isEmpty);
+    expect(adapter.requests.singleWhere((r) => r.path == _routes).queryParameters,
+        {'limit': 24});
+    final detail = await directory.managerRouteDetail(catalogueManager, lease,
+        page.routes.first, cancel: CancelToken());
+    expect(detail.route.label, 'Synthetic route 1');
+    expect(detail.timezone, _zone);
+    expect(detail.stops.map((stop) => stop.pickup), ['08:20', null]);
+    expect(adapter.requests.where((r) => r.path == _exact), hasLength(1));
+    expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+    adapter.routes = [for (var i = 1; i <= 25; i++) _route(i, state: 'DRAFT')];
+    final first = await directory.managerRouteCatalogue(catalogueManager, lease,
+        cancel: CancelToken());
+    expect(first.routes, hasLength(24));
+    final next = await directory.managerRouteCatalogue(catalogueManager, lease,
+        after: first.next, cancel: CancelToken());
+    expect(next.routes.single.code, 'RUN_25');
+    expect(adapter.requests.lastWhere((r) => r.path == _routes).queryParameters,
+        {'limit': 24, 'after': _id(24)});
+  });
+
+  test('manager route catalogue rejects wrong local grant or stale native grant', () async {
+    final adapter = _ManagerRouteCatalogueAdapter();
+    await start(adapter);
+    final lease = await session.access();
+    await expectLater(directory.managerRouteCatalogue(school, lease,
+        cancel: CancelToken()), forbidden);
+    expect(adapter.requests, isEmpty);
+    adapter.allowManager = false;
+    await expectLater(directory.managerRouteCatalogue(catalogueManager, lease,
+        cancel: CancelToken()), forbidden);
+    expect(adapter.requests.where((r) => r.path == _routes), isEmpty);
+  });
+
+  test('manager catalogue rejects duplicate rows and shared storage framing', () async {
+    final adapter = _ManagerRouteCatalogueAdapter()
+      ..routes = [_route(1), _route(1)];
+    await start(adapter);
+    final lease = await session.access();
+    await expectLater(directory.managerRouteCatalogue(catalogueManager, lease,
+        cancel: CancelToken()), invalid);
+    adapter.routes = [_route(1)];
+    adapter.sharedPage = true;
+    await expectLater(directory.managerRouteCatalogue(catalogueManager, lease,
+        cancel: CancelToken()), invalid);
+  });
+
+  test('manager exact detail rejects a changed revision, malformed stops and late grant loss', () async {
+    final adapter = _ManagerRouteCatalogueAdapter();
+    await start(adapter);
+    final lease = await session.access();
+    final page = await directory.managerRouteCatalogue(catalogueManager, lease,
+        cancel: CancelToken());
+    Future<ManagerRouteDetail> selected() => directory.managerRouteDetail(
+        catalogueManager, lease, page.routes.first, cancel: CancelToken());
+    adapter.point = _detail(route: {..._route(1, state: 'DRAFT'), 'revision': 4});
+    await expectLater(selected(), forbidden);
+    adapter.point = _detail(route: _route(1, state: 'DRAFT'), stops: [_stop(2)]);
+    await expectLater(selected(), invalid);
+    adapter.point = _detail(route: _route(1, state: 'DRAFT'));
+    adapter.loseGrantOnPoint = true;
+    await expectLater(selected(), forbidden);
+    expect(adapter.requests.where((r) => r.path == _exact), hasLength(3));
+  });
+
+  test('manager point cannot retain a result or reuse selection after protected suspension', () async {
+    final entered = Completer<void>(), release = Completer<void>();
+    final adapter = _ManagerRouteCatalogueAdapter()..pausePoint = () async {
+      entered.complete();
+      await release.future;
+    };
+    await start(adapter);
+    final lease = await session.access();
+    final page = await directory.managerRouteCatalogue(catalogueManager, lease,
+        cancel: CancelToken());
+    final pending = directory.managerRouteDetail(catalogueManager, lease,
+        page.routes.first, cancel: CancelToken());
+    final checked = expectLater(pending, throwsA(isA<DirectoryFailure>()));
+    await entered.future.timeout(const Duration(seconds: 2));
+    final epoch = session.suspendProtectedReads();
+    release.complete();
+    await checked;
+    await session.resumeProtectedReads(epoch, revalidate: true);
+    final fresh = await session.access();
+    final before = adapter.requests.where((r) => r.path == _exact).length;
+    await expectLater(directory.managerRouteDetail(catalogueManager, fresh,
+        page.routes.first, cancel: CancelToken()), forbidden);
+    expect(adapter.requests.where((r) => r.path == _exact), hasLength(before));
+  });
+
+  testWidgets('manager explicitly visits catalogue and opens exact route without writes', (tester) async {
+    final adapter = _ManagerRouteCatalogueAdapter();
+    await open(tester, adapter, choose: false);
+    Future<void> pressAndShow(String button, String label) async {
+      final target = find.text(button);
+      if (target.hitTestable().evaluate().isEmpty) {
+        await tester.scrollUntilVisible(target, 140,
+            scrollable: find.byType(Scrollable).first);
+        await tester.pump();
+      }
+      await tester.runAsync(() async { await tester.tap(target.hitTestable()); });
+      for (var attempt = 0; attempt < 100; attempt++) {
+        await tester.runAsync(() async { await Future<void>.delayed(const Duration(milliseconds: 10)); });
+        await tester.pump(const Duration(milliseconds: 20));
+        if (find.text(label).evaluate().isNotEmpty) break;
+      }
+      expect(find.text(label), findsOneWidget);
+    }
+    expect(adapter.requests.where((r) => r.path == _routes), isEmpty);
+    await pressAndShow('Create private transport route draft', 'Transport route draft code');
+    expect(adapter.requests.where((r) => r.path == _routes), isEmpty);
+    await pressAndShow('Browse private route catalogue', 'Read private route catalogue');
+    await pressAndShow('Read private route catalogue', 'Synthetic route 1');
+    await pressAndShow('Synthetic route 1', _scheduledStop);
+    expect(find.text(_id(1)), findsNothing);
+    expect(adapter.requests.where((r) => r.path == _exact), hasLength(1));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pumpAndSettle();
+    expect(find.text(_scheduledStop), findsNothing);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.text(_scheduledStop), findsNothing);
+    expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+  });
 
   final archiveManager = SchoolMembership.fromJson(_member([_tripManage]));
 
