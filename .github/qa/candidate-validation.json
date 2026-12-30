@@ -1,11 +1,18 @@
 {
   "version": 1,
-  "lane": "api",
-  "base": "8bff32c0d19f56a7e977a7c37a4fd411913c32e6",
-  "candidate": "281b45db77d9341fc75e2188e4f2699c108fa8f7",
-  "tree": "a3c6e09f88749838e596c5fdc61bc059dd111715",
+  "lane": "web",
+  "base": "a6c5d7d29db71286801cd49374a786847d463303",
+  "candidate": "32df66691c5372018686a8cca79b8fe78c4f6e16",
+  "tree": "0d439bd295f40c3729509db615690d4beaebd384",
   "paths": [
-    "apps/api/src/test/java/com/eduverse/ReviewedAcademicTermCreationTest.java",
-    "apps/api/src/test/java/com/eduverse/StaffCalendarEventCreateAuthorityTest.java"
+    "apps/web/app/find-school/invalid-code/page.tsx",
+    "apps/web/app/page.tsx",
+    "apps/web/app/schools/[slug]/apply/[formKey]/page.tsx",
+    "apps/web/app/schools/[slug]/page.tsx",
+    "apps/web/app/schools/school-homepage-blocks.tsx",
+    "apps/web/e2e/accessibility.spec.ts",
+    "apps/web/e2e/multiple-school-catalogues.spec.ts",
+    "apps/web/e2e/public-school-homepage.spec.ts",
+    "apps/web/lib/public-school-language.ts"
   ]
 }
