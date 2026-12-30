@@ -1,18 +1,14 @@
 {
   "version": 1,
-  "lane": "web",
-  "base": "a6c5d7d29db71286801cd49374a786847d463303",
-  "candidate": "32df66691c5372018686a8cca79b8fe78c4f6e16",
-  "tree": "0d439bd295f40c3729509db615690d4beaebd384",
+  "lane": "flutter",
+  "base": "bb00e0381c473258e24cb35ed2a35ec9df9e0d15",
+  "candidate": "2a2d37567f20cc193d2dd953816864ffc58ed31b",
+  "tree": "b7b0ef2cd992591572cfdc61d4ddd20871180f48",
   "paths": [
-    "apps/web/app/find-school/invalid-code/page.tsx",
-    "apps/web/app/page.tsx",
-    "apps/web/app/schools/[slug]/apply/[formKey]/page.tsx",
-    "apps/web/app/schools/[slug]/page.tsx",
-    "apps/web/app/schools/school-homepage-blocks.tsx",
-    "apps/web/e2e/accessibility.spec.ts",
-    "apps/web/e2e/multiple-school-catalogues.spec.ts",
-    "apps/web/e2e/public-school-homepage.spec.ts",
-    "apps/web/lib/public-school-language.ts"
+    "apps/mobile/lib/features/workspace/data/staff_library_catalog.dart",
+    "apps/mobile/lib/features/workspace/presentation/member_learning_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/staff_library_catalog_view.dart",
+    "apps/mobile/test/member_learning_test.dart",
+    "apps/mobile/test/staff_library_catalog_test.dart"
   ]
 }
