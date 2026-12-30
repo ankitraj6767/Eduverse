@@ -1,13 +1,18 @@
 {
   "version": 1,
-  "lane": "api",
-  "base": "f7860553656024720aac4d183c1b6efa8d308ada",
-  "candidate": "c1427396722ec54c75f75ec944e12dcbff63c9e4",
-  "tree": "a0134b8a430f7b7180d996e4e62fa7bc5d4c8499",
+  "lane": "flutter",
+  "base": "ddabd33b6fd112cb200f1054330b17f89056d3db",
+  "candidate": "de43cc7fb132db91d98d04dc4c67b211fba2e74f",
+  "tree": "cb11fe20a1aa8317cdaae55eca7aaf3e1f98dff7",
   "paths": [
-    "apps/api/src/main/java/com/eduverse/SchoolHomepageSnapshots.java",
-    "apps/api/src/main/java/com/eduverse/StudentAccounts.java",
-    "apps/api/src/test/java/com/eduverse/SchoolHomepageSnapshotsTest.java",
-    "apps/api/src/test/java/com/eduverse/StudentAccountAuthorityTest.java"
+    "apps/mobile/lib/features/workspace/data/private_homepage_preview.dart",
+    "apps/mobile/lib/features/workspace/data/school_directory.dart",
+    "apps/mobile/lib/features/workspace/data/student_account_status.dart",
+    "apps/mobile/lib/features/workspace/presentation/paged_students.dart",
+    "apps/mobile/lib/features/workspace/presentation/private_homepage_preview_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/student_account_status_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
+    "apps/mobile/test/private_homepage_preview_test.dart",
+    "apps/mobile/test/student_account_status_test.dart"
   ]
 }
