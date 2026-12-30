@@ -103,6 +103,7 @@ class _StaffInventoryWire extends DirectoryAdapter {
         _other,
       ],
       _member => {'enabled': true},
+      _books when request.queryParameters['state'] == 'ARCHIVED' => [_book(2)],
       _books when request.queryParameters['after'] == _id(16) => [_book(17)],
       _books => List.generate(16, (index) => _book(index + 1)),
       _ => null,
@@ -566,6 +567,32 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('staff title state filter restarts the native register at its first page', (tester) async {
+    final api = _StaffInventoryWire();
+    await openInventoryRegister(tester, api);
+    await queueTap(tester, 'Next page');
+    expect(find.text('Synthetic staff title 17'), findsOneWidget);
+    api.requests.clear();
+    await tester.tap(find.text('Title state: All'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Only archived titles'));
+    await tester.pumpAndSettle();
+    expect(find.text('Synthetic staff title 2'), findsOneWidget);
+    expect(find.text('Synthetic staff title 17'), findsNothing);
+    expect(api.requests.where((r) => r.path == _books).single.queryParameters,
+        {'limit': 16, 'state': 'ARCHIVED'});
+    api.requests.clear();
+    await tester.tap(find.text('Title state: Archived'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('All title states'));
+    await tester.pumpAndSettle();
+    expect(find.text('Synthetic staff title 1'), findsOneWidget);
+    expect(api.requests.where((r) => r.path == _books).single.queryParameters,
+        {'limit': 16});
+    expect(api.requests.every((r) => r.method == 'GET'), isTrue);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('a circulation-only actor cannot open the staff inventory', (
     tester,

@@ -63,11 +63,12 @@ StaffLibraryInventorySummary _parseStaffLibraryInventorySummary(Object? raw) {
 }
 
 final class StaffCatalogCursor {
-  const StaffCatalogCursor._(this._scope, this._book, this._last);
+  const StaffCatalogCursor._(this._scope, this._book, this._last, this._state);
 
   final _StaffCatalogScope _scope;
   final String? _book;
   final String _last;
+  final StaffCatalogBookState? _state;
 }
 
 enum StaffCatalogBookState {
@@ -190,9 +191,10 @@ extension StaffLibraryCatalogDirectory on SchoolDirectory {
   void _checkStaffCatalogCursor(
     StaffCatalogCursor? after,
     _StaffCatalogScope scope,
-    String? book,
-  ) {
-    if (after != null && (after._scope != scope || after._book != book)) {
+    String? book, {
+    StaffCatalogBookState? state,
+  }) {
+    if (after != null && (after._scope != scope || after._book != book || after._state != state)) {
       throw _forbidden;
     }
   }
@@ -238,20 +240,23 @@ extension StaffLibraryCatalogDirectory on SchoolDirectory {
   Future<StaffCatalogPage<StaffCatalogBook>> staffLibraryBooks(
     SchoolMembership school, {
     StaffCatalogCursor? after,
+    StaffCatalogBookState? state,
     required CancelToken cancel,
   }) async {
     final scope = _staffCatalogScope(school);
-    _checkStaffCatalogCursor(after, scope, null);
+    _checkStaffCatalogCursor(after, scope, null, state: state);
     await _proveStaffCatalogMembership(school, scope, cancel);
     final payload = await _staffCatalogRead(
       _staffBooksPath(school),
       cancel,
-      query: {'limit': _staffCatalogPageSize, 'after': ?after?._last},
+      query: {'limit': _staffCatalogPageSize, 'after': ?after?._last,
+        'state': ?state?.name.toUpperCase()},
     );
     final rows = _staffCatalogRows(payload)
         .map((value) => _parseStaffCatalogBook(value, scope))
         .toList(growable: false);
-    final page = _staffCatalogPage(rows, (row) => row._id, scope, null, after);
+    if (state != null && rows.any((row) => row.state != state)) throw _invalid;
+    final page = _staffCatalogPage(rows, (row) => row._id, scope, null, after, state: state);
     await _proveStaffCatalogMembership(school, scope, cancel);
     return page;
   }
@@ -363,8 +368,9 @@ StaffCatalogPage<T> _staffCatalogPage<T>(
   String Function(T) id,
   _StaffCatalogScope scope,
   String? book,
-  StaffCatalogCursor? after,
-) {
+  StaffCatalogCursor? after, {
+  StaffCatalogBookState? state,
+}) {
   var previous = after?._last;
   for (final row in rows) {
     final current = id(row);
@@ -374,7 +380,7 @@ StaffCatalogPage<T> _staffCatalogPage<T>(
   return (
     rows: List<T>.unmodifiable(rows),
     next: rows.length == _staffCatalogPageSize
-        ? StaffCatalogCursor._(scope, book, id(rows.last))
+        ? StaffCatalogCursor._(scope, book, id(rows.last), state)
         : null,
   );
 }

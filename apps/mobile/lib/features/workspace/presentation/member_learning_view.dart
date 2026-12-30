@@ -174,7 +174,19 @@ class _LearningCoursesView extends StatelessWidget {
         return Card(
           child: ListTile(
             title: Text(course.title),
-            subtitle: Text(course.subjectLabel),
+            subtitle: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(course.subjectLabel),
+                const SizedBox(height: 4),
+                Text(
+                  course.summary,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+            ),
             trailing: const Icon(Icons.chevron_right),
             onTap: () => select(course),
           ),

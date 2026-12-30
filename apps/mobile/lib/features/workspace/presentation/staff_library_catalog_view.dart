@@ -99,6 +99,17 @@ class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
   bool? _copyMutation;
   bool _replacementMutation=false;
   bool _freshMutationRegister=false;
+  StaffCatalogBookState? _titleState;
+  bool _showTitleStates = false;
+  void _chooseTitleState(StaffCatalogBookState? state) {
+    setState(() {
+      _showTitleStates = false;
+      if (_titleState == state) return;
+      _titleState = state;
+      _bookPosition = null;
+      _creationEntryLease = null;
+    });
+  }
   final _mutationPane=GlobalKey<_ReviewedLibrarySelectedMutationState>();
 
   void _forgetSelectedMutation(){
@@ -156,7 +167,7 @@ class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
   }
 
   Future<StaffCatalogPage<StaffCatalogBook>> _readTitleRegister(SchoolMembership school,
-      WorkspaceRuntime runtime,StaffCatalogCursor? after,CancelToken cancel)async{
+      WorkspaceRuntime runtime,StaffCatalogCursor? after,CancelToken cancel,StaffCatalogBookState? state)async{
     AccessLease? lease;
     _creationEntryLease=null;
     if(runtime.directory.canReviewLibraryTitleCreation(school)){
@@ -164,9 +175,9 @@ class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
         // The ordinary catalogue remains available without a creation lease.
       }
     }
-    final page=await _readPage(cancel,()=>runtime.directory.staffLibraryBooks(school,after:after,cancel:cancel));
+    final page=await _readPage(cancel,()=>runtime.directory.staffLibraryBooks(school,after:after,cancel:cancel,state:state));
     if(mounted&&!cancel.isCancelled&&identical(widget.school,school)&&identical(widget.runtime,runtime)&&
-        !_creatingTitle&&!_freshTitleRegister&&_book==null&&lease!=null&&runtime.session.isCurrentBearer(lease)){
+        !_creatingTitle&&!_freshTitleRegister&&_book==null&&_titleState==state&&lease!=null&&runtime.session.isCurrentBearer(lease)){
       _creationEntryLease=lease;
     }
     return page;
@@ -218,6 +229,8 @@ class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
       if(_copyMutation!=null){_forgetSelectedMutation();}
       _detailBook=null;_detailLease=null;
       _forgetTitleCreation(fresh:false);
+      _titleState = null;
+      _showTitleStates = false;
       _book = null;
       _publishingTitle=false;
       _forgetQueue();
@@ -603,9 +616,11 @@ class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
     }
     final Widget content;
     if (selected == null) {
+      final state = _titleState;
       content = _WorkspacePager<StaffCatalogPage<StaffCatalogBook>, StaffCatalogCursor>(
+        key: ValueKey(state),
         initialPosition: _bookPosition,
-        load: (after, cancel) => _readTitleRegister(school,runtime,after,cancel),
+        load: (after, cancel) => _readTitleRegister(school,runtime,after,cancel,state),
         signOut: runtime.session.signOut,
         errorTitle: 'Staff book register could not be verified',
         content: (page, number, first, next) => SingleChildScrollView(
@@ -792,6 +807,18 @@ class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
             onPressed: _back,
             child: Text(_showCopies ? 'Back to exact book' : 'Back to books'),
           ),
+        if (selected == null) ...[
+          OutlinedButton(
+            onPressed: () => setState(() => _showTitleStates = !_showTitleStates),
+            child: Text('Title state: ${_titleState?.label ?? 'All'}'),
+          ),
+          if (_showTitleStates)
+            Wrap(spacing: 8, children: [
+              OutlinedButton(onPressed: () => _chooseTitleState(null), child: const Text('All title states')),
+              for (final state in StaffCatalogBookState.values)
+                OutlinedButton(onPressed: () => _chooseTitleState(state), child: Text('Only ${state.label.toLowerCase()} titles')),
+            ]),
+        ],
         Expanded(child: content),
       ],
     );

@@ -12,7 +12,7 @@ import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart'
-    show AppLifecycleState, Scrollable;
+    show AppLifecycleState, Scrollable, Text, TextOverflow;
 
 import 'my_children_test.dart'
     show
@@ -1074,6 +1074,32 @@ void main() {
     expect(adapter.requests.map((r) => r.path), [membershipPath, _cap]);
   });
 
+  testWidgets('course browsing shows bounded published summaries without detail requests', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 680);
+    tester.platformDispatcher.textScaleFactorTestValue = 1.35;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final adapter = DirectoryAdapter(_standard);
+    await open(tester, adapter);
+    await tapList(tester, 'My learning courses');
+    expect(find.text('Synthetic subject'), findsOneWidget);
+    final summary = find.text('Synthetic course summary');
+    expect(summary, findsOneWidget);
+    expect(tester.widget<Text>(summary).maxLines, 2);
+    expect(tester.widget<Text>(summary).overflow, TextOverflow.ellipsis);
+    expect(
+      adapter.requests.where((r) => r.path.contains('/courses')).map((r) => r.path),
+      [_courses],
+    );
+    await tapList(tester, 'Synthetic course 1');
+    expect(adapter.requests.where((r) => r.path == ownDetail), hasLength(1));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     'guardian chooses exact child and expands plain text lesson; no broad functions',
     (tester) async {
@@ -1093,6 +1119,7 @@ void main() {
       );
       await tapList(tester, 'Linked child 1');
       expect(find.text('Published courses'), findsOneWidget);
+      expect(find.text('Synthetic course summary'), findsOneWidget);
       expect(
         adapter.requests
             .where((r) => r.path.contains('/courses'))
