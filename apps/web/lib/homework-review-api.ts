@@ -1,6 +1,7 @@
 import 'server-only';
 import { z } from 'zod';
 import { ApiError, response } from './api';
+import { readExactHomeworkWire } from './homework-item-wire';
 import { normalizedFeedbackComment } from './homework-draft-digest';
 import {
   homeworkFeedbackSchema, homeworkReviewScope, REVIEW_PAGE, reviewedSubmissionSchema,
@@ -45,6 +46,16 @@ export async function reviewFeedback(token: string, scope: ReviewScope, student:
   try { return homeworkFeedbackSchema.parse(await (await response(feedbackPath(scope, student), token)).json()); }
   catch (cause) { if (cause instanceof ApiError && cause.status === 404) return null; throw cause; }
 }
+async function exactFeedbackWire(reply:Response):Promise<HomeworkFeedback>{
+  const wire=await readExactHomeworkWire(reply);
+  const row=homeworkFeedbackSchema.parse(wire);
+  if(!wire||typeof wire!=='object'||Array.isArray(wire)||Object.keys(wire).length!==7)throw Error('Unexpected exact feedback response');
+  return row;
+}
+export async function reviewExactFeedback(token:string,scope:ReviewScope,student:string){
+  try{return await exactFeedbackWire(await response(feedbackPath(scope,student),token));}
+  catch(cause){if(cause instanceof ApiError&&cause.status===404)return null;throw cause;}
+}
 export async function putFeedback(token: string, scope: ReviewScope, student: string, body: GradeInput) {
   const receipt = await response(feedbackPath(scope, student), token, body, 'PUT');
   if (receipt.status !== 200) throw new ApiError(receipt.status);
@@ -59,7 +70,7 @@ export async function putFeedbackPublication(
 ) {
   const receipt = await response(feedbackPath(scope, student) + '/publication', token, body, 'PUT');
   if (receipt.status !== 200) throw new ApiError(receipt.status);
-  const current = homeworkFeedbackSchema.parse(await receipt.json());
+  const current = await exactFeedbackWire(receipt);
   // Publication changes only visibility and the feedback revision, including
   // when withdrawing feedback captured against an older submission.
   if (current.published !== body.published || current.revision !== body.expectedRevision + 1 ||

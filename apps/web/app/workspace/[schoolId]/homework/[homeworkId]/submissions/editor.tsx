@@ -2,7 +2,7 @@
 
 import { useActionState, useSyncExternalStore } from 'react';
 import type { HomeworkFeedback, ReviewScope } from '../../../../../../lib/homework-review-contracts';
-import { changeReviewRelease, checkReviewDraft, saveReviewGrade, type ReviewState } from './actions';
+import { changeReviewRelease, checkReviewDraft, checkReviewVisibility, saveReviewGrade, type ReviewState } from './actions';
 import styles from '../../homework.module.css';
 import review from './review.module.css';
 
@@ -15,6 +15,10 @@ export function ReviewEditor({ scope, student, revision, feedback }: {
 }) {
   const ready = useSyncExternalStore(subscribe, client, server);
   const [state, action, pending] = useActionState<ReviewState, FormData>((before, fields) => {
+    if(before.kind==='error'&&before.visibilityUncertain){
+      if(fields.get('intent')==='check-visibility'&&before.visibilityProof)return checkReviewVisibility(scope,student,before.visibilityProof);
+      return before;
+    }
     if (before.kind === 'unconfirmed' || before.kind === 'checked') {
       if (before.kind === 'unconfirmed' && fields.get('intent') === 'check-draft')
         return checkReviewDraft(scope, student, before.proof);
@@ -24,7 +28,7 @@ export function ReviewEditor({ scope, student, revision, feedback }: {
     if (fields.get('intent') === 'visibility') return changeReviewRelease(scope, student, fields);
     return { kind: 'error', message: 'Choose a feedback action.' };
   }, { kind: 'idle' });
-  const blocked = !ready || pending || state.kind === 'conflict' || state.kind === 'unconfirmed' || state.kind === 'checked';
+  const blocked = !ready || pending || state.kind === 'conflict' || state.kind === 'unconfirmed' || state.kind === 'checked' || (state.kind==='error'&&state.visibilityUncertain===true);
   const isCurrent = feedback?.submissionRevision === revision;
   const maxed = feedback?.revision === Number.MAX_SAFE_INTEGER;
   return <div className={review.editor}>
@@ -66,7 +70,11 @@ export function ReviewEditor({ scope, student, revision, feedback }: {
       <input type="hidden" name="intent" value="check-draft" />
       <button type="submit" className="button secondary" disabled={pending}>Check saved draft feedback</button>
     </form>}
-    {(state.kind === 'conflict' || state.kind === 'unconfirmed' || state.kind === 'checked') && <div className={styles.buttons}><button type="button" className="button secondary"
+    {state.kind==='error'&&state.visibilityUncertain&&state.visibilityProof&&<form aria-label="Check reviewed feedback visibility" action={action}>
+      <input type="hidden" name="intent" value="check-visibility" />
+      <button type="submit" className="button secondary" disabled={pending}>Check saved feedback visibility</button>
+    </form>}
+    {(state.kind === 'conflict' || state.kind === 'unconfirmed' || state.kind === 'checked'||(state.kind==='error'&&state.visibilityUncertain)) && <div className={styles.buttons}><button type="button" className="button secondary"
       onClick={() => window.location.reload()}>Reload submission</button></div>}
   </div>;
 }

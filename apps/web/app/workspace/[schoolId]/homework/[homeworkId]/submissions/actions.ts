@@ -4,7 +4,8 @@ import { headers } from 'next/headers';
 import { revalidatePath } from 'next/cache';
 import { ApiError, memberships } from '../../../../../../lib/api';
 import { appOrigin, key, sessionToken } from '../../../../../../lib/auth';
-import { putFeedback, putFeedbackPublication, reviewFeedback } from '../../../../../../lib/homework-review-api';
+import { putFeedback, putFeedbackPublication, reviewExactFeedback, reviewFeedback } from '../../../../../../lib/homework-review-api';
+import { openHomeworkVisibility, sealHomeworkVisibility, sameHomeworkVisibility } from '../../../../../../lib/homework-visibility-readback';
 import { sameCurrentHomeworkDraft } from '../../../../../../lib/homework-draft-digest';
 import { openHomeworkDraftReadback, sealHomeworkDraftReadback } from '../../../../../../lib/homework-draft-readback';
 import {
@@ -13,20 +14,23 @@ import {
 import { schoolIdSchema } from '../../../../../../lib/contracts';
 
 export type ReviewState =
-  | { kind: 'idle' | 'success' | 'conflict' | 'error' | 'checked'; message?: string }
+  | { kind: 'idle' | 'success' | 'conflict' | 'checked'; message?: string }
+  | { kind: 'error'; message: string; visibilityUncertain?: true; visibilityProof?: string }
   | { kind: 'unconfirmed'; message: string; proof: string };
 const checked = (message: string): ReviewState => ({ kind: 'checked', message });
 const invalid = (message: string): ReviewState => ({ kind: 'error', message });
 const stale = (): ReviewState => ({ kind: 'conflict', message: 'The submission or feedback changed. Reload and review the current answer before trying again.' });
 
-async function authorize(value: ReviewScope, rawStudent: string) {
+async function authorize(value: ReviewScope, rawStudent: string, exact=false) {
   if ((await headers()).get('origin') !== appOrigin()) return { error: invalid('Request not permitted.') };
   const scope = homeworkReviewScope.safeParse(value);
   const student = schoolIdSchema.safeParse(rawStudent);
   if (!scope.success || !student.success) return { error: invalid('Choose a valid class submission.') };
   const token = await sessionToken();
   if (!token) return { error: invalid('Sign in again to change homework feedback.') };
-  const school = (await memberships(token)).find(({ id }) => id === scope.data.schoolId);
+  const rows = await memberships(token,exact?{requireCompleteResponse:true}:undefined);
+  if(exact&&(rows.length>400||new Set(rows.map(row=>row.id)).size!==rows.length||await sessionToken()!==token))return {error:invalid('Current grading access could not be verified.')};
+  const school = rows.find(({ id }) => id === scope.data.schoolId);
   if (!school || ![SUBMISSIONS_READ, SUBMISSIONS_GRADE].every((key) => school.permissions.includes(key)))
     return { error: invalid('You do not have permission to grade this submission.') };
   // The exact class, homework, student, and both revisions are checked by the API on each mutation.
@@ -81,20 +85,56 @@ export async function checkReviewDraft(scope: ReviewScope, student: string, proo
     return checked('Could not verify this draft now. Reload the submission to check saved feedback.');
   }
 }
+export async function checkReviewVisibility(scope:ReviewScope,student:string,proof:string):Promise<ReviewState>{
+  try{
+    const auth=await authorize(scope,student,true);
+    if(auth.error)return checked('This visibility check is unavailable. Reload to review current feedback.');
+    const expected=await openHomeworkVisibility(key(),auth.token,auth.scope,auth.student,proof);
+    if(!expected||await sessionToken()!==auth.token)return checked('This visibility check is unavailable. Reload to review current feedback.');
+    const row=await reviewExactFeedback(auth.token,auth.scope,auth.student);
+    const after=await authorize(auth.scope,auth.student,true);
+    if(after.error||after.token!==auth.token)return checked('This visibility check is unavailable. Reload to review current feedback.');
+    return sameHomeworkVisibility(expected,row)
+      ?checked('The exact saved feedback currently matches the reviewed visibility and content. No change was sent by this check.')
+      :checked('The saved feedback does not currently confirm the reviewed visibility. Reload the submission before another change.');
+  }catch{return checked('This visibility check is unavailable. Reload to review current feedback.');}
+}
 export async function changeReviewRelease(scope: ReviewScope, student: string, form: FormData): Promise<ReviewState> {
   try {
-    const auth = await authorize(scope, student);
+    const auth = await authorize(scope, student,true);
     if (auth.error) return auth.error;
     if (form.get('confirm') !== 'on') return invalid('Confirm the feedback visibility change.');
     const body = releaseInputSchema.safeParse({ published: form.get('published'), expectedRevision: form.get('expectedRevision') });
     if (!body.success) return invalid('Reload the feedback before changing its visibility.');
-    const prior = await reviewFeedback(auth.token, auth.scope, auth.student);
+    const prior = await reviewExactFeedback(auth.token, auth.scope, auth.student);
     if (!prior) return invalid('The submission or feedback is not available in this class.');
     if (prior.revision !== body.data.expectedRevision) return stale();
-    await putFeedbackPublication(auth.token, auth.scope, auth.student, body.data, prior);
-    revalidatePath(reviewRoute(auth.scope));
-    revalidatePath('/workspace/' + auth.scope.schoolId + '/student');
-    return { kind: 'success', message: body.data.published ?
-      'Feedback released to this student. No notification was sent.' : 'Feedback withdrawn from the student portal.' };
+    if(prior.published===body.data.published)return stale();
+    const proof=await sealHomeworkVisibility(key(),auth.token,auth.scope,auth.student,prior,body.data.published);
+    const before=await authorize(auth.scope,auth.student,true);
+    if(before.error||before.token!==auth.token)return invalid('Current grading access could not be verified.');
+    const uncertain=(visibilityProof?:string):ReviewState=>({kind:'error',visibilityUncertain:true,visibilityProof,
+      message:visibilityProof?'The visibility change could not be confirmed. Do not resend. Check exact saved feedback or reload.':
+        'The visibility change could not be confirmed. Do not resend. Reload the submission for a fresh review.'});
+    const reproveUncertain=async()=>{
+      const after=await authorize(auth.scope,auth.student,true).catch(()=>null);
+      return uncertain(after&&!after.error&&after.token===auth.token?proof:undefined);
+    };
+    try{
+      await putFeedbackPublication(auth.token,auth.scope,auth.student,body.data,prior);
+    }catch(cause){
+      if(cause instanceof ApiError&&[400,401,403,404,409].includes(cause.status))return failure(cause);
+      return await reproveUncertain();
+    }
+    // A dispatched write cannot become a retryable error when a later
+    // authorization, session, or cache invalidation step fails.
+    try{
+      const after=await authorize(auth.scope,auth.student,true);
+      if(after.error||after.token!==auth.token)return uncertain();
+      revalidatePath(reviewRoute(auth.scope));
+      revalidatePath('/workspace/' + auth.scope.schoolId + '/student');
+      return { kind: 'success', message: body.data.published ?
+        'Feedback released to this student. No notification was sent.' : 'Feedback withdrawn from the student portal.' };
+    }catch{return await reproveUncertain();}
   } catch (cause) { return failure(cause); }
 }

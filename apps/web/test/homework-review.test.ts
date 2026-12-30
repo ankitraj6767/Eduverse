@@ -10,6 +10,7 @@ import * as jose from 'jose';
 import * as homework from '../lib/homework-contracts.ts';
 import * as draftDigest from '../lib/homework-draft-digest.ts';
 import * as review from '../lib/homework-review-contracts.ts';
+import * as exactWire from '../lib/homework-item-wire.ts';
 import { gradeInputSchema, homeworkFeedbackSchema, releaseInputSchema, reviewedSubmissionSchema } from '../lib/homework-review-contracts.ts';
 
 const id = '266ec2d9-d684-49d8-8c9b-ab8410aff408';
@@ -61,6 +62,7 @@ async function renderReview(feedbackSubmissionRevision:number){
   const shared=(name:string):unknown=>{
     if(name==='server-only')return {};
     if(name==='./homework-draft-digest')return draftDigest;
+    if(name==='./homework-item-wire')return exactWire;
     if(name===libPath+'api')return {ApiError:FixtureApiError};
     if(name==='./api')return {ApiError:FixtureApiError,response:async(path:string,key:string)=>{
       calls.push([path,key]);
@@ -120,31 +122,44 @@ class FixtureApiError extends Error {
   readonly status:number;
   constructor(status:number){super('Untrusted upstream');this.status=status;}
 }
-function reviewActionFixture(payload=verifiedDraft,receiptStatus=200,prior:typeof verifiedDraft|number={...verifiedDraft,revision:7}){
+type VisibilityFaults={getHeaders?:HeadersInit,putHeaders?:HeadersInit,getRaw?:string,putRaw?:string,
+  afterRead?:'grant'|'session',afterWrite?:'grant'|'session',revalidationFailure?:boolean};
+function reviewActionFixture(payload=verifiedDraft,receiptStatus=200,prior:typeof verifiedDraft|number={...verifiedDraft,revision:7},faults:VisibilityFaults={}){
+  let currentToken=token,granted=true;
+  const lose=(kind:VisibilityFaults['afterRead'])=>{
+    if(kind==='grant')granted=false;
+    if(kind==='session')currentToken=token+'-rotated';
+  };
   const calls:unknown[][]=[], invalidated:string[]=[];
   const api={
     ApiError:FixtureApiError,
     memberships:async(key:string)=>{
-      assert.equal(key,token);
-      return [{id:scope.schoolId,permissions:[review.SUBMISSIONS_READ,review.SUBMISSIONS_GRADE]}];
+      assert.equal(key,currentToken);
+      return [{id:scope.schoolId,permissions:granted?[review.SUBMISSIONS_READ,review.SUBMISSIONS_GRADE]:[review.SUBMISSIONS_READ]}];
     },
     response:async(path:string,key:string,body?:unknown,method?:string)=>{
       calls.push([path,key,body,method]);
       assert.equal(key,token);
       if(method==='PUT'){
         assert.ok(path===feedbackApi||path===feedbackApi+'/publication');
+        lose(faults.afterWrite);
         if(receiptStatus>=400)throw new FixtureApiError(receiptStatus);
-        return Response.json(payload,{status:receiptStatus});
+        const headers=faults.putHeaders??{'Cache-Control':'no-store'};
+        return faults.putRaw===undefined?Response.json(payload,{status:receiptStatus,headers}):
+          new Response(faults.putRaw,{status:receiptStatus,headers:{'Content-Type':'application/json','Cache-Control':'no-store'}});
       }
       assert.equal(path,feedbackApi);
+      lose(faults.afterRead);
       if(typeof prior==='number')throw new FixtureApiError(prior);
-      return Response.json(prior);
+      return faults.getRaw===undefined?Response.json(prior,{headers:faults.getHeaders??{'Cache-Control':'no-store'}}):
+        new Response(faults.getRaw,{headers:{'Content-Type':'application/json','Cache-Control':'no-store'}});
     },
   };
   const backend=load<typeof import('../lib/homework-review-api.ts')>('../lib/homework-review-api.ts',name=>{
     if(name==='server-only')return {};
     if(name==='./api')return api;
     if(name==='./homework-draft-digest')return draftDigest;
+    if(name==='./homework-item-wire')return exactWire;
     if(name==='./homework-review-contracts')return review;
     return external(name);
   });
@@ -153,22 +168,30 @@ function reviewActionFixture(payload=verifiedDraft,receiptStatus=200,prior:typeo
     if(name==='jose')return jose;
     if(name==='./homework-review-contracts')return review;
     if(name==='./homework-draft-digest')return draftDigest;
+    if(name==='./homework-item-wire')return exactWire;
+    return external(name);
+  });
+  const visibilityReadback=load<typeof import('../lib/homework-visibility-readback.ts')>('../lib/homework-visibility-readback.ts',name=>{
+    if(name==='server-only')return {};
+    if(name==='jose')return jose;
+    if(name==='./homework-review-contracts')return review;
     return external(name);
   });
   const readbackKey = new Uint8Array(32).fill(79);
   const actions=load<typeof import('../app/workspace/[schoolId]/homework/[homeworkId]/submissions/actions.ts')>(actionPath,name=>{
     if(name==='next/headers')return {headers:async()=>new Headers({origin:'https://eduverse.invalid'})};
-    if(name==='next/cache')return {revalidatePath:(path:string)=>invalidated.push(path)};
+    if(name==='next/cache')return {revalidatePath:(path:string)=>{if(faults.revalidationFailure)throw new FixtureApiError(403);invalidated.push(path);}};
     if(name===libPath+'api')return api;
-    if(name===libPath+'auth')return {appOrigin:()=> 'https://eduverse.invalid',sessionToken:async()=>token,key:()=>readbackKey};
+    if(name===libPath+'auth')return {appOrigin:()=> 'https://eduverse.invalid',sessionToken:async()=>currentToken,key:()=>readbackKey};
     if(name===libPath+'homework-review-api')return backend;
     if(name===libPath+'homework-draft-digest')return draftDigest;
     if(name===libPath+'homework-draft-readback')return readback;
+    if(name===libPath+'homework-visibility-readback')return visibilityReadback;
     if(name===libPath+'homework-review-contracts')return review;
     if(name===libPath+'contracts')return {schoolIdSchema:review.homeworkReviewScope.shape.schoolId};
     return external(name);
   });
-  return {calls,invalidated,async check(proof:string){return actions.checkReviewDraft(scope,student,proof);},async save(comment='  '+verifiedDraft.comment+'  '){
+  return {calls,invalidated,async checkVisibility(proof:string){return actions.checkReviewVisibility(scope,student,proof);},async check(proof:string){return actions.checkReviewDraft(scope,student,proof);},async save(comment='  '+verifiedDraft.comment+'  '){
     const fields=new FormData();
     for(const [key,value] of Object.entries({submissionRevision:'2',expectedRevision:'7',score:'4',maxScore:'10',comment})){
       fields.set(key,value);
@@ -272,4 +295,117 @@ test('publication does not write after a stale or missing preflight and does not
   assert.deepEqual(finalConflict.calls,[[feedbackApi,token,undefined,undefined],
     [feedbackApi+'/publication',token,{expectedRevision:7,published:true},'PUT']]);
   assert.deepEqual(finalConflict.invalidated,[]);
+});
+
+test('ambiguous feedback visibility is locked with a neutral exact current observation, never mutation replay',async()=>{
+  const prior={...verifiedDraft,revision:7},f=reviewActionFixture(exactPublication,503,prior);
+  const result=await f.visibility();
+  assert.equal(result.kind,'error');
+  if(result.kind!=='error')assert.fail('Missing uncertainty');
+  assert.equal(result.visibilityUncertain,true);
+  assert.ok(result.visibilityProof);
+  assert.doesNotMatch(result.message,/Keep this|Feedback released/);
+  Object.assign(prior,exactPublication);
+  const observed=await f.checkVisibility(result.visibilityProof);
+  assert.equal(observed.kind,'checked');
+  assert.match(observed.message??'',/currently matches/);
+  assert.doesNotMatch(observed.message??'',/Keep this|Feedback released/);
+  assert.equal(f.calls.filter((call)=>call[3]==='PUT').length,1);
+  assert.deepEqual(f.calls.at(-1),[feedbackApi,token,undefined,undefined]);
+  assert.deepEqual(f.invalidated,[]);
+});
+test('known feedback visibility observation rejects different grade content, revision, visibility, and malformed proof',async()=>{
+  for(const change of [{score:5},{revision:9},{published:false},{gradedAt:'2026-11-27T13:30:00Z'}]){
+    const prior={...verifiedDraft,revision:7},f=reviewActionFixture(exactPublication,503,prior);
+    const result=await f.visibility();
+    if(result.kind!=='error'||!result.visibilityProof)assert.fail('Missing uncertainty proof');
+    Object.assign(prior,exactPublication,change);
+    const checked=await f.checkVisibility(result.visibilityProof);
+    assert.match(checked.message??'',/does not currently confirm/);
+    const before=f.calls.length;
+    assert.match((await f.checkVisibility('malformed')).message??'',/unavailable/);
+    assert.equal(f.calls.length,before);
+    assert.equal(f.calls.filter((call)=>call[3]==='PUT').length,1);
+  }
+});
+test('visibility proof is separate and bound to exact scope, selected student, bearer and prior content',async()=>{
+  const witness=load<typeof import('../lib/homework-visibility-readback.ts')>('../lib/homework-visibility-readback.ts',name=>{
+    if(name==='server-only')return {};
+    if(name==='jose')return jose;
+    if(name==='./homework-review-contracts')return review;
+    return external(name);
+  });
+  const key=new Uint8Array(32).fill(51);
+  const proof=await witness.sealHomeworkVisibility(key,token,scope,student,{...verifiedDraft,revision:7},true);
+  const opened=await witness.openHomeworkVisibility(key,token,scope,student,proof);
+  assert.ok(opened);assert.equal(witness.sameHomeworkVisibility(opened,exactPublication),true);
+  assert.equal(await witness.openHomeworkVisibility(key,token+'x',scope,student,proof),null);
+  assert.equal(await witness.openHomeworkVisibility(key,token,{...scope,classId:uid(10)},student,proof),null);
+  assert.equal(await witness.openHomeworkVisibility(key,token,scope,uid(10),proof),null);
+});
+
+test('visibility does not dispatch on missing or malformed exact current private response',async()=>{
+  const cases:VisibilityFaults[]=[{getHeaders:{}},{getHeaders:{'Cache-Control':'public'}},{getRaw:'{"revision":7,"revision":7}'},
+    {getRaw:'{"revision":7.0}'},{getRaw:'{broken'}];
+  for(const faults of cases){
+    const f=reviewActionFixture(exactPublication,200,{...verifiedDraft,revision:7},faults);
+    assert.equal((await f.visibility()).kind,'error');
+    assert.deepEqual(f.calls,[[feedbackApi,token,undefined,undefined]]);
+    assert.deepEqual(f.invalidated,[]);
+  }
+});
+test('visibility locks uncertain malformed or missing no-store receipt without replay',async()=>{
+  const cases:VisibilityFaults[]=[{putHeaders:{}},{putHeaders:{'Cache-Control':'public'}},{putRaw:'{"revision":8,"revision":8}'},{putRaw:'{broken'}];
+  for(const faults of cases){
+    const f=reviewActionFixture(exactPublication,200,{...verifiedDraft,revision:7},faults);
+    const result=await f.visibility();
+    if(result.kind!=='error')assert.fail('Missing visibility uncertainty');
+    assert.equal(result.visibilityUncertain,true);
+    assert.ok(result.visibilityProof);
+    assert.equal(f.calls.filter(call=>call[3]==='PUT').length,1);
+    assert.deepEqual(f.invalidated,[]);
+  }
+});
+test('late grant or bearer loss before dispatch blocks PUT and after dispatch withholds recovery proof',async()=>{
+  for(const kind of ['grant','session'] as const){
+    const before=reviewActionFixture(exactPublication,200,{...verifiedDraft,revision:7},{afterRead:kind});
+    assert.equal((await before.visibility()).kind,'error');
+    assert.equal(before.calls.filter(call=>call[3]==='PUT').length,0);
+    for(const status of [200,503]){
+      const after=reviewActionFixture(exactPublication,status,{...verifiedDraft,revision:7},{afterWrite:kind});
+      const result=await after.visibility();
+      if(result.kind!=='error')assert.fail('Missing visibility uncertainty');
+      assert.equal(result.visibilityUncertain,true);
+      assert.equal(result.visibilityProof,undefined);
+      assert.match(result.message,/Do not resend/);
+      assert.equal(after.calls.filter(call=>call[3]==='PUT').length,1);
+      assert.deepEqual(after.invalidated,[]);
+    }
+  }
+});
+test('exact observation withholds match after late authority loss or invalid private GET',async()=>{
+  for(const kind of ['grant','session','cache','malformed'] as const){
+    const faults:VisibilityFaults={},prior={...verifiedDraft,revision:7};
+    const f=reviewActionFixture(exactPublication,503,prior,faults);
+    const result=await f.visibility();
+    if(result.kind!=='error'||!result.visibilityProof)assert.fail('Missing visibility proof');
+    Object.assign(prior,exactPublication);
+    if(kind==='grant'||kind==='session')faults.afterRead=kind;
+    else if(kind==='cache')faults.getHeaders={};
+    else faults.getRaw='{"revision":8,"revision":8}';
+    const checked=await f.checkVisibility(result.visibilityProof);
+    assert.equal(checked.kind,'checked');
+    assert.match(checked.message??'',/unavailable/);
+    assert.doesNotMatch(checked.message??'',/currently matches|Keep this/);
+    assert.equal(f.calls.filter(call=>call[3]==='PUT').length,1);
+  }
+});
+test('cache revalidation failure after exact visibility dispatch remains locked, including an API-shaped error',async()=>{
+  const f=reviewActionFixture(exactPublication,200,{...verifiedDraft,revision:7},{revalidationFailure:true});
+  const result=await f.visibility();
+  if(result.kind!=='error')assert.fail('Missing visibility uncertainty');
+  assert.equal(result.visibilityUncertain,true);
+  assert.ok(result.visibilityProof);
+  assert.equal(f.calls.filter(call=>call[3]==='PUT').length,1);
+  assert.deepEqual(f.invalidated,[]);
 });
