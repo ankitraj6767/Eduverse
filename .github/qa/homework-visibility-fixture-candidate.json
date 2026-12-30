@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "base": "898111986a840a11e517939c0a442ca80dc1ea75",
+  "candidate": "e3d674019954c05150b54947effc9a9d8b837980",
+  "tree": "a0d54892d8f29475e4edbec6fb46e7c3b1c8c286",
+  "paths": [
+    "apps/web/e2e/fixture.mjs"
+  ]
+}
