@@ -88,6 +88,9 @@ export default async function SchoolPage({ params, searchParams }: Props) {
         </div>
         <SchoolBrandArtwork name={school.displayName} nameLanguage={authoredLang} />
       </section>
+      {homepage && homepage.length > 0 && <nav className="workspace-tools" aria-label={copy.onThisPage}>
+        {homepage.map(block => <a className="text-link" key={block.kind} href={'#school-section-' + block.kind}>{copy.sections[block.kind]}</a>)}
+      </nav>}
       {homepage === null
         ? <p role="status">{copy.unavailable}</p>
         : <SchoolHomepageBlocks blocks={homepage} copy={copy} authoredLang={authoredLang} admissions={{slug:school.slug,forms:admissions,englishOverride}}/>}

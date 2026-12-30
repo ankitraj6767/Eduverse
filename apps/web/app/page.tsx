@@ -5,7 +5,7 @@ import { SchoolFinder } from './school-finder';
 export default function Home() {
   return <div className="page-shell">
     <header className="masthead"><Link className="wordmark" href="/"><EduverseMark />Eduverse</Link><Link className="text-link" href="/workspace">School workspace <span aria-hidden="true">↗</span></Link></header>
-    <main id="content" className="home-grid">
+    <main id="content" tabIndex={-1} className="home-grid">
       <div className="hero-copy">
         <p className="eyebrow">The school platform</p>
         <h1>One place for<br />school life.</h1>

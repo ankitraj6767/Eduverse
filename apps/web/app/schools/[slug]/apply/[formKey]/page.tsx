@@ -126,6 +126,10 @@ export default async function PublicApplicationPage({params,searchParams}: {
     </header>
     <main id="content" tabIndex={-1} className="workspace-main">
       <nav className="breadcrumb" aria-label="Breadcrumb"><Link href={home}>{publicCopy?.applicationHome ?? 'School home'}</Link></nav>
+      {publicLanguage?.canSwitch && <nav className="workspace-tools" aria-label={publicLanguage.copy.languageOptions}>
+        <a className="text-link" href={'/schools/' + slug + '/apply/' + formKey} lang="hi" aria-current={publicLanguage.copy.lang === 'hi' ? 'true' : undefined}>हिन्दी</a>
+        <a className="text-link" href={'/schools/' + slug + '/apply/' + formKey + '?language=en'} lang="en" aria-current={publicLanguage.copy.lang === 'en' ? 'true' : undefined}>English</a>
+      </nav>}
       <p className="eyebrow">{publicCopy?.sections.ADMISSIONS ?? 'Admissions'}</p>
       <h1 lang={authoredLang}>{form?.title ?? (receipt?'Your school application':'School application')}</h1>
       {receipt?<section className="panel" aria-labelledby="submission-status">

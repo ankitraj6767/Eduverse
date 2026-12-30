@@ -18,7 +18,7 @@ export function SchoolHomepageBlocks({ blocks, admissions, preview = false, copy
 }) {
   const labels = copy ?? publicSchoolCopy();
   return <>{blocks.map((block) =>
-    <section key={block.kind} className={styles.section} aria-labelledby={authoredLang !== undefined ? `school-block-${block.kind}` : undefined} aria-label={authoredLang === undefined ? block.heading : undefined}>
+    <section key={block.kind} id={preview ? undefined : `school-section-${block.kind}`} tabIndex={preview ? undefined : -1} className={styles.section} aria-labelledby={authoredLang !== undefined ? `school-block-${block.kind}` : undefined} aria-label={authoredLang === undefined ? block.heading : undefined}>
       <div className={styles.heading}>
         <p className="eyebrow">{labels.sections[block.kind]}</p>
         <h2 id={authoredLang !== undefined ? `school-block-${block.kind}` : undefined} lang={authoredLang}>{block.heading}</h2>

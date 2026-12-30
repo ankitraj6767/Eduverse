@@ -10,7 +10,7 @@ export const dynamic = 'force-static';
 export default function InvalidSchoolCodePage() {
   return <div className="page-shell">
     <header className="masthead"><Link className="wordmark" href="/"><EduverseMark />Eduverse</Link></header>
-    <main id="content" className="workspace-main">
+    <main id="content" tabIndex={-1} className="workspace-main">
       <h1>Check your school website code</h1>
       <section className="panel lookup" aria-label="Try a school website code again"><SchoolFinder invalid /></section>
     </main>

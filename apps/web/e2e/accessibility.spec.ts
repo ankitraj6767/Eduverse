@@ -26,6 +26,20 @@ async function assertReflow(page: Page) {
   }))).toEqual({ scroll: 320, viewport: 320 });
 }
 
+test('public school discovery and recovery skip navigation and focus the first main control', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 780 });
+  await page.goto('/');
+  await expect(page.getByRole('main')).toHaveAttribute('tabindex', '-1');
+  await skipToContent(page);
+  await page.keyboard.press('Tab');
+  await expect(page.getByRole('link', { name: 'Open school workspace', exact: true })).toBeFocused();
+  await page.goto('/find-school/invalid-code');
+  await expect(page.getByRole('main')).toHaveAttribute('tabindex', '-1');
+  await skipToContent(page);
+  await page.keyboard.press('Tab');
+  await expect(page.getByLabel('School website code', { exact: true })).toBeFocused();
+});
+
 test('keyboard can bypass navigation and open the student record at a narrow viewport', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 780 });
   await page.goto('/workspace');

@@ -46,6 +46,8 @@ test('three anonymous school catalogues keep branding and exact forms separate a
       await expect(apply).toBeEnabled();
       await expect(page.locator('form').filter({has:apply})).toHaveAttribute('action',signInAction(root));
       await expect(page.getByRole('button',{name:hindi?englishApply:hindiApply,exact:true})).toHaveCount(0);
+      await expect(page.getByRole('link',{name:'English',exact:true})).toHaveCount(hindi?1:0);
+      await expect(page.getByRole('link',{name:'हिन्दी',exact:true})).toHaveCount(hindi?1:0);
       for (const other of cases.filter(candidate=>candidate[0]!==root))
         await expect(page.getByText(other[5],{exact:true})).toHaveCount(0);
     }
@@ -139,6 +141,22 @@ test('Hindi homepage visitors can switch locale without changing school routes o
     await expect(apply).toBeEnabled();
     await expect(page.locator('form').filter({has:apply})).toHaveAttribute('action',signInAction(river));
     await expect(page.getByRole('button',{name:hindiApply,exact:true})).toHaveCount(0);
+    // The anonymous published form itself can switch without leaving the exact form.
+    await expect(english).toHaveAttribute('aria-current','true');
+    await expect(hindi).toHaveAttribute('href',river+'/apply/new-intake');
+    await hindi.click();
+    await expect(page).toHaveURL(river+'/apply/new-intake');
+    await expect(shell).toHaveAttribute('lang','hi');
+    await expect(hindi).toHaveAttribute('aria-current','true');
+    const hindiButton=page.getByRole('button',{name:hindiApply,exact:true});
+    await expect(page.locator('form').filter({has:hindiButton})).toHaveAttribute('action',signInAction(river));
+    await expect(page.getByText('River intake guidance for the blue school.',{exact:true})).toBeVisible();
+    await expect(english).toHaveAttribute('href',englishDetail);
+    await english.click();
+    await expect(page).toHaveURL(englishDetail);
+    await expect(shell).toHaveAttribute('lang','en');
+    await expect(page.locator('form').filter({has:apply})).toHaveAttribute('action',signInAction(river));
+    await expect(page.getByText('River intake guidance for the blue school.',{exact:true})).toBeVisible();
     const home=page.getByRole('link',{name:'School home',exact:true});
     await expect(home).toHaveAttribute('href',river+'?language=en');
     await home.click();

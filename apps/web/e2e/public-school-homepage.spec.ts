@@ -23,7 +23,16 @@ test('anonymous published homepage preserves reviewed block order and only inclu
     await expect(main.getByRole('heading',{level:2})).toHaveText([
       'Questions from families','Our learning community','Joining this school','Local details',
     ]);
+    const sections=main.getByRole('navigation',{name:'On this page',exact:true});
+    await expect(sections.getByRole('link')).toHaveText(['Frequently asked questions','About','Admissions']);
+    await expect(sections.getByRole('link',{name:'Frequently asked questions',exact:true})).toHaveAttribute('href','#school-section-FAQ');
+    await expect(sections.getByRole('link',{name:'About',exact:true})).toHaveAttribute('href','#school-section-ABOUT');
+    await expect(sections.getByRole('link',{name:'Admissions',exact:true})).toHaveAttribute('href','#school-section-ADMISSIONS');
+    await sections.getByRole('link',{name:'Frequently asked questions',exact:true}).focus();
+    await page.keyboard.press('Enter');
+    await expect(page).toHaveURL(/#school-section-FAQ$/);
     const faq=main.getByRole('region',{name:'Questions from families'});
+    await expect(faq).toBeFocused();
     await expect(faq.getByText('When can we visit?',{exact:true})).toBeVisible();
     await expect(faq.getByText('Visitors can request an appointment after classes.',{exact:true})).toBeVisible();
     const about=main.getByRole('region',{name:'Our learning community'});
@@ -58,6 +67,7 @@ test('anonymous published homepage preserves reviewed block order and only inclu
     expect((await set('withdrawn')).ok()).toBe(true);
     await page.reload();
     await expect(main.getByRole('heading',{name:'Questions from families'})).toHaveCount(0);
+    await expect(sections).toHaveCount(0);
     await expect(main.getByRole('heading',{name:'Open applications'})).toBeVisible();
     await expect(shortcut).toHaveCount(1);
     await expect(applicationList).toHaveCount(1);
@@ -81,6 +91,7 @@ test('unlisted branding is not bypassable and failed CMS reads do not pretend co
     await expect(page.getByText('School website content is temporarily unavailable.',{exact:true})).toBeVisible();
     await expect(page.getByRole('link',{name:'Primary school application'})).toHaveCount(1);
     await expect(page.getByRole('heading',{name:'Joining this school'})).toHaveCount(0);
+    await expect(page.getByRole('navigation',{name:'On this page',exact:true})).toHaveCount(0);
   } finally {
     await set('published');
   }
