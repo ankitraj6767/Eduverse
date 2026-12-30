@@ -845,6 +845,12 @@ void main() {
       expect(adapter.requests, hasLength(before));
 
       await tester.enterText(field, '2028-02-28');
+      await tester.pump();
+      expect(
+        find.text('Enter a real date within this timetable term.'),
+        findsNothing,
+      );
+      expect(adapter.requests, hasLength(before));
       await tester.ensureVisible(showDay);
       await tester.tap(showDay);
       await tester.pumpAndSettle();

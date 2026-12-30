@@ -214,8 +214,153 @@ class _ReviewedAdmissionGuardianInvitationViewState extends State<_ReviewedAdmis
         if (_outcome == MemberInvitationOutcome.uncertain)
           const Text('Invitation could not be confirmed. Do not resend. The code cannot be recovered here.'),
       ],
+      if (!_closed && !_opening && !busy)
+        _RecordedEnrollmentGuardianObservation(school: _school, runtime: _runtime,
+          enrollment: _enrollment, current: () => _scope),
       if (!_closed && (_opening || review != null))
         OutlinedButton(onPressed: () => setState(_retire), child: const Text('Close guardian invitation review')),
+    ]);
+  }
+}
+
+
+/// Separate read-only status, never coupled to invitation send or receipt.
+class _RecordedEnrollmentGuardianObservation extends StatefulWidget {
+  const _RecordedEnrollmentGuardianObservation({required this.school, required this.runtime,
+    required this.enrollment, required this.current});
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+  final ConfirmedAdmissionEnrollment enrollment;
+  final bool Function() current;
+  @override
+  State<_RecordedEnrollmentGuardianObservation> createState() => _RecordedEnrollmentGuardianObservationState();
+}
+
+class _RecordedEnrollmentGuardianObservationState extends State<_RecordedEnrollmentGuardianObservation> {
+  late final _school = widget.school;
+  late final _runtime = widget.runtime;
+  late final _enrollment = widget.enrollment;
+  WorkspaceSession get _session => _runtime.session;
+  late final _generation = _session.generation, _epoch = _session.protectedReadEpoch;
+  CancelToken? _pointRequest;
+  AccessLease? _pointLease;
+  VoidCallback? _pointCleanup;
+  Timer? _pointExpiry;
+  RecordedEnrollmentGuardianLinkState? _pointResult;
+  bool _pointFailed = false, _retired = false;
+  bool get _pointCurrent => mounted && !_retired && identical(widget.school, _school) &&
+      identical(widget.runtime, _runtime) && identical(widget.enrollment, _enrollment) &&
+      widget.current() && _session.generation == _generation &&
+      _session.protectedReadEpoch == _epoch &&
+      _runtime.directory.canOpenAdmissionGuardianInvitation(_school, _enrollment) &&
+      (_pointLease == null || _session.isCurrentBearer(_pointLease!));
+
+  void _clearPoint() {
+    _pointRequest?.cancel();
+    _pointRequest = null;
+    _pointLease = null;
+    _pointCleanup?.call();
+    _pointCleanup = null;
+    _pointExpiry?.cancel();
+    _pointExpiry = null;
+    _pointResult = null;
+    _pointFailed = false;
+  }
+  void _retirePoint() {
+    _retired = true;
+    _clearPoint();
+  }
+  void _changedPoint() {
+    if (mounted && !_retired && !_pointCurrent) {
+      setState(_retirePoint);
+    }
+  }
+  @override
+  void initState() {
+    super.initState();
+    _session.addListener(_changedPoint);
+  }
+  @override
+  void didUpdateWidget(covariant _RecordedEnrollmentGuardianObservation oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_pointCurrent) {
+      _retirePoint();
+    }
+  }
+  @override
+  void dispose() {
+    _session.removeListener(_changedPoint);
+    _retirePoint();
+    super.dispose();
+  }
+  Future<void> _checkPoint() async {
+    if (!_pointCurrent || _pointRequest != null) {
+      return;
+    }
+    final request = CancelToken();
+    setState(() {
+      _clearPoint();
+      _pointRequest = request;
+    });
+    try {
+      final lease = await _session.access();
+      if (!_pointCurrent || request.isCancelled || !identical(_pointRequest, request) ||
+          !_session.isCurrentBearer(lease)) {
+        throw StateError('Unavailable');
+      }
+      _pointLease = lease;
+      _pointCleanup = _session.registerAccessCleanup(lease, () {
+        if (mounted && !_retired) {
+          _retirePoint();
+          unawaited(Future<void>.microtask(() {
+            if (mounted && _retired) {
+              setState(() {});
+            }
+          }));
+        }
+      });
+      _pointExpiry = Timer.periodic(const Duration(milliseconds: 250), (_) => _changedPoint());
+      final result = await _runtime.directory.observeRecordedEnrollmentGuardianLink(
+        _school, _enrollment, lease, cancel: request);
+      if (!_pointCurrent || request.isCancelled || !identical(_pointRequest, request)) {
+        return;
+      }
+      setState(() {
+        _pointRequest = null;
+        _pointResult = result;
+      });
+    } catch (_) {
+      if (!_pointCurrent || !identical(_pointRequest, request)) {
+        return;
+      }
+      setState(() {
+        _pointRequest = null;
+        _pointResult = null;
+        _pointFailed = true;
+      });
+    }
+  }
+  @override
+  Widget build(BuildContext context) {
+    if (!_pointCurrent) {
+      if (!_retired) {
+        _retirePoint();
+      }
+      return const SizedBox.shrink();
+    }
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, spacing: 8, children: [
+      const Text('Recorded enrollment guardian link check'),
+      const Text('Checks whether any active guardian link is currently recorded. It does not verify a particular recipient, invitation, identity or custody.'),
+      OutlinedButton(onPressed: _pointRequest == null ? _checkPoint : null,
+        child: const Text('Check active guardian link for this enrollment')),
+      if (_pointRequest != null)
+        const Text('Checking the exact enrollment guardian link…'),
+      if (_pointFailed)
+        const Text('Active guardian link status could not be verified.'),
+      if (_pointResult != null)
+        Text(_pointResult == RecordedEnrollmentGuardianLinkState.activeLinkObserved
+          ? 'At least one active guardian link was observed.'
+          : 'No active guardian link was observed at this check.'),
     ]);
   }
 }

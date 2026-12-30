@@ -20,6 +20,8 @@ import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now, issued;
 const _grants = ['admissions.read', 'students.read', 'students.guardians.manage'];
 final _school = SchoolMembership.fromJson({...admissionsMember, 'permissions': _grants});
 const _path = '/api/v1/schools/$schoolId/students/$syntheticStudentId/guardian-invites';
+const _pointPath = '/api/v1/schools/$schoolId/students/$syntheticStudentId/guardians';
+const _syntheticLink = {'subject': 'synthetic-linked-guardian', 'verifiedAt': '2026-11-25T10:15:00.123456+05:30'};
 const _email = 'SyntheticGuardian@example.test';
 const _code = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
 const _headers = {'content-type': ['application/json'], 'cache-control': ['no-store']};
@@ -38,6 +40,10 @@ class _GuardianWire extends DirectoryAdapter {
   String? raw;
   int status = 201;
   Stream<Uint8List>? heldBody;
+  Object? guardianRows = const [_syntheticLink];
+  String? pointRaw;
+  Map<String,List<String>> pointHeaders = _headers;
+  int get linkReads => requests.where((r) => r.path == _pointPath).length;
   int get posts => requests.where((r) => r.method == 'POST').length;
 
   ResponseBody json(Object? body, {int status = 200}) =>
@@ -65,6 +71,24 @@ class _GuardianWire extends DirectoryAdapter {
     }
     if (request.path == enrollmentPath) {
       return json(enrollment);
+    }
+    if (request.path == _pointPath) {
+      expect(request.method, 'GET');
+      expect(request.data, isNull);
+      expect(request.queryParameters, {'limit': 1});
+      expect(request.followRedirects, isFalse);
+      expect(request.headers['Cache-Control'], 'no-store');
+      expect(request.headers['Authorization'], 'Bearer access-initial');
+      if (revokeAfter) {
+        permissions = ['admissions.read', 'students.read'];
+      }
+      if (changeAfter) {
+        enrollment = {...enrollment, 'studentId': _other};
+      }
+      if (heldBody case final stream?) {
+        return ResponseBody(stream, 200, headers: pointHeaders);
+      }
+      return ResponseBody.fromString(pointRaw ?? jsonEncode(guardianRows), 200, headers: pointHeaders);
     }
     expect(request.path, _path);
     expect(request.method, 'POST');
@@ -322,4 +346,159 @@ void main() {
     expect(wire.requests.length, before);
     expect(tester.takeException(), isNull);
   });
+  Future<RecordedEnrollmentGuardianLinkState> observe(ConfirmedAdmissionEnrollment receipt, CancelToken cancel) async =>
+    directory.observeRecordedEnrollmentGuardianLink(_school, receipt, await session.access(), cancel: cancel);
+
+  test('one exact recorded enrollment link observation discards identities and gives neutral status', () async {
+    await login();
+    final receipt = await enrolled();
+    wire.requests.clear();
+    expect(await observe(receipt, CancelToken()), RecordedEnrollmentGuardianLinkState.activeLinkObserved);
+    expect(wire.requests.map((r) => r.path), [...proof, _pointPath, ...proof]);
+    expect(wire.linkReads, 1);
+    expect(wire.posts, 0);
+    wire.guardianRows = const [];
+    wire.requests.clear();
+    expect(await observe(receipt, CancelToken()), RecordedEnrollmentGuardianLinkState.noActiveLinkObserved);
+    expect(wire.requests.map((r) => r.path), [...proof, _pointPath, ...proof]);
+    expect(wire.linkReads, 1);
+    expect(wire.posts, 0);
+  });
+
+  for (final fault in ['extra row', 'unknown key', 'missing timestamp', 'bad timestamp', 'blank subject', 'duplicate key',
+      'cache', 'partial']) {
+    test('recorded enrollment guardian observation refuses $fault without replay', () async {
+      await login();
+      final receipt = await enrolled();
+      wire.requests.clear();
+      switch (fault) {
+        case 'extra row':
+          wire.guardianRows = const [_syntheticLink, _syntheticLink];
+        case 'unknown key':
+          wire.guardianRows = [{..._syntheticLink, 'email': _email}];
+        case 'missing timestamp':
+          wire.guardianRows = [{'subject': 'synthetic-linked-guardian'}];
+        case 'bad timestamp':
+          wire.guardianRows = [{..._syntheticLink, 'verifiedAt': '2026-02-31T10:15:00Z'}];
+        case 'blank subject':
+          wire.guardianRows = [{..._syntheticLink, 'subject': ' '}];
+        case 'duplicate key':
+          wire.pointRaw = '[{"subject":"synthetic-linked-guardian","subject":"synthetic-other","verifiedAt":"2026-11-25T10:15:00Z"}]';
+        case 'cache':
+          wire.pointHeaders = {'content-type': ['application/json'], 'cache-control': ['public']};
+        case 'partial':
+          wire.pointHeaders = {..._headers, 'content-range': ['bytes 0-3/8']};
+      }
+      await expectLater(observe(receipt, CancelToken()), throwsA(anything));
+      expect(wire.linkReads, 1);
+      expect(wire.posts, 0);
+    });
+  }
+
+  for (final loss in ['grant before', 'enrollment before', 'grant after', 'enrollment after']) {
+    test('guardian link observation withholds evidence when $loss is no longer current', () async {
+      await login();
+      final receipt = await enrolled();
+      wire.requests.clear();
+      switch (loss) {
+        case 'grant before':
+          wire.permissions = ['admissions.read', 'students.read'];
+        case 'enrollment before':
+          wire.enrollment = {...wire.enrollment, 'studentId': _other};
+        case 'grant after':
+          wire.revokeAfter = true;
+        case 'enrollment after':
+          wire.changeAfter = true;
+      }
+      await expectLater(observe(receipt, CancelToken()), throwsA(anything));
+      expect(wire.linkReads, loss.endsWith('before') ? 0 : 1);
+      expect(wire.posts, 0);
+    });
+  }
+
+  test('held guardian link prefix detaches on relock and no observation returns', () async {
+    await login();
+    final receipt = await enrolled();
+    wire.requests.clear();
+    final listening = Completer<void>(), detached = Completer<void>(), prefix = Completer<void>();
+    var delivered = 0;
+    final stream = StreamController<Uint8List>.broadcast(
+      onListen: () { if (!listening.isCompleted) { listening.complete(); } },
+      onCancel: () { if (!detached.isCompleted) { detached.complete(); } });
+    wire.heldBody = stream.stream.map((bytes) {
+      delivered++;
+      if (!prefix.isCompleted) {
+        prefix.complete();
+      }
+      return bytes;
+    });
+    final caller = CancelToken();
+    final pending = observe(receipt, caller);
+    final failed = expectLater(pending, throwsA(anything));
+    try {
+      await listening.future.timeout(const Duration(seconds: 2));
+      stream.add(Uint8List.fromList('[{"subject":"synthetic-linked-guardian",'.codeUnits));
+      await prefix.future.timeout(const Duration(seconds: 2));
+      expect(delivered, 1);
+      session.suspendProtectedReads();
+      await failed.timeout(const Duration(seconds: 2));
+      await detached.future.timeout(const Duration(seconds: 2));
+      expect(stream.hasListener, isFalse);
+      expect(caller.isCancelled, isFalse);
+      stream.add(Uint8List.fromList('"verifiedAt":"2026-11-25T10:15:00Z"}]'.codeUnits));
+      await Future<void>.delayed(Duration.zero);
+      expect(delivered, 1);
+      await expectLater(pending, throwsA(anything));
+      expect(wire.linkReads, 1);
+      expect(wire.posts, 0);
+    } finally {
+      await stream.close().timeout(const Duration(seconds: 2));
+    }
+  });
+
+  testWidgets('recorded enrollment shows neutral link observation only after explicit check and scrubs on expiry', (tester) async {
+    await login();
+    await tester.pumpWidget(ProviderScope(
+      overrides: [workspaceProvider.overrideWithValue(WorkspaceRuntime(session, directory))],
+      child: const EduverseApp(initialLocation: '/workspace')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(admissionsMember['displayName']! as String));
+    await tester.pumpAndSettle();
+    Future<void> press(String label) async {
+      final target = find.text(label);
+      if (target.evaluate().isEmpty) {
+        await tester.scrollUntilVisible(target, 120, scrollable: find.byType(Scrollable).first);
+      }
+      expect(target, findsOneWidget);
+      await tester.ensureVisible(target);
+      await tester.pumpAndSettle();
+      await tester.tap(target.hitTestable());
+      await tester.pumpAndSettle();
+    }
+    await press('Admissions cases');
+    await press('Synthetic applicant 1');
+    expect(find.text('Check active guardian link for this enrollment'), findsNothing);
+    await press('Check recorded enrollment');
+    final pane = find.byWidgetPredicate((widget) =>
+      widget.runtimeType.toString() == '_RecordedEnrollmentGuardianObservation');
+    expect(pane, findsOneWidget);
+    expect(wire.linkReads, 0);
+    await press('Check active guardian link for this enrollment');
+    expect(find.text('At least one active guardian link was observed.'), findsOneWidget);
+    expect(find.text(_syntheticLink['subject']!), findsNothing);
+    expect(find.text(_syntheticLink['verifiedAt']!), findsNothing);
+    expect(wire.linkReads, 1);
+    expect(wire.posts, 0);
+    clock = now.add(const Duration(minutes: 6));
+    tester.element(pane).markNeedsBuild();
+    await tester.pump();
+    expect(find.text('At least one active guardian link was observed.'), findsNothing);
+    clock = now;
+    await tester.pump();
+    expect(find.text('At least one active guardian link was observed.'), findsNothing);
+    expect(wire.linkReads, 1);
+    expect(wire.posts, 0);
+    expect(tester.takeException(), isNull);
+  });
+
 }

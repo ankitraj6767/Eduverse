@@ -1,6 +1,7 @@
 part of 'school_directory.dart';
 
 final _admissionGuardianInviteAttempts = Expando<_MemberInviteAttempts>();
+enum RecordedEnrollmentGuardianLinkState { activeLinkObserved, noActiveLinkObserved }
 
 final class ReviewedAdmissionGuardianInvitation {
   ReviewedAdmissionGuardianInvitation._(this._directory, this._school, this._enrollment, this._lease, this._fence, this._lifetime);
@@ -104,6 +105,44 @@ extension ReviewedAdmissionGuardianInvitationDirectory on SchoolDirectory {
     }
   }
 
+
+  /// Explicit, bounded observation for one already proved recorded enrollment.
+  /// No identity, timestamp or implication of a specific redeemed invitation
+  /// leaves this adapter. It does not acquire invitation send intent.
+  Future<RecordedEnrollmentGuardianLinkState> observeRecordedEnrollmentGuardianLink(
+      SchoolMembership school, ConfirmedAdmissionEnrollment enrollment, AccessLease lease,
+      {required CancelToken cancel}) async {
+    final observation = await openAdmissionGuardianInvitation(school, enrollment, lease, lifetime: cancel);
+    try {
+      return await _runAdmissionGuardianInvite(observation, cancel, (reader) async {
+        final raw = await reader.read(reader.guardianPointPath, guardianPoint: true, bound: 4096);
+        final wire = _StaffCategoryWire(raw);
+        wire._require(0x5b);
+        final exists = !wire._take(0x5d);
+        if (exists) {
+          final fields = wire._object(2, (name) => switch (name) {
+            'subject' || 'verifiedAt' => wire._string(),
+            _ => throw _invalid,
+          });
+          final subject = _field(fields, 'subject', 255);
+          if (RegExp(r'[\u0000-\u001f\u007f-\u009f\p{Cf}\p{Cs}\p{Zl}\p{Zp}]', unicode: true).hasMatch(subject)) {
+            throw _invalid;
+          }
+          _directoryInstant(fields, 'verifiedAt');
+          // Exactly zero or one row, no next cursor or retained subject.
+          wire._require(0x5d);
+        }
+        wire._end();
+        await reader.prove();
+        reader.current();
+        return exists ? RecordedEnrollmentGuardianLinkState.activeLinkObserved :
+          RecordedEnrollmentGuardianLinkState.noActiveLinkObserved;
+      });
+    } finally {
+      observation.forget();
+    }
+  }
+
   Future<MemberInvitationOutcome> confirmAdmissionGuardianInvitation(
       SchoolMembership school, ConfirmedAdmissionEnrollment enrollment, ReviewedAdmissionGuardianInvitation review,
       {required bool confirmed, required CancelToken cancel}) async {
@@ -202,6 +241,7 @@ final class _AdmissionGuardianInviteReader {
   final ReviewedAdmissionGuardianInvitation review;
   final CancelToken caller, request;
   String get path => '/api/v1/schools/${school.id}/students/${enrollment._studentId}/guardian-invites';
+  String get guardianPointPath => '/api/v1/schools/${school.id}/students/${enrollment._studentId}/guardians';
 
   void current() {
     if (request.isCancelled || caller.isCancelled || !review.isCurrent ||
@@ -290,10 +330,13 @@ final class _AdmissionGuardianInviteReader {
   }
 
   Future<String> read(String endpoint, {Map<String,Object>? body,
-      void Function()? beforeSend, int expected = 200, int bound = 4096}) async {
+      void Function()? beforeSend, int expected = 200, int bound = 4096, bool guardianPoint = false}) async {
     ResponseBody? remaining;
     try {
       current();
+      if (guardianPoint && (endpoint != guardianPointPath || body != null || expected != 200 || beforeSend != null)) {
+        throw _invalid;
+      }
       if (body != null) {
         if (endpoint != path || expected != 201 || beforeSend == null) {
           throw _invalid;
@@ -301,6 +344,7 @@ final class _AdmissionGuardianInviteReader {
         beforeSend();
       }
       final reply = await directory._dio.request<ResponseBody>(endpoint, data: body,
+        queryParameters: guardianPoint ? const {'limit': 1} : null,
         cancelToken: request, options: Options(
           method: body == null ? 'GET' : 'POST', responseType: ResponseType.stream,
           followRedirects: false, receiveDataWhenStatusError: false,

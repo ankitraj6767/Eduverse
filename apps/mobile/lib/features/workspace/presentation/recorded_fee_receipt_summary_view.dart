@@ -137,6 +137,15 @@ class _RecordedFeeReceiptSummaryViewState extends State<_RecordedFeeReceiptSumma
                 Text('Currently reversed: ${row.currentlyReversedCount} · ${summary.currency.formatBigMinor(row.currentlyReversedMinor)}'),
                 Text('Currently active: ${row.currentlyActiveCount} · ${summary.currency.formatBigMinor(row.currentlyActiveMinor)}'),
               ]))),
+        if (summary.days.isNotEmpty)
+          Card(child: Padding(padding: const EdgeInsets.all(16),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, spacing: 6,
+              children: [
+                Semantics(header: true, child: const Text('Total of returned cohort')),
+                Text('Gross recorded total: ${summary.days.fold<int>(0, (sum, row) => sum + row.grossCount)} · ${summary.currency.formatBigMinor(summary.days.fold<BigInt>(BigInt.zero, (sum, row) => sum + row.grossMinor))}'),
+                Text('Currently reversed total: ${summary.days.fold<int>(0, (sum, row) => sum + row.currentlyReversedCount)} · ${summary.currency.formatBigMinor(summary.days.fold<BigInt>(BigInt.zero, (sum, row) => sum + row.currentlyReversedMinor))}'),
+                Text('Currently active total: ${summary.days.fold<int>(0, (sum, row) => sum + row.currentlyActiveCount)} · ${summary.currency.formatBigMinor(summary.days.fold<BigInt>(BigInt.zero, (sum, row) => sum + row.currentlyActiveMinor))}'),
+              ]))),
       ],
     ]);
   }

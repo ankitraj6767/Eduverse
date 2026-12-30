@@ -263,6 +263,11 @@ class _AssignedWeeklyTimetableState extends State<_AssignedWeeklyTimetable> {
               decoration: const InputDecoration(
                 labelText: 'School-local date (YYYY-MM-DD)',
               ),
+              onChanged: (value) {
+                if (_invalidDate && widget.term.weeklyPlanDate(value) != null) {
+                  setState(() => _invalidDate = false);
+                }
+              },
               onSubmitted: (_) => _showDate(),
             ),
             if (_invalidDate)

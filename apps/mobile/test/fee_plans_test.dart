@@ -234,7 +234,9 @@ void main() {
         'schoolId':schoolId,'currency':'INR','currencyMinorDigits':2,
         'from':'2028-01-01','to':'2028-01-31','schoolToday':'2028-02-01','timezone':'Asia/Kolkata',
         'days':[{'receivedOn':'2028-01-03','grossCount':2,'grossMinor':'201',
-          'currentlyReversedCount':1,'currentlyReversedMinor':'101','currentlyActiveCount':1,'currentlyActiveMinor':'100'}],
+          'currentlyReversedCount':1,'currentlyReversedMinor':'101','currentlyActiveCount':1,'currentlyActiveMinor':'100'},
+          {'receivedOn':'2028-01-05','grossCount':2,'grossMinor':'90071992547409931',
+          'currentlyReversedCount':1,'currentlyReversedMinor':'90071992547409930','currentlyActiveCount':1,'currentlyActiveMinor':'1'}],
       }),
       _ => (404,null),
     });
@@ -266,6 +268,20 @@ void main() {
     await tester.scrollUntilVisible(active,120,scrollable:find.byType(Scrollable).first);
     await tester.pump();
     expect(active,findsOneWidget);
+    final cohortTotal=find.text('Total of returned cohort');
+    await tester.scrollUntilVisible(cohortTotal,120,scrollable:find.byType(Scrollable).first);
+    await tester.pump();
+    expect(cohortTotal,findsOneWidget);
+    for(final label in [
+      'Gross recorded total: 4 · INR 900,719,925,474,101.32',
+      'Currently reversed total: 2 · INR 900,719,925,474,100.31',
+      'Currently active total: 2 · INR 1.01',
+    ]){
+      final total=find.text(label);
+      await tester.scrollUntilVisible(total,120,scrollable:find.byType(Scrollable).first);
+      await tester.pump();
+      expect(total,findsOneWidget);
+    }
     await press('Return to fees',step:-140);
     expect(find.text('Fee plans'),findsOneWidget);
     expect(adapter.requests.where((r)=>r.path==summaryPath),hasLength(1));
