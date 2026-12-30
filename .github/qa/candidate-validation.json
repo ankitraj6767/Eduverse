@@ -1,12 +1,16 @@
 {
   "version": 1,
-  "lane": "api",
-  "base": "964dde29b2a07c4fc6c4093037fe60f9b649f58a",
-  "candidate": "2d00a2666ed61a2f267f6d3ab11fbefcf2b95747",
-  "tree": "ef60256cac4889f61ecd53a4dfd04039a7727e67",
+  "lane": "flutter",
+  "base": "fac278b31d5250efbbbdfda9dccfc9004e9e314b",
+  "candidate": "5c756bb222b5d9403295741a478d4bc9264e06e8",
+  "tree": "d4963c2dce0b3fb2bac027b6c28ed9b7f3af547d",
   "paths": [
-    "apps/api/src/main/java/com/eduverse/Guardians.java",
-    "apps/api/src/test/java/com/eduverse/CalendarReplacementDateBoundaryTest.java",
-    "apps/api/src/test/java/com/eduverse/GuardianRelationshipCurrentAuthorityTest.java"
+    "apps/mobile/lib/features/workspace/data/reviewed_admission_guardian_invitation.dart",
+    "apps/mobile/lib/features/workspace/presentation/assigned_timetable_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/recorded_fee_receipt_summary_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/reviewed_admission_guardian_invitation_view.dart",
+    "apps/mobile/test/assigned_timetable_test.dart",
+    "apps/mobile/test/fee_plans_test.dart",
+    "apps/mobile/test/reviewed_admission_guardian_invitation_test.dart"
   ]
 }
