@@ -17,6 +17,13 @@ class _StaffLeaveCategoryLabelsView extends StatefulWidget {
 class _StaffLeaveCategoryLabelsViewState
     extends State<_StaffLeaveCategoryLabelsView> {
   final _label = TextEditingController();
+  final _createCode = TextEditingController(), _createLabel = TextEditingController();
+  bool _creating = false, _categoryCreateFailed = false;
+  AccessLease? _categoryCreateLease;
+  Timer? _categoryCreateExpiry;
+  void Function()? _categoryCreateCleanup;
+  ReviewedStaffLeaveCategoryCreate? _categoryCreateReview;
+  StaffLeaveCategoryCreateOutcome? _categoryCreateOutcome;
   late final SchoolMembership _school;
   late final WorkspaceRuntime _runtime;
   late final int _account, _epoch;
@@ -62,10 +69,54 @@ class _StaffLeaveCategoryLabelsViewState
     _outcome = null;
     _failed = false;
     _label.clear();
+    _forgetCreation();
+  }
+
+  void _forgetCreation() {
+    if (_creating) {
+      _pending?.cancel();
+      _pending = null;
+    }
+    _categoryCreateCleanup?.call();
+    _categoryCreateCleanup = null;
+    _categoryCreateExpiry?.cancel();
+    _categoryCreateExpiry = null;
+    _categoryCreateLease = null;
+    _categoryCreateFailed = false;
+    _categoryCreateReview?.forget();
+    _categoryCreateReview = null;
+    _categoryCreateOutcome = null;
+    _creating = false;
+    _createCode.clear();
+    _createLabel.clear();
   }
 
   void _sessionChanged() {
-    if (mounted && !_live) setState(_forget);
+    if (mounted && !_live) {
+      setState(_forget);
+    } else {
+      _checkCategoryCreationLease();
+    }
+  }
+
+  bool get _currentCategoryCreate {
+    final lease = _categoryCreateLease;
+    return _live && _creating && !_categoryCreateFailed &&
+        lease != null && _runtime.session.isCurrentBearer(lease);
+  }
+
+  void _loseCategoryCreation() {
+    _forgetCreation();
+    _creating = true;
+    _categoryCreateFailed = true;
+  }
+
+  void _checkCategoryCreationLease() {
+    final lease = _categoryCreateLease;
+    if (mounted && _creating && !_categoryCreateFailed &&
+        lease != null && !_currentCategoryCreate) {
+      setState(_loseCategoryCreation);
+    }
   }
 
   @override
@@ -79,11 +130,17 @@ class _StaffLeaveCategoryLabelsViewState
     _runtime.session.removeListener(_sessionChanged);
     _forget();
     _label.dispose();
+    _createCode.dispose();
+    _createLabel.dispose();
     super.dispose();
   }
 
   bool _back() {
     if (_pending != null) return true;
+    if (_creating) {
+      _load(_cursor);
+      return true;
+    }
     if (_selected == null && _outcome == null && _review == null) return false;
     if (_review != null && _outcome == null) {
       setState(() => _review = null);
@@ -193,6 +250,102 @@ class _StaffLeaveCategoryLabelsViewState
     });
   }
 
+  Future<void> _startCreation() async {
+    if (!_live || _pending != null || _page == null ||
+        !_runtime.directory.canReviewStaffLeaveCategoryCreate(_school)) {
+      return;
+    }
+    final request = CancelToken();
+    setState(() {
+      _forgetCreation();
+      _page = null;
+      _creating = true;
+      _pending = request;
+    });
+    try {
+      final lease = await _runtime.session.access();
+      if (!_accept(request) || !_creating ||
+          !_runtime.session.isCurrentBearer(lease)) {
+        throw const NoWorkspaceSession();
+      }
+      _categoryCreateLease = lease;
+      _categoryCreateCleanup = _runtime.session.registerAccessCleanup(lease, () {
+        if (mounted && _creating) {
+          setState(_loseCategoryCreation);
+        }
+      });
+      _categoryCreateExpiry = Timer.periodic(
+        const Duration(milliseconds: 250), (_) => _checkCategoryCreationLease(),
+      );
+      await _runtime.directory.verifyStaffLeaveCategoryCreateAccess(
+        _school, lease, cancel: request,
+      );
+      if (!_accept(request) || !_currentCategoryCreate) {
+        return;
+      }
+      setState(() => _pending = null);
+    } catch (_) {
+      if (_accept(request) && _creating) {
+        setState(_loseCategoryCreation);
+      }
+    }
+  }
+
+  Future<void> _createCategory() async {
+    if (!_currentCategoryCreate || _pending != null || _categoryCreateOutcome != null) {
+      return;
+    }
+    final request = CancelToken(), reviewed = _categoryCreateReview;
+    final code = _createCode.text, label = _createLabel.text;
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _pending = request;
+      _createCode.clear();
+      _createLabel.clear();
+    });
+    ReviewedStaffLeaveCategoryCreate? next;
+    StaffLeaveCategoryCreateOutcome? outcome;
+    try {
+      if (reviewed == null) {
+        next = await _runtime.directory.reviewStaffLeaveCategoryCreate(
+          _school, code, label, cancel: request,
+        );
+      } else {
+        outcome = await _runtime.directory.confirmStaffLeaveCategoryCreate(
+          _school, reviewed, confirmed: true, cancel: request,
+        );
+      }
+    } catch (_) {
+      outcome = reviewed == null
+          ? StaffLeaveCategoryCreateOutcome.notSent
+          : StaffLeaveCategoryCreateOutcome.uncertain;
+    }
+    if (!_accept(request) || !_currentCategoryCreate) {
+      next?.forget();
+      return;
+    }
+    setState(() {
+      _pending = null;
+      _categoryCreateReview = next;
+      _categoryCreateOutcome = outcome;
+      if (outcome != null) {
+        reviewed?.forget();
+        _createCode.clear();
+        _createLabel.clear();
+      }
+    });
+  }
+
+  List<Widget> _categoryCreateConfirmation(StaffLeaveCategoryCreateText text) => [
+    Text('Code: ${text.code}'),
+    Text('Label: ${text.label}'),
+    const Text('This new category will be enabled.'),
+    FilledButton(
+      onPressed: _pending == null ? _createCategory : null,
+      child: const Text('Confirm category creation'),
+    ),
+  ];
+
   @override
   Widget build(BuildContext context) {
     if (!_live) {
@@ -205,6 +358,7 @@ class _StaffLeaveCategoryLabelsViewState
     final selected = _selected;
     final review = _review;
     final outcome = _outcome;
+    final categoryCreateText = _currentCategoryCreate ? _categoryCreateReview?.text : null;
     final children = <Widget>[
       _Heading('Manage leave category labels', _school.displayName),
       const Text(
@@ -219,6 +373,13 @@ class _StaffLeaveCategoryLabelsViewState
         ),
       ],
       if (page != null) ...[
+        if (_runtime.directory.canReviewStaffLeaveCategoryCreate(_school))
+          OutlinedButton(
+            onPressed: _pending == null ? _startCreation : null,
+            child: const Text('Create leave category'),
+          )
+        else
+          const Text('New category creation is unavailable in this session.'),
         if (page.rows.isEmpty)
           const Text('No categories on this verified page.'),
         for (final row in page.rows)
@@ -246,6 +407,49 @@ class _StaffLeaveCategoryLabelsViewState
             onPressed: () => _load(null),
             child: const Text('First category page'),
           ),
+      ],
+      if (_creating) ...[
+        const Text('Create an enabled category for future requests'),
+        if (_categoryCreateFailed)
+          const Text('Current category creation access could not be verified. Return for a fresh review.'),
+        if (_currentCategoryCreate && _pending == null &&
+            _categoryCreateReview == null && _categoryCreateOutcome == null) ...[
+          TextField(
+            controller: _createCode,
+            maxLength: 32,
+            enabled: _pending == null,
+            decoration: const InputDecoration(labelText: 'Category code'),
+          ),
+          TextField(
+            controller: _createLabel,
+            maxLength: 120,
+            enabled: _pending == null,
+            decoration: const InputDecoration(labelText: 'Category label'),
+          ),
+          FilledButton(
+            onPressed: _pending == null ? _createCategory : null,
+            child: const Text('Review new category'),
+          ),
+        ],
+        if (_currentCategoryCreate && categoryCreateText != null &&
+            _categoryCreateOutcome == null && _pending == null)
+          ..._categoryCreateConfirmation(categoryCreateText),
+        if (_currentCategoryCreate && _categoryCreateOutcome != null)
+          Semantics(
+            liveRegion: true,
+            child: Text(switch (_categoryCreateOutcome!) {
+              StaffLeaveCategoryCreateOutcome.notSent =>
+                'No new category was sent. Reopen this page to review again.',
+              StaffLeaveCategoryCreateOutcome.uncertain =>
+                'Category creation could not be confirmed. No repeat submission will be offered in this session.',
+              StaffLeaveCategoryCreateOutcome.recorded =>
+                'Verified enabled category created.',
+            }),
+          ),
+        OutlinedButton(
+          onPressed: _pending == null ? _back : null,
+          child: const Text('Back to categories'),
+        ),
       ],
       if (selected != null && review == null && outcome == null) ...[
         Text('Current label: ${selected.label}'),

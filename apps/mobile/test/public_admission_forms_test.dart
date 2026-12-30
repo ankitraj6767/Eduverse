@@ -413,4 +413,104 @@ void main() {
       expect(find.text('Loading admission form preview'), findsNothing);
     },
   );
+
+  testWidgets('explicit preview refresh removes a withdrawn form', (
+    tester,
+  ) async {
+    final brandRepo = FakeRepository();
+    final dio = _transport();
+    addTearDown(dio.close);
+    final requests = <RequestOptions>[];
+    dio.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (options, handler) {
+          requests.add(options);
+          if (requests.length == 1) {
+            handler.resolve(Response(
+              requestOptions: options,
+              data: _detail,
+              statusCode: 200,
+            ));
+          } else {
+            handler.reject(DioException(
+              requestOptions: options,
+              response: Response(requestOptions: options, statusCode: 404),
+              type: DioExceptionType.badResponse,
+            ));
+          }
+        },
+      ),
+    );
+    await tester.pumpWidget(
+      _app(dio, brandRepo, '/schools/oak-grove/admission-forms/grade-one'),
+    );
+    await _wait(tester);
+    brandRepo.responses.single.complete(
+      brand('oak-grove', 'Oak Grove School', 0xff87461a),
+    );
+    await tester.pumpAndSettle();
+    expect(requests, hasLength(1));
+    expect(find.text('Grade 1 intake'), findsOneWidget);
+    expect(find.text('Open private application'), findsOneWidget);
+    final refresh = find.text('Refresh form preview');
+    await tester.ensureVisible(refresh);
+    await tester.tap(refresh);
+    await tester.pumpAndSettle();
+    expect(requests, hasLength(2));
+    expect(requests.map((request) => request.path), everyElement('$_base/grade-one'));
+    expect(requests.map((request) => request.method), everyElement('GET'));
+    expect(brandRepo.calls, [slug]);
+    expect(find.text('This form is no longer available'), findsOneWidget);
+    expect(find.text('Grade 1 intake'), findsNothing);
+    expect(find.text('Open private application'), findsNothing);
+    expect(find.text('Check my application status'), findsOneWidget);
+  });
+
+  testWidgets('explicit catalogue refresh keeps the exact cursor', (
+    tester,
+  ) async {
+    final brandRepo = FakeRepository();
+    final dio = _transport();
+    addTearDown(dio.close);
+    final requests = <RequestOptions>[];
+    dio.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (options, handler) {
+          requests.add(options);
+          handler.resolve(Response(
+            requestOptions: options,
+            data: {
+              'items': requests.length == 1 ? [_form] : [],
+              'nextAfter': null,
+            },
+            statusCode: 200,
+          ));
+        },
+      ),
+    );
+    await tester.pumpWidget(
+      _app(dio, brandRepo, '/schools/oak-grove/admission-forms?after=form-100'),
+    );
+    await _wait(tester);
+    // The later page must contain a key strictly after its cursor.
+    brandRepo.responses.single.complete(
+      brand('oak-grove', 'Oak Grove School', 0xff87461a),
+    );
+    await tester.pumpAndSettle();
+    expect(requests, hasLength(1));
+    expect(find.text('Grade 1 intake'), findsOneWidget);
+    final refresh = find.text('Refresh published forms');
+    await tester.ensureVisible(refresh);
+    await tester.tap(refresh);
+    await tester.pumpAndSettle();
+    expect(requests, hasLength(2));
+    expect(requests.map((request) => request.path), everyElement(_base));
+    expect(
+      requests.map((request) => request.queryParameters),
+      everyElement({'pagination': 'keyset', 'after': 'form-100'}),
+    );
+    expect(brandRepo.calls, [slug]);
+    expect(find.text('No more published forms'), findsOneWidget);
+    expect(find.text('Grade 1 intake'), findsNothing);
+  });
 }

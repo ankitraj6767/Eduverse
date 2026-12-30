@@ -166,6 +166,10 @@ class _FormsList extends ConsumerWidget {
                       onPressed: () => context.go(_catalogue(brand.slug, page.nextAfter)),
                       child: const Text('Next page of published forms'),
                     ),
+                  OutlinedButton(
+                    onPressed: () => ref.invalidate(provider),
+                    child: const Text('Refresh published forms'),
+                  ),
                 ],
               ),
             ),
@@ -237,6 +241,10 @@ class _FormDetail extends ConsumerWidget {
                 for (final (index, question) in form.questions.indexed)
                   _QuestionCard(index: index + 1, question: question),
               ],
+              OutlinedButton(
+                onPressed: () => ref.invalidate(provider),
+                child: const Text('Refresh form preview'),
+              ),
             ],
           ),
         );

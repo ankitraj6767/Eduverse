@@ -410,3 +410,372 @@ extension _StaffLeaveLabelWire on _StaffCategoryWire {
     return rows;
   }
 }
+
+
+// Creating an enabled category is a separate reviewed operation. Native has no
+// exact category point lookup; an unconfirmed receipt must not trigger a scan
+// or another submission. The bounded fence survives reopening this view in the
+// same authenticated session, not process restart.
+enum StaffLeaveCategoryCreateOutcome {notSent, uncertain, recorded}
+
+typedef StaffLeaveCategoryCreateText = ({String code, String label});
+
+StaffLeaveCategoryCreateText? reviewStaffLeaveCategoryCreateText(
+  String rawCode, String rawLabel,
+) {
+  if (rawCode.length > 32 ||
+      rawLabel.length > 120 ||
+      !_wellFormedCurriculumAuthorUnicode(rawCode) ||
+      !_wellFormedCurriculumAuthorUnicode(rawLabel) ||
+      _leaveLabelControls.hasMatch(rawCode) ||
+      _leaveLabelControls.hasMatch(rawLabel)) {
+    return null;
+  }
+  final code = _appendJavaStrip(rawCode);
+  final label = _appendJavaStrip(rawLabel);
+  if (RegExp(r'^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$').stringMatch(code) != code ||
+      label.trim().isEmpty || label.trim() != label) {
+    return null;
+  }
+  return (code: code.toUpperCase(), label: label);
+}
+
+final class ReviewedStaffLeaveCategoryCreate {
+  ReviewedStaffLeaveCategoryCreate._(
+    this._directory, this._school, this._createScope, this._lease,
+    this._fence, this._key, this._epoch, this._createText,
+    this._categoryCreateLifetime,
+  );
+  final SchoolDirectory _directory;
+  final SchoolMembership _school;
+  final _LeaveScope _createScope;
+  final AccessLease _lease;
+  final _LessonDraftFences _fence;
+  final int _key, _epoch;
+  StaffLeaveCategoryCreateText? _createText;
+  StaffLeaveCategoryCreateText? get text {
+    if (_categoryCreateLifetime?.isCancelled != false ||
+        !_directory._session.isCurrentBearer(_lease)) {
+      forget();
+    }
+    return _createText;
+  }
+  void Function()? _unregister, _detachCategoryCreateLifetime;
+  CancelToken? _categoryCreateLifetime, _categoryCreateRequest;
+  bool _attempted = false, _busy = false, _finished = false;
+
+  void forget() {
+    _unregister?.call();
+    _unregister = null;
+    _detachCategoryCreateLifetime?.call();
+    _detachCategoryCreateLifetime = null;
+    _categoryCreateLifetime = null;
+    _createText = null;
+    _categoryCreateRequest?.cancel();
+    _categoryCreateRequest = null;
+  }
+}
+
+final _staffLeaveCategoryCreateFences = Expando<_LessonDraftFences>();
+
+extension StaffLeaveCategoryCreationDirectory on SchoolDirectory {
+  _LessonDraftFences _staffLeaveCreateFence() {
+    var fence = _staffLeaveCategoryCreateFences[this];
+    if (fence == null || fence.generation != _session.generation) {
+      fence = _LessonDraftFences(_session.generation);
+      _staffLeaveCategoryCreateFences[this] = fence;
+    }
+    return fence;
+  }
+
+  bool canReviewStaffLeaveCategoryCreate(SchoolMembership school) {
+    if (!school.canManageStaffLeaveLabels ||
+        _session.phase != SessionPhase.signedIn ||
+        _session.protectedReadsSuspended) {
+      return false;
+    }
+    final fence = _staffLeaveCreateFence();
+    return fence.mayReview(fence.key(_leaveCategoryAdminPath(school)));
+  }
+
+  bool _staffLeaveCreateCurrent(
+    SchoolMembership school, ReviewedStaffLeaveCategoryCreate review,
+  ) => identical(this, review._directory) &&
+      identical(school, review._school) &&
+      review._createScope == _leaveScope(school) &&
+      _session.isCurrentBearer(review._lease) &&
+      identical(review._fence, _staffLeaveCreateFence()) &&
+      review.text != null;
+
+  Future<void> verifyStaffLeaveCategoryCreateAccess(
+    SchoolMembership school, AccessLease lease, {
+    required CancelToken cancel,
+  }) async {
+    final scope = _leaveScope(school);
+    try {
+      await _withTransportRouteDraftRequest(cancel, (request) async {
+        final unregister = _session.registerAccessCleanup(lease, request.cancel);
+        try {
+          await _proveStaffLeaveCreate(school, scope, lease, request);
+        } finally {
+          unregister();
+        }
+      });
+    } on NoWorkspaceSession {
+      throw _signedOut;
+    }
+    if (cancel.isCancelled || scope != _leaveScope(school) ||
+        !_session.isCurrentBearer(lease)) {
+      throw _forbidden;
+    }
+  }
+
+  Future<void> _proveStaffLeaveCreate(
+    SchoolMembership school, _LeaveScope scope, AccessLease lease,
+    CancelToken request,
+  ) async {
+    void current() {
+      _checkLeaveLabelAccess(school, scope, request);
+      if (!_session.isCurrentBearer(lease)) { throw _signedOut; }
+      _comparisonId(school.id);
+    }
+
+    Future<void> live() async {
+      current();
+      try {
+        if ((await _session.access()).token != lease.token) {
+          throw _signedOut;
+        }
+      } on NoWorkspaceSession {
+        throw _signedOut;
+      }
+      current();
+    }
+
+    Future<void> membership() async {
+      await live();
+      final members = await _readMemberships(
+        cancel: request,
+        retryUnauthorized: false,
+        requireCompleteResponse: true,
+        exactPrivateJson: true,
+      );
+      await live();
+      final ids = members.map((row) => _comparisonId(row.id)).toSet();
+      final active = members.where((row) => row.id == school.id);
+      if (ids.length != members.length || active.length != 1 ||
+          active.single.slug.value != school.slug.value ||
+          active.single.displayName != school.displayName ||
+          !active.single.canManageStaffLeaveLabels) {
+        throw _forbidden;
+      }
+    }
+
+    await membership();
+    ResponseBody? remaining;
+    try {
+      await live();
+      final response = await _dio.get<ResponseBody>(
+        '/api/v1/schools/${school.id}/staff-leave/capabilities',
+        cancelToken: request,
+        options: Options(
+          followRedirects: false,
+          responseType: ResponseType.stream,
+          receiveDataWhenStatusError: false,
+          validateStatus: (status) => status == 200,
+          headers: {
+            'Authorization': 'Bearer ${lease.token}',
+            'Accept': 'application/json',
+            'Cache-Control': 'no-store',
+          },
+        ),
+      );
+      remaining = response.data;
+      await live();
+      final body = remaining, envelope = _libraryTitleEnvelope(response.headers);
+      if (body == null) {
+        throw _invalid;
+      }
+      remaining = null;
+      final raw = await readBoundedUtf8Body(
+        body.stream, maxBytes: 2048, ensureCurrent: current,
+        abort: request.cancel, cancellation: request.whenCancel,
+      );
+      if (envelope.identity && envelope.length != null &&
+          utf8.encode(raw).length != envelope.length) {
+        throw _invalid;
+      }
+      await live();
+      final wire = _StaffCategoryWire(raw);
+      final caps = wire._object(
+        4,
+        (key) => switch (key) {
+          'canConfigure' || 'canRequest' || 'canReview' => wire._boolean(),
+          'schoolToday' => wire._string(),
+          _ => throw _invalid,
+        },
+      );
+      wire._end();
+      _date(caps, 'schoolToday');
+      if (caps['canConfigure'] != true) {
+        throw _forbidden;
+      }
+    } finally {
+      final body = remaining;
+      if (body != null) {
+        if (!request.isCancelled) {
+          request.cancel();
+        }
+        unawaited(_detachClassNoticeCreationBody(body));
+      }
+    }
+    await membership();
+    await live();
+  }
+
+  Future<ReviewedStaffLeaveCategoryCreate> reviewStaffLeaveCategoryCreate(
+    SchoolMembership school, String code, String label, {
+    required CancelToken cancel,
+  }) async {
+    final text = reviewStaffLeaveCategoryCreateText(code, label);
+    if (text == null || !canReviewStaffLeaveCategoryCreate(school)) {
+      throw _forbidden;
+    }
+    final scope = _leaveScope(school);
+    final fence = _staffLeaveCreateFence();
+    final key = fence.key(_leaveCategoryAdminPath(school)), epoch = fence.epoch(key);
+    final AccessLease lease;
+    try {
+      lease = await _session.access();
+    } on NoWorkspaceSession {
+      throw _signedOut;
+    }
+    final review = await _withTransportRouteDraftRequest(cancel, (request) async {
+      final unregister = _session.registerAccessCleanup(lease, request.cancel);
+      try {
+        await _proveStaffLeaveCreate(school, scope, lease, request);
+        return ReviewedStaffLeaveCategoryCreate._(
+          this, school, scope, lease, fence, key, epoch, text, cancel,
+        );
+      } finally {
+        unregister();
+      }
+    });
+    try {
+      if (cancel.isCancelled) {
+        review.forget();
+        throw _signedOut;
+      }
+      review._unregister = _session.registerAccessCleanup(lease, review.forget);
+      ReviewedStaffLeaveCategoryCreate? lifetime = review;
+      review._detachCategoryCreateLifetime = () => lifetime = null;
+      unawaited(cancel.whenCancel.then<void>((_) => lifetime?.forget()));
+      if (cancel.isCancelled || !canConfirmStaffLeaveCategoryCreate(school, review)) {
+        review.forget();
+        throw _forbidden;
+      }
+      return review;
+    } on NoWorkspaceSession {
+      review.forget();
+      throw _signedOut;
+    }
+  }
+
+  bool canConfirmStaffLeaveCategoryCreate(
+    SchoolMembership school, ReviewedStaffLeaveCategoryCreate review,
+  ) => !review._attempted && !review._busy && !review._finished &&
+      _staffLeaveCreateCurrent(school, review) &&
+      review._fence.mayReview(review._key) &&
+      review._fence.epoch(review._key) == review._epoch;
+
+  Future<StaffLeaveCategoryCreateOutcome> confirmStaffLeaveCategoryCreate(
+    SchoolMembership school, ReviewedStaffLeaveCategoryCreate review, {
+    required bool confirmed, required CancelToken cancel,
+  }) async {
+    final text = review.text;
+    if (!confirmed || text == null ||
+        !canConfirmStaffLeaveCategoryCreate(school, review)) {
+      return StaffLeaveCategoryCreateOutcome.notSent;
+    }
+    review._busy = true;
+    try {
+      await _withTransportRouteDraftRequest(cancel, (request) async {
+        review._categoryCreateRequest = request;
+        void live() {
+          _checkLeaveLabelAccess(school, review._createScope, request);
+          _checkLeaveLabelAccess(school, review._createScope, cancel);
+          if (!_staffLeaveCreateCurrent(school, review) || review.text != text) {
+            throw _forbidden;
+          }
+        }
+
+        await _proveStaffLeaveCreate(school, review._createScope, review._lease, request);
+        live();
+        if (!review._fence.reserve(review._key, review._epoch)) { throw _forbidden; }
+        review._attempted = true;
+        ResponseBody? remaining;
+        try {
+          final response = await _dio.post<ResponseBody>(
+            _leaveCategoryAdminPath(school),
+            data: {'code': text.code, 'label': text.label},
+            cancelToken: request,
+            options: Options(
+              followRedirects: false,
+              responseType: ResponseType.stream,
+              receiveDataWhenStatusError: false,
+              validateStatus: (status) => status == 201,
+              contentType: Headers.jsonContentType,
+              headers: {
+                'Authorization': 'Bearer ${review._lease.token}',
+                'Accept': 'application/json',
+                'Cache-Control': 'no-store',
+              },
+            ),
+          );
+          remaining = response.data;
+          live();
+          final body = remaining, envelope = _libraryTitleEnvelope(response.headers);
+          if (body == null) { throw _invalid; }
+          remaining = null;
+          final raw = await readBoundedUtf8Body(
+            body.stream, maxBytes: 2048, ensureCurrent: live,
+            abort: request.cancel, cancellation: request.whenCancel,
+          );
+          if (envelope.identity && envelope.length != null &&
+              utf8.encode(raw).length != envelope.length) { throw _invalid; }
+          final wire = _StaffCategoryWire(raw);
+          final row = wire._leaveLabelCategory(review._createScope, null);
+          wire._end();
+          if (row.code != text.code || row.label != text.label || !row.enabled ||
+              row._revision != 0 ||
+              RegExp(r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$')
+                  .stringMatch(row._id) != row._id) { throw _invalid; }
+          await _proveStaffLeaveCreate(school, review._createScope, review._lease, request);
+          live();
+        } finally {
+          final body = remaining;
+          if (body != null) {
+            if (!request.isCancelled) {
+              request.cancel();
+            }
+            unawaited(_detachClassNoticeCreationBody(body));
+          }
+        }
+      });
+      if (cancel.isCancelled || !_staffLeaveCreateCurrent(school, review)) {
+        throw _forbidden;
+      }
+      review._fence.recorded(review._key, review._epoch);
+      review._finished = true;
+      return StaffLeaveCategoryCreateOutcome.recorded;
+    } catch (_) {
+      return review._attempted
+          ? StaffLeaveCategoryCreateOutcome.uncertain
+          : StaffLeaveCategoryCreateOutcome.notSent;
+    } finally {
+      review._categoryCreateRequest = null;
+      review._busy = false;
+      review.forget();
+    }
+  }
+}
