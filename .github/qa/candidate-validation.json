@@ -1,9 +1,9 @@
 {
   "version": 1,
   "lane": "web",
-  "base": "5191c4597b1e176388aa708c45874f2df087345c",
-  "candidate": "4af4cd249d88b7899e1497772d662952f1abe643",
-  "tree": "5932b5d38d22beb8d151a6e5210948f70c264301",
+  "base": "47d5ee41775c81faaad0eee3832287cf6b9647f9",
+  "candidate": "3a938cfbf6954905d2b2e08ce7173888a3ce80aa",
+  "tree": "100e3c4b3d9e3d76625f5b6e13878ece72b4009d",
   "paths": [
     "apps/web/app/schools/[slug]/academic-programs/page.tsx",
     "apps/web/app/schools/[slug]/admission-forms/page.tsx",
@@ -14,6 +14,7 @@
     "apps/web/e2e/multiple-school-catalogues.spec.ts",
     "apps/web/e2e/public-academic-programs.spec.ts",
     "apps/web/e2e/staff-announcement.spec.ts",
-    "apps/web/test/custom-public-page-renderer.test.ts"
+    "apps/web/test/custom-public-page-renderer.test.ts",
+    "apps/web/test/custom-public-page-route.test.ts"
   ]
 }
