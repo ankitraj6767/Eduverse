@@ -473,6 +473,47 @@ class _RoomCapacityAdapter extends DirectoryAdapter {
   }
 }
 
+
+class _RoomCreationAdapter extends DirectoryAdapter {
+  _RoomCreationAdapter() : super(_standard);
+  bool enabled = true, grant = true, badReceipt = false, badPoint = false, lost = false;
+  final writes = <RequestOptions>[];
+
+  @override
+  Future<ResponseBody> fetch(RequestOptions request, Stream<Uint8List>? data,
+      Future<void>? cancel) async {
+    requests.add(request);
+    ResponseBody body(Object? value, [int status = 200]) => ResponseBody.fromString(
+      jsonEncode(value), status,
+      headers: {'content-type': ['application/json'], 'cache-control': ['no-store']},
+    );
+    if (request.path == membershipPath) {
+      return body([{..._member, 'permissions': [_readCat, if (grant) 'facilities.catalog.manage']}]);
+    }
+    if (request.path == _cap) {
+      return body({..._capability(), 'canManageCatalogue': grant});
+    }
+    if (request.path == _cats) {
+      return body([{..._categoryRow(1), 'enabled': enabled}]);
+    }
+    if (request.path == _items && request.method == 'POST') {
+      writes.add(request);
+      expect(request.data, {'code': 'HALL.1', 'label': _room, 'capacity': 1200});
+      expect(request.followRedirects, isFalse);
+      expect(request.headers['Cache-Control'], 'no-store');
+      if (lost) {
+        throw DioException(requestOptions: request, type: DioExceptionType.connectionError);
+      }
+      return body({'id': _facilityId(1), 'revision': badReceipt ? 1 : 0}, 201);
+    }
+    if (request.path == _items) return body([]);
+    if (request.path == _exact) {
+      return body({..._facility(1), if (badPoint) 'capacity': 100});
+    }
+    return body(null, 404);
+  }
+}
+
 void main() {
   late WorkspaceSession session;
   late Dio dio;
@@ -499,19 +540,78 @@ void main() {
     await session.signIn();
   }
 
-  Future<FacilityCataloguePage<PrivateFacility>> items(
-    SchoolMembership selectedSchool,
-  ) async {
-    final categories = await directory.facilityCategories(selectedSchool);
-    return directory.categoryFacilities(selectedSchool, categories.rows.first);
+
+  final roomManager = SchoolMembership.fromJson({
+    ..._member, 'permissions': [_readCat, 'facilities.catalog.manage'],
+  });
+
+  test('reviewed facility room single create and exact known receipt readback', () async {
+    final adapter = _RoomCreationAdapter();
+    await signIn(adapter);
+    final category = (await directory.facilityCategories(roomManager)).rows.single;
+    final life = CancelToken();
+    final review = await directory.reviewFacilityRoomCreation(roomManager, category,
+      'HALL.1', _room, 1200, cancel: life);
+    expect(adapter.writes, isEmpty);
+    expect(await directory.confirmFacilityRoomCreation(roomManager, review, cancel: life),
+      FacilityRoomCreationOutcome.recorded);
+    expect(adapter.requests.where((r) => r.path == _exact && r.method == 'GET'), hasLength(1));
+    expect(await directory.confirmFacilityRoomCreation(roomManager, review, cancel: life),
+      FacilityRoomCreationOutcome.notSent);
+    expect(adapter.writes, hasLength(1));
+  });
+
+  test('facility room invalid input and stale category are not sent', () async {
+    final adapter = _RoomCreationAdapter();
+    await signIn(adapter);
+    final category = (await directory.facilityCategories(roomManager)).rows.single;
+    final life = CancelToken();
+    await expectLater(directory.reviewFacilityRoomCreation(roomManager, category,
+      'hall.1', _room, 1200, cancel: life), bad);
+    final review = await directory.reviewFacilityRoomCreation(roomManager, category,
+      'HALL.1', _room, 1200, cancel: life);
+    adapter.enabled = false;
+    expect(await directory.confirmFacilityRoomCreation(roomManager, review, cancel: life),
+      FacilityRoomCreationOutcome.notSent);
+    expect(adapter.writes, isEmpty);
+  });
+
+  for (final condition in ['receipt', 'point', 'lost']) {
+    test('facility room uncertain $condition never resends', () async {
+      final adapter = _RoomCreationAdapter()
+        ..badReceipt = condition == 'receipt'
+        ..badPoint = condition == 'point'
+        ..lost = condition == 'lost';
+      await signIn(adapter);
+      final life = CancelToken();
+      final category = (await directory.facilityCategories(roomManager)).rows.single;
+      final review = await directory.reviewFacilityRoomCreation(roomManager, category,
+        'HALL.1', _room, 1200, cancel: life);
+      expect(await directory.confirmFacilityRoomCreation(roomManager, review, cancel: life),
+        FacilityRoomCreationOutcome.uncertain);
+      expect(await directory.confirmFacilityRoomCreation(roomManager, review, cancel: life),
+        FacilityRoomCreationOutcome.notSent);
+      final next = await directory.reviewFacilityRoomCreation(roomManager, category,
+        'HALL.1', _room, 1200, cancel: life);
+      expect(await directory.confirmFacilityRoomCreation(roomManager, next, cancel: life),
+        FacilityRoomCreationOutcome.notSent);
+      expect(adapter.writes, hasLength(1));
+    });
   }
 
-  Future<FacilityScheduleSelection> reviewed(DirectoryAdapter adapter) async {
+
+  test('room creation fresh grant loss refuses without POST', () async {
+    final adapter = _RoomCreationAdapter();
     await signIn(adapter);
-    final selected = (await items(school)).rows.first;
-    final detail = await directory.facilityDetail(school, selected);
-    return FacilityScheduleSelection.review(detail.schedule!, _date, _date)!;
-  }
+    final category = (await directory.facilityCategories(roomManager)).rows.single;
+    final life = CancelToken();
+    final review = await directory.reviewFacilityRoomCreation(roomManager, category,
+      'HALL.1', _room, 1200, cancel: life);
+    adapter.grant = false;
+    expect(await directory.confirmFacilityRoomCreation(roomManager, review, cancel: life),
+      FacilityRoomCreationOutcome.notSent);
+    expect(adapter.writes, isEmpty);
+  });
 
   Future<void> tap(
     WidgetTester tester,
@@ -526,6 +626,44 @@ void main() {
     );
     await tester.tap(target);
     if (settle) await tester.pumpAndSettle();
+  }
+
+  testWidgets('room creation requires explicit review then confirmation', (tester) async {
+    final adapter = _RoomCreationAdapter();
+    await signIn(adapter);
+    await tester.pumpWidget(ProviderScope(
+      overrides: [workspaceProvider.overrideWithValue(WorkspaceRuntime(session, directory))],
+      child: const EduverseApp(initialLocation: '/workspace'),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Oak Grove'));
+    await tester.pumpAndSettle();
+    await tap(tester, 'School facilities');
+    await tap(tester, _category);
+    await tap(tester, 'Review creation of one facility room');
+    final fields = find.byType(TextField);
+    await tester.enterText(fields.at(0), 'HALL.1');
+    await tester.enterText(fields.at(1), _room);
+    await tester.enterText(fields.at(2), '1200');
+    await tap(tester, 'Review room details');
+    expect(adapter.writes, isEmpty);
+    await tap(tester, 'Confirm creation of this exact room');
+    expect(adapter.writes, hasLength(1));
+    expect(find.text('Exact room catalogue record verified.'), findsOneWidget);
+  });
+
+  Future<FacilityCataloguePage<PrivateFacility>> items(
+    SchoolMembership selectedSchool,
+  ) async {
+    final categories = await directory.facilityCategories(selectedSchool);
+    return directory.categoryFacilities(selectedSchool, categories.rows.first);
+  }
+
+  Future<FacilityScheduleSelection> reviewed(DirectoryAdapter adapter) async {
+    await signIn(adapter);
+    final selected = (await items(school)).rows.first;
+    final detail = await directory.facilityDetail(school, selected);
+    return FacilityScheduleSelection.review(detail.schedule!, _date, _date)!;
   }
 
   Future<void> showRoom(WidgetTester tester, DirectoryAdapter adapter) async {

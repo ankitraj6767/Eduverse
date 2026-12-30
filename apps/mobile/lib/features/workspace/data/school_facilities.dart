@@ -28,20 +28,25 @@ class FacilityCategory {
     this.code,
     this.label,
     this.enabled,
+    this._revision,
+    this._origin,
   );
   final _FacilityScope _scope;
   final String _key;
   final String code;
   final String label;
   final bool enabled;
+  final int _revision;
+  final FacilityCatalogueCursor? _origin;
 
   static FacilityCategory _parse(
     _FacilityScope scope,
-    Map<String, Object?> json,
-  ) {
+    Map<String, Object?> json, {
+    FacilityCatalogueCursor? origin,
+  }) {
     final code = _field(json, 'code', 32);
     final enabled = json['enabled'];
-    _assetRevision(json, 'revision', 0);
+    final revision = _assetRevision(json, 'revision', 0);
     if (json.length != 5 ||
         enabled is! bool ||
         _assetCode.stringMatch(code) != code) {
@@ -53,6 +58,8 @@ class FacilityCategory {
       code,
       _assetLabel(json, 'label'),
       enabled,
+      revision,
+      origin,
     );
   }
 }
@@ -446,7 +453,7 @@ extension SchoolFacilityDirectory on SchoolDirectory {
     null,
     after,
     cancel,
-    FacilityCategory._parse,
+    (scope, row) => FacilityCategory._parse(scope, row, origin: after),
     (row) => row._key,
   );
 
@@ -1081,6 +1088,199 @@ extension ReviewedOwnFacilityMoveDirectory on SchoolDirectory {
       return FacilityMoveOutcome.observed;
     } catch (_) {
       return FacilityMoveOutcome.uncertain;
+    }
+  }
+}
+
+
+enum FacilityRoomCreationOutcome { recorded, uncertain, notSent }
+
+final class FacilityRoomCreationReview {
+  FacilityRoomCreationReview._(this.category, this.code, this.label, this.capacity);
+  final FacilityCategory category;
+  final String code, label;
+  final int capacity;
+  bool _started = false;
+  bool _sent = false;
+}
+
+final _facilityRoomCreationAttempts = Expando<(int, Set<(String, String, String)>)>();
+
+extension FacilityRoomCreationDirectory on SchoolDirectory {
+  bool canCreateFacilityRoom(SchoolMembership school, FacilityCategory category) =>
+      school.canReviewFacilityUnavailable && category.enabled &&
+      category._scope == _facilityScope(school) &&
+      _session.phase == SessionPhase.signedIn && !_session.protectedReadsSuspended;
+
+  void _requireFacilityRoomCreation(SchoolMembership school, FacilityCategory category,
+      CancelToken request) {
+    if (request.isCancelled || !canCreateFacilityRoom(school, category)) {
+      throw _forbidden;
+    }
+  }
+
+  Future<void> _proveFacilityRoomCreation(SchoolMembership school, FacilityCategory category,
+      CancelToken request) async {
+    _requireFacilityRoomCreation(school, category, request);
+    final members = await _readMemberships(cancel: request, retryUnauthorized: false,
+        requireCompleteResponse: true, exactPrivateJson: true);
+    _requireFacilityRoomCreation(school, category, request);
+    final exact = members.where((row) => row.id == school.id).toList();
+    if (exact.length != 1 || exact.single.slug != school.slug ||
+        !exact.single.canReviewFacilityUnavailable) {
+      throw _forbidden;
+    }
+    final enabled = await _readUnavailableWire(
+      '${_facilityRoot(school)}/capabilities', request, parse: (wire) {
+        final fields = wire._object(7, (name) => switch (name) {
+          'canReadCatalogue' || 'canManageCatalogue' || 'canReadReservations' ||
+          'canBook' || 'canManageReservations' => wire._boolean(),
+          'schoolToday' || 'timezone' => wire._string(),
+          _ => throw _invalid,
+        });
+        _date(fields, 'schoolToday');
+        _facilityZone(fields);
+        return fields['canReadCatalogue'] == true && fields['canManageCatalogue'] == true;
+      });
+    _requireFacilityRoomCreation(school, category, request);
+    if (!enabled) throw _forbidden;
+  }
+
+  Future<void> _proveExactFacilityCategory(SchoolMembership school, FacilityCategory category,
+      CancelToken request) async {
+    await _proveFacilityRoomCreation(school, category, request);
+    final origin = category._origin;
+    if (origin != null && (origin._scope != category._scope || origin._category != null)) {
+      throw _forbidden;
+    }
+    final rows = await _read<List<FacilityCategory>>(
+      '${_facilityRoot(school)}/categories',
+      query: {'limit': SchoolDirectory.pageSize, 'after': ?origin?._last},
+      cancel: request, retryUnauthorized: false, requireCompleteResponse: true,
+      requirePrivateNoStore: true, requireExactUtf8JsonMediaType: true,
+      rawJsonByteLimit: 65536, parse: (raw) {
+        if (raw is! String) throw _invalid;
+        final wire = _StaffCategoryWire(raw);
+        final result = <FacilityCategory>[];
+        wire._require(0x5b);
+        if (!wire._take(0x5d)) {
+          do {
+            if (result.length == SchoolDirectory.pageSize) throw _invalid;
+            final fields = wire._object(5, (name) => switch (name) {
+              'id' || 'code' || 'label' => wire._string(),
+              'enabled' => wire._boolean(),
+              'revision' => wire._revision(),
+              _ => throw _invalid,
+            });
+            result.add(FacilityCategory._parse(category._scope, fields, origin: origin));
+          } while (wire._take(0x2c));
+          wire._require(0x5d);
+        }
+        wire._end();
+        return result;
+      });
+    _validateFacilityOrder(rows, origin?._last, (row) => row._key);
+    final exact = rows.where((row) => row._key == category._key).toList();
+    if (exact.length != 1 || !exact.single.enabled || exact.single.code != category.code ||
+        exact.single.label != category.label || exact.single._revision != category._revision) {
+      throw _invalid;
+    }
+    await _proveFacilityRoomCreation(school, category, request);
+  }
+
+  Future<FacilityRoomCreationReview> reviewFacilityRoomCreation(
+      SchoolMembership school, FacilityCategory category, String code, String label,
+      int capacity, {required CancelToken cancel}) async {
+    if (code.length > 40 || _assetTag.stringMatch(code) != code ||
+        label.trim().isEmpty || label.length > 120 ||
+        _appendJavaStrip(label) != label || !_wellFormedCurriculumAuthorUnicode(label) ||
+        _assetControls.hasMatch(label) ||
+        capacity < 1 || capacity > 10000) {
+      throw _invalid;
+    }
+    await _proveExactFacilityCategory(school, category, cancel);
+    return FacilityRoomCreationReview._(category, code, label, capacity);
+  }
+
+  Future<FacilityRoomCreationOutcome> confirmFacilityRoomCreation(
+      SchoolMembership school, FacilityRoomCreationReview review,
+      {required CancelToken cancel}) async {
+    if (review._started) return FacilityRoomCreationOutcome.notSent;
+    review._started = true;
+    final category = review.category;
+    try {
+      return await _withStaffFollowupTransport(cancel, (request) async {
+        await _proveExactFacilityCategory(school, category, request);
+        final lease = await _session.access();
+        void current() {
+          _requireFacilityRoomCreation(school, category, request);
+          if (!_session.isCurrentBearer(lease)) throw _signedOut;
+        }
+        current();
+        var attempts = _facilityRoomCreationAttempts[this];
+        if (attempts == null || attempts.$1 != _session.generation) {
+          attempts = (_session.generation, <(String, String, String)>{});
+          _facilityRoomCreationAttempts[this] = attempts;
+        }
+        if (!attempts.$2.add((school.id, category._key, review.code))) {
+          return FacilityRoomCreationOutcome.notSent;
+        }
+        review._sent = true;
+        final response = await _dio.post<ResponseBody>(
+          '${_facilityRoot(school)}/categories/${category._key}/items',
+          data: {'code': review.code, 'label': review.label, 'capacity': review.capacity},
+          cancelToken: request,
+          options: Options(
+            contentType: Headers.jsonContentType,
+            responseType: ResponseType.stream, validateStatus: (status) => status == 201,
+            receiveDataWhenStatusError: false, followRedirects: false,
+            headers: {'Authorization': 'Bearer ${lease.token}', 'Accept': 'application/json',
+              'Cache-Control': 'no-store'},
+          ),
+        );
+        current();
+        final body = response.data;
+        if (body == null || response.statusCode != 201 ||
+            !_staffFollowupPrivateReceipt(response.headers)) {
+          request.cancel();
+          return FacilityRoomCreationOutcome.uncertain;
+        }
+        final raw = await readBoundedUtf8Body(body.stream, maxBytes: 512,
+            ensureCurrent: current, abort: request.cancel);
+        final wire = _StaffCategoryWire(raw);
+        final receipt = wire._object(2, (name) => switch (name) {
+          'id' => wire._string(), 'revision' => wire._revision(), _ => throw _invalid,
+        });
+        wire._end();
+        final id = _id(receipt);
+        if (receipt['revision'] != 0) throw _invalid;
+        await _proveFacilityRoomCreation(school, category, request);
+        current();
+        final exact = await _readUnavailableWire(_facilityPath(school, (category._key, id)),
+          request, parse: (wire) => PrivateFacility._parse(category._scope, category._key,
+            wire._object(7, (name) => switch (name) {
+              'id' || 'categoryId' || 'code' || 'label' || 'state' => wire._string(),
+              'capacity' || 'revision' => wire._revision(),
+              _ => throw _invalid,
+            })));
+        current();
+        if (exact._exact.$2 != id || exact.code != review.code || exact.label != review.label ||
+            exact.capacity != review.capacity || exact.state != FacilityState.available ||
+            exact._revision != 0) {
+          throw _invalid;
+        }
+        await _proveFacilityRoomCreation(school, category, request);
+        current();
+        return FacilityRoomCreationOutcome.recorded;
+      });
+    } on DioException {
+      return review._sent ? FacilityRoomCreationOutcome.uncertain : FacilityRoomCreationOutcome.notSent;
+    } on DirectoryFailure {
+      return review._sent ? FacilityRoomCreationOutcome.uncertain : FacilityRoomCreationOutcome.notSent;
+    } on NoWorkspaceSession {
+      return review._sent ? FacilityRoomCreationOutcome.uncertain : FacilityRoomCreationOutcome.notSent;
+    } on FormatException {
+      return review._sent ? FacilityRoomCreationOutcome.uncertain : FacilityRoomCreationOutcome.notSent;
     }
   }
 }

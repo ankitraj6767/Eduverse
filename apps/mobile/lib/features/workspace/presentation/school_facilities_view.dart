@@ -3,6 +3,7 @@ part of 'workspace_screen.dart';
 enum _FacilityScreen {
   categories,
   catalogue,
+  createRoom,
   detail,
   dates,
   schedule,
@@ -73,6 +74,8 @@ class _SchoolFacilitiesViewState extends State<_SchoolFacilitiesView> {
         case _FacilityScreen.catalogue:
           _category = null;
           _screen = _FacilityScreen.categories;
+        case _FacilityScreen.createRoom:
+          _screen = _FacilityScreen.catalogue;
         case _FacilityScreen.detail:
           _selected = null;
           _screen = _FacilityScreen.catalogue;
@@ -128,6 +131,8 @@ class _SchoolFacilitiesViewState extends State<_SchoolFacilitiesView> {
     child: switch (_screen) {
       _FacilityScreen.categories => _categories(),
       _FacilityScreen.catalogue => _catalogue(_category!),
+      _FacilityScreen.createRoom => _FacilityRoomCreatePane(school: widget.school,
+        runtime: widget.runtime, category: _category!, close: _back),
       _FacilityScreen.detail => _record(_selected!, dateForm: false),
       _FacilityScreen.dates => _record(_selected!, dateForm: true),
       _FacilityScreen.schedule => _schedule(_range!),
@@ -211,6 +216,9 @@ class _SchoolFacilitiesViewState extends State<_SchoolFacilitiesView> {
         content: (data, page, first, next) => _browse(
           title: 'Facilities in category',
           subtitle: category.label,
+          extra: widget.runtime.directory.canCreateFacilityRoom(widget.school, category)
+            ? OutlinedButton(onPressed: () => setState(() => _screen = _FacilityScreen.createRoom),
+                child: const Text('Review creation of one facility room')) : null,
           refresh: 'Refresh facilities',
           empty: page == 1
               ? 'No facilities are recorded in this category.'
@@ -243,21 +251,24 @@ class _SchoolFacilitiesViewState extends State<_SchoolFacilitiesView> {
     required VoidCallback first,
     required ValueChanged<FacilityCatalogueCursor> next,
     required Widget Function(T) tile,
+    Widget? extra,
   }) => _List(
-    count: data.rows.length + 3,
+    count: data.rows.length + 3 + (extra == null ? 0 : 1),
     item: (_, index) {
       if (index == 0) return _Heading(title, subtitle);
       if (index == 1) {
         return _WorkspacePageStart(page: page, first: first, label: refresh);
       }
-      if (index == data.rows.length + 2) {
+      if (extra != null && index == 2) return extra;
+      final rowOffset = extra == null ? 2 : 3;
+      if (index == data.rows.length + rowOffset) {
         return _WorkspacePageEnd(
           page: page,
           empty: data.rows.isEmpty ? empty : null,
           onNext: data.next == null ? null : () => next(data.next!),
         );
       }
-      return tile(data.rows[index - 2]);
+      return tile(data.rows[index - rowOffset]);
     },
   );
 
@@ -1068,5 +1079,106 @@ class _OwnFacilityMovePaneState extends State<_OwnFacilityMovePane> {
       ],
       OutlinedButton(onPressed: widget.close, child: const Text('Back to refreshed upcoming reservations')),
     ]);
+  }
+}
+
+
+class _FacilityRoomCreatePane extends StatefulWidget {
+  const _FacilityRoomCreatePane({required this.school, required this.runtime,
+    required this.category, required this.close});
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+  final FacilityCategory category;
+  final VoidCallback close;
+  @override
+  State<_FacilityRoomCreatePane> createState() => _FacilityRoomCreatePaneState();
+}
+
+class _FacilityRoomCreatePaneState extends State<_FacilityRoomCreatePane> {
+  final _code = TextEditingController();
+  final _label = TextEditingController();
+  final _capacity = TextEditingController();
+  final _life = CancelToken();
+  FacilityRoomCreationReview? _review;
+  FacilityRoomCreationOutcome? _outcome;
+  bool _busy = false, _failed = false;
+  bool get _live => mounted && !_life.isCancelled &&
+      widget.runtime.directory.canCreateFacilityRoom(widget.school, widget.category);
+
+  @override
+  void dispose() {
+    _life.cancel();
+    _review = null;
+    _code.dispose();
+    _label.dispose();
+    _capacity.dispose();
+    super.dispose();
+  }
+
+  Future<void> _prepare() async {
+    if (!_live || _busy || _review != null || _outcome != null) return;
+    final capacity = int.tryParse(_capacity.text);
+    if (capacity == null || capacity.toString() != _capacity.text) {
+      setState(() => _failed = true);
+      return;
+    }
+    setState(() { _busy = true; _failed = false; });
+    FacilityRoomCreationReview? review;
+    try {
+      review = await widget.runtime.directory.reviewFacilityRoomCreation(
+        widget.school, widget.category, _code.text, _label.text, capacity, cancel: _life);
+    } catch (_) {
+      // A failed review must not send a mutation.
+    }
+    if (!_live) return;
+    setState(() { _busy = false; _review = review; _failed = review == null; });
+  }
+
+  Future<void> _confirm() async {
+    final review = _review;
+    if (!_live || _busy || review == null || _outcome != null) return;
+    setState(() => _busy = true);
+    final outcome = await widget.runtime.directory.confirmFacilityRoomCreation(
+      widget.school, review, cancel: _life);
+    if (!_live) return;
+    setState(() {
+      _busy = false; _review = null; _outcome = outcome;
+      _code.clear(); _label.clear(); _capacity.clear();
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_live) return const SizedBox.shrink();
+    final review = _review;
+    final outcome = _outcome;
+    return _List(count: 1, item: (_, _) => Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _Heading('Review one facility room', widget.category.label),
+        const Text('Catalogue metadata only. This does not establish physical occupancy or reserve a room.'),
+        if (_busy) const LinearProgressIndicator(),
+        if (_failed) const Text('Room details or current access could not be verified. No room was submitted.'),
+        if (outcome != null)
+          Text(switch (outcome) {
+            FacilityRoomCreationOutcome.recorded => 'Exact room catalogue record verified.',
+            FacilityRoomCreationOutcome.uncertain => 'Creation could not be confirmed. Do not resend this request.',
+            FacilityRoomCreationOutcome.notSent => 'No new creation was sent.',
+          })
+        else if (review != null) ...[
+          Text('Review ${review.code} · ${review.label} · configured capacity ${review.capacity}.'),
+          FilledButton(onPressed: _busy ? null : _confirm,
+            child: const Text('Confirm creation of this exact room')),
+          TextButton(onPressed: _busy ? null : () => setState(() => _review = null),
+            child: const Text('Edit reviewed room')),
+        ] else ...[
+          TextField(controller: _code, enabled: !_busy, decoration: const InputDecoration(labelText: 'Room code (uppercase)')),
+          TextField(controller: _label, enabled: !_busy, decoration: const InputDecoration(labelText: 'Room label')),
+          TextField(controller: _capacity, enabled: !_busy, decoration: const InputDecoration(labelText: 'Configured capacity')),
+          FilledButton(onPressed: _busy ? null : _prepare, child: const Text('Review room details')),
+        ],
+        OutlinedButton(onPressed: widget.close, child: const Text('Back to facility catalogue')),
+      ],
+    ));
   }
 }
