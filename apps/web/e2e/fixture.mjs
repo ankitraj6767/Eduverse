@@ -4467,7 +4467,7 @@ const requestHandler = async (request, response) => {
     const key = tenant + ':' + work + ':' + student;
     const current = reviewGrades.get(key);
     if (draftReadback) homeworkDraftReadback.calls.push({ method: request.method, publication: !!publication });
-    if (request.method === 'GET' && !publication) return current ? json(200, current) : json(404, {});
+    if (request.method === 'GET' && !publication) return current ? json(200, current, { 'Cache-Control': 'no-store' }) : json(404, {});
     if (request.method !== 'PUT' || !canGrade) return json(403, {});
     const body = JSON.parse(await read(request));
     if ((current?.revision ?? 0) !== body.expectedRevision) return json(409, {});
@@ -4477,7 +4477,7 @@ const requestHandler = async (request, response) => {
       if (body.published && current.submissionRevision !== answer.revision) return json(409, {});
       const changed = { ...current, published: body.published, revision: current.revision + 1 };
       reviewGrades.set(key, changed);
-      return json(200, changed);
+      return json(200, changed, { 'Cache-Control': 'no-store' });
     }
     if (body.submissionRevision !== answer.revision) return json(409, {});
     const { score, maxScore, comment } = body;
