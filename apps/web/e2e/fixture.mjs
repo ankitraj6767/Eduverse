@@ -64,9 +64,11 @@ import { guardianSchoolSwitchFixture, guardianSwitchCookie, guardianSwitchHealth
 
 import { createThreeSchoolWorkspacesFixture } from './three-school-workspaces-fixture.mjs';
 import { createInstitutionProfileObservationFixture } from './institution-profile-observation-fixture.mjs';
+import { createReviewedAdmissionFormDraftFixture } from './reviewed-admission-form-draft-fixture.mjs';
 
 const profileWorkspaces = createThreeSchoolWorkspacesFixture();
 const institutionProfileObservation = createInstitutionProfileObservationFixture();
+const reviewedAdmissionFormDraftFixture = createReviewedAdmissionFormDraftFixture();
 const guardianSchoolSwitch = guardianSchoolSwitchFixture();
 const studentRecordSampleFixture = createStudentRecordSampleFixture();
 const routeServiceDayFixture = createTransportRouteServiceDayFixture();
@@ -1081,6 +1083,7 @@ const requestHandler = async (request, response) => {
   timetablePrintFixture.observe(path, request);
   if (routeServiceDayFixture.api(path,request,response,json)) return;
   if (await institutionProfileObservation.route({path,request,response,read,json})) return;
+  if (await reviewedAdmissionFormDraftFixture.route({path,request,response,read,json,accessToken})) return;
   if (profileWorkspaces.handle(path,request,json)) return;
   if (request.headers.authorization === 'Bearer ' + guardianSwitchToken)
     return guardianSchoolSwitch.route(path, request.method, json);
