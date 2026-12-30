@@ -68,6 +68,22 @@ test('private author previews ordered constrained blocks without links and saves
   const writes=trace.filter(call=>call.school===author&&call.method==='PUT');
   expect(writes.map(call=>call.operation)).toEqual(['draft']);
   expect(writes[0].body?.blocks?.map(block=>block.kind)).toEqual(['ABOUT','FAQ','ADMISSIONS']);
+  // The other authorized school must retain its own private draft and
+  // last published snapshot, and neither school needs a write to inspect it.
+  const privateHeadings=(name:string)=>page.getByRole('region',{name,exact:true})
+    .getByRole('region',{name:'Homepage sections preview',exact:true}).getByRole('heading');
+  const observedWrites=trace.filter(call=>call.method!=='GET');
+  expect(observedWrites).toEqual(writes);
+  await page.goto(cms(sameActor));
+  await expect(page.getByText('Workspace revision 3.',{exact:true})).toBeVisible();
+  await expect(privateHeadings('Saved private draft')).toHaveText(['Fictional private draft school','Fictional welcome']);
+  await expect(privateHeadings('Published snapshot preview')).toHaveText(['Fictional earlier public section']);
+  await page.goto(cms(author));
+  await expect(page.getByText('Workspace revision 4.',{exact:true})).toBeVisible();
+  await expect(privateHeadings('Saved private draft')).toHaveText(['Fictional private draft school','Fictional questions','Fictional welcome']);
+  await expect(privateHeadings('Published snapshot preview')).toHaveText(['Fictional earlier public section']);
+  const refreshedTrace=await(await request.get(stats)).json() as Trace;
+  expect(refreshedTrace.filter(call=>call.method!=='GET')).toEqual(observedWrites);
 });
 test('distinct publisher applies exact snapshot and revision, stale tabs cannot republish and withdrawal keeps the draft',async({page,context,request})=>{
   await signIn(page);

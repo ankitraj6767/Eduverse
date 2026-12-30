@@ -45,6 +45,7 @@ export default async function StudentRecognition({params,searchParams}:{
     </section>}
     {draft&&<section className="panel" aria-labelledby="draft-recognition">
       <h2 id="draft-recognition">Draft positive recognition</h2>
+      <p><a href={path+'/reviewed'}>Review a new exact recognition draft</a></p>
       {draft.placements.length?<RecognitionDraftForm scope={scope.data} placements={draft.placements} guidance={caps.titleGuidance}
         schoolToday={caps.schoolToday} canRead={grants.canRead}/>:<p>No current academic placement is available for this exact student.</p>}
     </section>}
