@@ -1,18 +1,12 @@
 {
   "version": 1,
   "lane": "flutter",
-  "base": "ddabd33b6fd112cb200f1054330b17f89056d3db",
-  "candidate": "de43cc7fb132db91d98d04dc4c67b211fba2e74f",
-  "tree": "cb11fe20a1aa8317cdaae55eca7aaf3e1f98dff7",
+  "base": "d2a81f04c3e65a8e860551770e1ecbeac7845f3a",
+  "candidate": "e2bff7511a8165a27a0704470c95951a0470fdac",
+  "tree": "dfea50727b73d6b6e0bc019ee5420453127cdef7",
   "paths": [
     "apps/mobile/lib/features/workspace/data/private_homepage_preview.dart",
-    "apps/mobile/lib/features/workspace/data/school_directory.dart",
-    "apps/mobile/lib/features/workspace/data/student_account_status.dart",
-    "apps/mobile/lib/features/workspace/presentation/paged_students.dart",
     "apps/mobile/lib/features/workspace/presentation/private_homepage_preview_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/student_account_status_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
-    "apps/mobile/test/private_homepage_preview_test.dart",
-    "apps/mobile/test/student_account_status_test.dart"
+    "apps/mobile/test/private_homepage_preview_test.dart"
   ]
 }
