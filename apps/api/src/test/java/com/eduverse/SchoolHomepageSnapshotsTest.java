@@ -168,6 +168,98 @@ class SchoolHomepageSnapshotsTest {
         mvc.perform(get(PUB)).andExpect(jsonPath("$.blocks.length()").value(1));
     }
 
+    @Test void independentPublisherExactReceiptRetainsImmutableDraft()throws Exception {
+        var f=publicationFixture(false);
+        var peer=publicationFixture(false);
+        var peerBefore=homepageState(peer.school());
+        act(put(f.root()+"/publish"),AUTHOR,transition(f.draft(),1)).andExpect(status().isConflict());
+        var receipt=act(put(f.root()+"/publish"),REVIEWER,transition(f.draft(),1))
+            .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(jsonPath("$.length()").value(2)).andExpect(jsonPath("$.revision").value(2))
+            .andExpect(jsonPath("$.snapshotId").value(f.draft()));
+        assertThat(parse(receipt).size()).isEqualTo(2);
+        act(get(f.root()),REVIEWER,null).andExpect(status().isOk())
+            .andExpect(jsonPath("$.canDraft").value(false)).andExpect(jsonPath("$.canPublish").value(false))
+            .andExpect(jsonPath("$.canWithdraw").value(true)).andExpect(jsonPath("$.revision").value(2))
+            .andExpect(jsonPath("$.draft.id").value(f.draft())).andExpect(jsonPath("$.published.id").value(f.draft()));
+        try(var c=db()){
+            assertThat(countPrepared(c,"select count(*) from school_homepage_snapshot where school_id=? and id=? and author_subject=?",
+                f.school(),UUID.fromString(f.draft()),AUTHOR)).isOne();
+            assertThat(countPrepared(c,"select count(*) from audit_event where school_id=? and resource_id=? and actor_subject=? and action='website.homepage.published'",
+                f.school(),UUID.fromString(f.draft()),REVIEWER)).isOne();
+        }
+        assertThat(homepageState(peer.school())).isEqualTo(peerBefore);
+    }
+
+    @Test void publishAuditCompletionReprovesCurrentGrantModuleAndMembership()throws Exception {
+        for(String mode:List.of("publish","membership","module")){
+            var f=publicationFixture(true);var peer=publicationFixture(false);
+            var before=homepageState(f.school());var peerBefore=homepageState(peer.school());
+            try(var blocker=db();var observer=db();var pool=Executors.newSingleThreadExecutor()){
+                blocker.setAutoCommit(false);long pid=countPrepared(blocker,"select pg_backend_pid()");
+                executePrepared(blocker,"lock table audit_event in access exclusive mode");
+                var pending=pool.submit(()->act(put(f.root()+"/publish"),REVIEWER,transition(f.draft(),1)).andReturn().getResponse());
+                try{
+                    long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(15);
+                    while(countPrepared(observer,"select count(*) from pg_stat_activity where datname=current_database() and usename='edu_app' and wait_event_type='Lock' and cast(? as integer)=any(pg_blocking_pids(pid)) and query ilike '%insert into audit_event%'",pid)==0){
+                        if(pending.isDone()||System.nanoTime()>=deadline)throw new AssertionError("No expected homepage publication audit wait");
+                        Thread.sleep(50);
+                        executePrepared(observer,"select pg_stat_clear_snapshot()");
+                    }
+                    switch(mode){
+                        case "publish"->executePrepared(blocker,"delete from role_permission where school_id=? and role_id in (select role_id from membership_role where school_id=? and subject=?) and permission='website.homepage.publish'",f.school(),f.school(),REVIEWER);
+                        case "membership"->executePrepared(blocker,"update school_membership set active=false where school_id=? and subject=?",f.school(),REVIEWER);
+                        case "module"->executePrepared(blocker,"update school_module_setting set enabled=false where school_id=? and module_key='website'",f.school());
+                        default->throw new AssertionError();
+                    }
+                    blocker.commit();
+                }finally{blocker.rollback();}
+                var reply=pending.get(30,TimeUnit.SECONDS);
+                assertThat(reply.getStatus()).as(mode).isEqualTo(403);
+                assertThat(reply.getHeader("Cache-Control")).contains("no-store");
+                assertThat(reply.getContentAsString()).doesNotContain(f.draft(),"\"snapshotId\"");
+            }
+            assertThat(homepageState(f.school())).as(mode).isEqualTo(before);
+            assertThat(homepageState(peer.school())).isEqualTo(peerBefore);
+            mvc.perform(get("/api/v1/public/schools/"+f.slug()+"/homepage"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.blocks.length()").value(0));
+        }
+    }
+
+    private record PublicationFixture(UUID school,String slug,String draft){
+        String root(){return "/api/v1/schools/"+school+"/website/homepage";}
+    }
+    private PublicationFixture publicationFixture(boolean dualPublisher)throws Exception {
+        UUID school=UUID.randomUUID();String slug="synthetic-hp-"+school;
+        try(var c=db();var statement=c.createStatement()){
+            statement.execute("insert into school(id,slug,display_name,brand_color,timezone,locale,public_enabled,active) values ('"+school+"','"+slug+"','Synthetic school','#123456','UTC','en-IN',true,true)");
+            grant(statement,school,AUTHOR,"website.homepage.draft","website.homepage.publish");
+            if(dualPublisher)grant(statement,school,REVIEWER,"website.homepage.draft","website.homepage.publish");
+            else grant(statement,school,REVIEWER,"website.homepage.publish");
+            executePrepared(c,"insert into school_module_setting(school_id,module_key,enabled,revision) values (?,'website',true,1)",school);
+        }
+        String root="/api/v1/schools/"+school+"/website/homepage";
+        String draft=snapshotId(act(put(root+"/draft"),AUTHOR,save(SECOND,0)).andExpect(status().isOk()));
+        return new PublicationFixture(school,slug,draft);
+    }
+    private static List<String> homepageState(UUID school)throws Exception {
+        try(var c=db()){
+            var result=new ArrayList<String>();
+            for(String table:List.of("school_homepage_pointer","school_homepage_snapshot","audit_event")){
+                try(var p=c.prepareStatement("select count(*)::text||':'||coalesce(md5(string_agg(to_jsonb(x)::text,'|' order by to_jsonb(x)::text)),'-') from "+table+" x where school_id=?")){
+                    p.setObject(1,school);try(var r=p.executeQuery()){r.next();result.add(r.getString(1));}
+                }
+            }
+            return List.copyOf(result);
+        }
+    }
+    private static long countPrepared(Connection c,String sql,Object...args)throws Exception{
+        try(var p=c.prepareStatement(sql)){for(int i=0;i<args.length;i++)p.setObject(i+1,args[i]);try(var r=p.executeQuery()){r.next();return r.getLong(1);}}
+    }
+    private static void executePrepared(Connection c,String sql,Object...args)throws Exception{
+        try(var p=c.prepareStatement(sql)){for(int i=0;i<args.length;i++)p.setObject(i+1,args[i]);p.execute();}
+    }
+
     private List<Integer> race(MockHttpServletRequestBuilder a,String x,String text,MockHttpServletRequestBuilder b,String y,String payload)throws Exception{
         var ready=new CountDownLatch(2);var go=new CountDownLatch(1);
         try(var pool=Executors.newFixedThreadPool(2)){

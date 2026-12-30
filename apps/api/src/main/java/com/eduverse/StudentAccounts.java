@@ -10,6 +10,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
@@ -55,6 +56,7 @@ class StudentAccounts {
 
 record MyStudent(String displayName) {}
 record StudentAccountLink(String subject,OffsetDateTime linkedAt,boolean active) {}
+record StudentAccountReadBasis(boolean authorized,boolean learner) {}
 
 @Service
 class StudentAccountService {
@@ -75,14 +77,36 @@ class StudentAccountService {
             .orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
     }
 
-    @Transactional
+    @Transactional(readOnly=true,isolation=Isolation.READ_COMMITTED)
     StudentAccountLink get(String actor,UUID school,UUID student) {
         authority(actor,school,student);
-        return db.sql("""
+        var found=db.sql("""
             select subject,linked_at,revoked_at is null as active from student_account
             where school_id=:school and student_id=:student
-            """).param("school",school).param("student",student).query(StudentAccountLink.class).optional()
-            .orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
+            """).param("school",school).param("student",student).query(StudentAccountLink.class).optional();
+        // Reprove both existing permissions together, with active school and
+        // membership, after the account read. Apply the same current authority
+        // to absence and recorded data, without changing the account DTO.
+        var current=db.sql("""
+            select (
+                select count(distinct rp.permission)=2
+                from school_membership m
+                join school s on s.id=m.school_id and s.active
+                join membership_role mr on mr.school_id=m.school_id and mr.subject=m.subject
+                join role_permission rp on rp.school_id=mr.school_id and rp.role_id=mr.role_id
+                where m.school_id=:school and m.subject=:actor and m.active
+                    and rp.permission in ('students.read','students.accounts.manage')
+                    and not exists (
+                        select 1 from school_module_catalog module
+                        left join school_module_setting setting on setting.school_id=m.school_id and setting.module_key=module.module_key
+                        where module.module_key=split_part(rp.permission,'.',1) and not coalesce(setting.enabled,module.default_enabled))
+            ) as authorized,
+            exists(select 1 from student where school_id=:school and id=:student) as learner
+            """).param("school",school).param("actor",actor).param("student",student)
+            .query(StudentAccountReadBasis.class).single();
+        if(!current.authorized())throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        if(!current.learner())throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        return found.orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
     }
 
     @Transactional

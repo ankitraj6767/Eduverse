@@ -281,7 +281,7 @@ class SchoolHomepageService {
         audit(actor,school,draft,"website.homepage.drafted");
         return new HomepageReceipt(expected+1,draft);
     }
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     HomepageReceipt change(String actor,UUID school,UUID snapshot,long expected,boolean publish){
         scope(school);schools.require(actor,school,PUBLISH);
         boolean publicBrand=brand(school,true);
@@ -298,6 +298,17 @@ class SchoolHomepageService {
             .param("school",school).param("published",publish?snapshot:null,java.sql.Types.OTHER).update();
         schools.require(actor,school,PUBLISH);
         audit(actor,school,snapshot,publish?"website.homepage.published":"website.homepage.withdrawn");
+        if(publish){
+            // The audit insert may wait. Retain the exact immutable draft
+            // and saved pointer; independently reprove current publisher
+            // authority, enabled website and public branding before commit.
+            var saved=pointer(school);
+            if(!new HomepagePointer(expected+1,snapshot,snapshot).equals(saved))throw conflict();
+            var basis=readBasis(actor,school);
+            if(!basis.publish())throw forbidden();
+            if(!basis.publicBrand())throw conflict();
+            schools.require(actor,school,PUBLISH);
+        }
         return new HomepageReceipt(expected+1,publish?snapshot:null);
     }
     private HomepagePointer pointer(UUID school){
