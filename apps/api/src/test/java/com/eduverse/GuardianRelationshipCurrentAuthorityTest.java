@@ -51,13 +51,17 @@ class GuardianRelationshipCurrentAuthorityTest {
 
     @Test void existingTwoGrantBoundedPageAndIdempotentExactRevocationRemainUnchanged()throws Exception{
         var f=fixture(STAFF);var peer=fixture(PEER);var before=stored(f);var peerBefore=stored(peer);
-        read(f,LEARNER,STAFF,"",1).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1))
+        read(f,LEARNER,STAFF,"",1).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control","no-store")).andExpect(header().doesNotExist("Content-Range"))
+            .andExpect(content().contentType(MediaType.APPLICATION_JSON)).andExpect(jsonPath("$.length()").value(1))
             .andExpect(jsonPath("$[0].length()").value(2)).andExpect(jsonPath("$[0].subject").value(A))
             .andExpect(jsonPath("$[0].verifiedAt").isNotEmpty());
         read(f,LEARNER,STAFF,A,100).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1))
             .andExpect(jsonPath("$[0].subject").value(B));
         read(f,LEARNER,STAFF,B,100).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
-        read(f,EMPTY,STAFF,"",100).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+        read(f,EMPTY,STAFF,"",100).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control","no-store")).andExpect(header().doesNotExist("Content-Range"))
+            .andExpect(content().contentType(MediaType.APPLICATION_JSON)).andExpect(jsonPath("$.length()").value(0));
         read(f,MISSING,STAFF,"",100).andExpect(status().isNotFound());
         revoke(f,MISSING,STAFF,A).andExpect(status().isNotFound());
         for(String actor:List.of(READ_ONLY,MANAGE_ONLY,A)){
@@ -143,6 +147,9 @@ class GuardianRelationshipCurrentAuthorityTest {
                 if(loseGrant)forbidden(response.getStatus(),response.getContentAsString(),f.route(LEARNER));
                 else{
                     assertThat(response.getStatus()).isEqualTo(200);
+                    assertThat(response.getHeader("Cache-Control")).isEqualTo("no-store");
+                    assertThat(response.getHeader("Content-Range")).isNull();
+                    assertThat(response.getContentType()).isEqualTo(MediaType.APPLICATION_JSON_VALUE);
                     var rows=json.readTree(response.getContentAsString());
                     assertThat(rows.isArray()).isTrue();assertThat(rows.size()).isZero();
                 }

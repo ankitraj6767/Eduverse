@@ -70,10 +70,11 @@ class Guardians {
     }
 
     @GetMapping("/students/{student}/guardians")
-    List<GuardianLink> list(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID student,
+    ResponseEntity<List<GuardianLink>> list(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID student,
             @RequestParam(defaultValue="50") @Min(1) @Max(100) int limit,
             @RequestParam(defaultValue="") @Size(max=255) String after) {
-        return guardians.forStudent(SchoolDirectory.subject(jwt),school,student,limit,after);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).contentType(MediaType.APPLICATION_JSON)
+            .body(guardians.forStudent(SchoolDirectory.subject(jwt),school,student,limit,after));
     }
 
     @DeleteMapping("/students/{student}/guardians")
