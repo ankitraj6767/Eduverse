@@ -93,6 +93,53 @@ class StaffCalendarEventCreateAuthorityTest {
         assertThat(stored(f)).isEqualTo(before);assertThat(registration(f)).isEqualTo(registered);assertThat(stored(peer)).isEqualTo(peerBefore);
     }
 
+    @Test void authorizedSchoolwideOrdinaryEventPublishesOneExactDraftRevision()throws Exception{
+        var f=fixture(MANAGER);var registered=registration(f);
+        var created=create(f,MANAGER,YEAR,null,"EVENT","2032-08-01","2032-08-02")
+            .andExpect(status().isCreated()).andReturn().getResponse();
+        var draft=privateEventEnvelope(created);
+        assertThat(draft.isObject()).isTrue();
+        assertThat(draft.size()).isEqualTo(12);
+        UUID item=UUID.fromString(draft.path("id").textValue());
+        assertThat(item.version()).isEqualTo(4);
+        assertThat(draft.path("yearId").textValue()).isEqualTo(YEAR.toString());
+        assertThat(draft.path("classId").isNull()).isTrue();
+        assertThat(draft.path("title").textValue()).isEqualTo("Synthetic private new event");
+        assertThat(draft.path("kind").textValue()).isEqualTo("EVENT");
+        assertThat(draft.path("startsOn").textValue()).isEqualTo("2032-08-01");
+        assertThat(draft.path("endsOn").textValue()).isEqualTo("2032-08-02");
+        assertThat(draft.path("state").textValue()).isEqualTo("DRAFT");
+        assertThat(draft.path("revision").isIntegralNumber()).isTrue();
+        assertThat(draft.path("revision").longValue()).isZero();
+        assertThat(draft.path("yearLabel").textValue()).isEqualTo("Synthetic year");
+        assertThat(draft.path("classLabel").isNull()).isTrue();
+        assertThat(draft.path("section").isNull()).isTrue();
+        var beforeRead=stored(f);
+        var observed=privateEventEnvelope(mvc.perform(get(f.path(item)).with(auth(MANAGER)).accept("application/json"))
+            .andExpect(status().isOk()).andReturn().getResponse());
+        assertThat(observed).isEqualTo(draft);
+        assertThat(stored(f)).isEqualTo(beforeRead);
+        var published=privateEventEnvelope(mvc.perform(put(f.path(item)+"/state").with(auth(MANAGER))
+            .contentType("application/json").accept("application/json")
+            .content(json.writeValueAsString(java.util.Map.of("state","PUBLISHED","expectedRevision",0))))
+            .andExpect(status().isOk()).andReturn().getResponse());
+        var expected=(com.fasterxml.jackson.databind.node.ObjectNode)draft.deepCopy();
+        expected.put("state","PUBLISHED");expected.put("revision",1);
+        assertThat(published).isEqualTo(expected);
+        var publishedStored=stored(f);
+        assertThat(privateEventEnvelope(mvc.perform(get(f.path(item)).with(auth(MANAGER)).accept("application/json"))
+            .andExpect(status().isOk()).andReturn().getResponse())).isEqualTo(expected);
+        assertThat(stored(f)).isEqualTo(publishedStored);
+        assertThat(registration(f)).isEqualTo(registered);
+        try(var c=db()){
+            assertThat(count(c,"select count(*) from school_calendar_event where school_id=? and id=? and year_id=? and class_id is null and state='PUBLISHED' and revision=1 and event_kind='EVENT' and title='Synthetic private new event' and starts_on=date '2032-08-01' and ends_on=date '2032-08-02'",f.school(),item,YEAR)).isEqualTo(1);
+            assertThat(count(c,"select count(*) from school_calendar_event where school_id=?",f.school())).isEqualTo(5);
+            assertThat(count(c,"select count(*) from school_calendar_event where school_id=? and event_kind='CLOSURE'",f.school())).isEqualTo(1);
+            assertThat(count(c,"select count(*) from audit_event where school_id=? and resource_id=?",f.school(),item)).isEqualTo(2);
+            assertThat(count(c,"select count(*) from audit_event where school_id=? and resource_id=? and action='calendar.event.published' and actor_subject=?",f.school(),item,MANAGER)).isEqualTo(1);
+        }
+    }
+
     @Test void actualYearClassAndEventInsertWaitReproveCurrentManageBeforeErrorOrAfterInsert()throws Exception{
         for(String gate:List.of("year","class","insert")){
             var f=fixture(MANAGER);var before=stored(f);var seats=registration(f);

@@ -81,6 +81,55 @@ class ReviewedAcademicTermCreationTest {
             assertThat(count(c,"select count(*) from student_placement where school_id=?",f.school())).isZero();
         }
     }
+    @Test void reviewedExplicitTermsAppearInChronologicalYearCatalogueForStaff()throws Exception{
+        var f=fixture(MANAGER);
+        var before=stored(f);
+        // The later term is deliberately entered first: the catalogue follows explicit dates.
+        String autumn="Synthetic autumn term",spring="Synthetic spring term";
+        String autumnStart="2032-09-01",autumnEnd="2032-12-15";
+        String springStart="2032-02-01",springEnd="2032-06-30";
+        review(f,MANAGER,autumn,autumnStart,autumnEnd).andExpect(status().isOk())
+            .andExpect(jsonPath("$.observation").value("UNUSED_AT_REVIEW"));
+        review(f,MANAGER,spring,springStart,springEnd).andExpect(status().isOk())
+            .andExpect(jsonPath("$.observation").value("UNUSED_AT_REVIEW"));
+        assertThat(stored(f)).isEqualTo(before);
+        var autumnReceipt=create(f,MANAGER,autumn,autumnStart,autumnEnd).andExpect(status().isCreated())
+            .andReturn().getResponse();
+        var springReceipt=create(f,MANAGER,spring,springStart,springEnd).andExpect(status().isCreated())
+            .andReturn().getResponse();
+        String autumnId=json.readTree(autumnReceipt.getContentAsString()).path("id").asText();
+        String springId=json.readTree(springReceipt.getContentAsString()).path("id").asText();
+        assertThat(UUID.fromString(autumnId)).isNotEqualTo(UUID.fromString(springId));
+        var afterCreation=stored(f);
+        observe(f,MANAGER,autumn,autumnStart,autumnEnd).andExpect(status().isOk())
+            .andExpect(jsonPath("$.id").value(autumnId));
+        observe(f,MANAGER,spring,springStart,springEnd).andExpect(status().isOk())
+            .andExpect(jsonPath("$.id").value(springId));
+        mvc.perform(get(f.path()).with(auth(READER))).andExpect(status().isOk())
+            .andExpect(jsonPath("$.length()").value(3))
+            .andExpect(jsonPath("$[0].id").value(id(4).toString()))
+            .andExpect(jsonPath("$[1].id").value(springId))
+            .andExpect(jsonPath("$[1].label").value(spring))
+            .andExpect(jsonPath("$[1].startsOn").value(springStart))
+            .andExpect(jsonPath("$[1].endsOn").value(springEnd))
+            .andExpect(jsonPath("$[2].id").value(autumnId))
+            .andExpect(jsonPath("$[2].label").value(autumn))
+            .andExpect(jsonPath("$[2].startsOn").value(autumnStart))
+            .andExpect(jsonPath("$[2].endsOn").value(autumnEnd));
+        mvc.perform(get(f.path(UNKNOWN)).with(auth(READER))).andExpect(status().isOk())
+            .andExpect(jsonPath("$.length()").value(1))
+            .andExpect(jsonPath("$[0].id").value(id(5).toString()))
+            .andExpect(jsonPath("$[0].startsOn").value(START))
+            .andExpect(jsonPath("$[0].endsOn").value(END));
+        assertThat(stored(f)).isEqualTo(afterCreation);
+        try(var c=db()){
+            assertThat(count(c,"select count(*) from audit_event where school_id=? and action='academic.term.created'",f.school())).isEqualTo(2);
+            assertThat(count(c,"select count(*) from academic_year where school_id=?",f.school())).isEqualTo(2);
+            assertThat(count(c,"select count(*) from academic_class where school_id=?",f.school())).isOne();
+            assertThat(count(c,"select count(*) from academic_subject where school_id=?",f.school())).isOne();
+            assertThat(count(c,"select count(*) from student_placement where school_id=?",f.school())).isZero();
+        }
+    }
     @Test void exactJointExistingGrantsNativeDateBoundsAndClosedInput()throws Exception{
         var f=fixture(MANAGER);var before=stored(f);
         for(String actor:List.of(READER,MANAGE_ONLY)){
