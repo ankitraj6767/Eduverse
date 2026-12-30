@@ -24,12 +24,13 @@ class _PrivateHomepagePreviewViewState extends State<_PrivateHomepagePreviewView
   PrivateHomepagePreview? _preview;
   bool _failed=false;
   bool _authoring=false;
+  bool _publishing=false;
   bool get _current=>mounted&&identical(_school,widget.school)&&identical(_runtime,widget.runtime)&&
       _school.canPreviewPrivateHomepage&&_session.phase==SessionPhase.signedIn&&
       !_session.protectedReadsSuspended&&_session.generation==_generation&&_session.protectedReadEpoch==_epoch;
   @override
   void initState(){super.initState();_session.addListener(_scopeChanged);}
-  void _clear(){_request?.cancel();_request=null;_preview=null;_failed=false;_authoring=false;}
+  void _clear(){_request?.cancel();_request=null;_preview=null;_failed=false;_authoring=false;_publishing=false;}
   void _scopeChanged(){if(mounted&&!_current)setState(_clear);}
   @override
   void didUpdateWidget(covariant _PrivateHomepagePreviewView oldWidget){
@@ -80,6 +81,9 @@ class _PrivateHomepagePreviewViewState extends State<_PrivateHomepagePreviewView
     if(_authoring){
       return _HomepageDraftAuthoringView(school:_school,runtime:_runtime,onBack:(){if(mounted)setState(_clear);});
     }
+    if(_publishing){
+      return _HomepagePublicationView(school:_school,runtime:_runtime,onBack:(){if(mounted)setState(_clear);});
+    }
     final preview=_preview;
     return ListView(padding:const EdgeInsets.all(16),children:[
       OutlinedButton(onPressed:widget.onBack,child:const Text('Return to school tools')),
@@ -88,6 +92,9 @@ class _PrivateHomepagePreviewViewState extends State<_PrivateHomepagePreviewView
       if(_school.canAuthorHomepageDraft)
         OutlinedButton(onPressed:_request==null?()=>setState((){_clear();_authoring=true;}):null,
           child:const Text('Author exact private homepage draft')),
+      if(_school.canReviewHomepagePublication)
+        OutlinedButton(onPressed:_request==null?()=>setState((){_clear();_publishing=true;}):null,
+          child:const Text('Review exact homepage publication')),
       FilledButton(onPressed:_request==null?_check:null,child:const Text('Check exact stored homepage snapshots')),
       if(_request!=null)
         const LinearProgressIndicator(semanticsLabel:'Checking exact private homepage snapshots'),
@@ -327,4 +334,123 @@ bool _sameHomepageEditorBlocks(List<PrivateHomepageBlock> a,List<PrivateHomepage
     for(var j=0;j<x.entries.length;j++){if(x.entries[j]!=y.entries[j])return false;}
   }
   return true;
+}
+
+ 
+class _HomepagePublicationView extends StatefulWidget{
+  const _HomepagePublicationView({required this.school,required this.runtime,required this.onBack});
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+  final VoidCallback onBack;
+  @override
+  State<_HomepagePublicationView> createState()=>_HomepagePublicationViewState();
+}
+class _HomepagePublicationViewState extends State<_HomepagePublicationView>{
+  late final _school=widget.school,_runtime=widget.runtime,_session=_runtime.session;
+  late final _generation=_session.generation,_epoch=_session.protectedReadEpoch;
+  CancelToken? _request,_lifetime;
+  Timer? _expiry;
+  HomepagePublicationReview? _review;
+  HomepagePublishOutcome? _outcome;
+  bool _retired=false,_confirmed=false;
+  bool get _scope=>mounted&&!_retired&&identical(widget.school,_school)&&identical(widget.runtime,_runtime)&&
+    _school.canReviewHomepagePublication&&_session.phase==SessionPhase.signedIn&&!_session.protectedReadsSuspended&&
+    _session.generation==_generation&&_session.protectedReadEpoch==_epoch;
+  bool get _current=>_scope&&(_review?.isCurrent??true);
+  void _retire(){
+    if(_retired)return;
+    _retired=true;_request?.cancel();_request=null;_lifetime?.cancel();_lifetime=null;
+    _review?.forget();_review=null;_outcome=null;_confirmed=false;
+    _expiry?.cancel();_expiry=null;
+  }
+  void _changed(){if(mounted&&!_retired&&!_current)setState(_retire);}
+  @override
+  void initState(){
+    super.initState();_session.addListener(_changed);
+    WidgetsBinding.instance.addPostFrameCallback((_)=>_open());
+  }
+  @override
+  void didUpdateWidget(covariant _HomepagePublicationView oldWidget){
+    super.didUpdateWidget(oldWidget);if(!_scope){_retire();}
+  }
+  @override
+  void dispose(){_session.removeListener(_changed);_retire();super.dispose();}
+  void _close(){_retire();widget.onBack();}
+  Future<void> _open()async{
+    if(!_scope||_request!=null)return;
+    final request=CancelToken();setState((){_request=request;_lifetime=request;});
+    HomepagePublicationReview? review;
+    try{review=await _runtime.directory.openHomepagePublicationReview(_school,cancel:request);}
+    catch(_){/* No confirmation without native exact publisher proof. */}
+    if(!_scope||request.isCancelled||!identical(_request,request)){review?.forget();return;}
+    final accepted=review;
+    if(accepted==null||!accepted.isCurrent){accepted?.forget();setState(_retire);return;}
+    setState((){
+      _request=null;_review=accepted;
+      _expiry=Timer.periodic(const Duration(milliseconds:250),(_)=>_changed());
+    });
+  }
+  Future<void> _submit({required bool check})async{
+    final review=_review;
+    if(!_current||review==null||_request!=null||
+      (check?(_outcome!=HomepagePublishOutcome.uncertain||!review.mayCheck):
+        (!_confirmed||_outcome!=null||!_runtime.directory.canConfirmHomepagePublication(_school,review)))){
+      return;
+    }
+    final request=CancelToken();setState((){_request=request;_confirmed=false;});
+    final outcome=check?await _runtime.directory.checkHomepagePublication(_school,review,cancel:request):
+      await _runtime.directory.confirmHomepagePublication(_school,review,confirmed:true,cancel:request);
+    if(!_scope||request.isCancelled||!identical(_request,request)||!identical(_review,review))return;
+    setState((){
+      _request=null;_outcome=outcome;
+      if(outcome!=HomepagePublishOutcome.uncertain||!review.mayCheck){
+        review.forget();_review=null;
+      }
+    });
+  }
+  List<Widget> _summary(List<PrivateHomepageBlock>? blocks)=>[
+    if(blocks==null)const Text('No stored snapshot at this exact review.')
+    else for(final row in blocks)
+      Card(child:Padding(padding:const EdgeInsets.all(12),child:Column(
+        crossAxisAlignment:CrossAxisAlignment.start,children:[
+          Text(_homepageKindLabel(row.kind)),Text(row.heading),
+          if(row.body case final body?)Text(body),
+          for(final entry in row.entries)...[Text(entry.question),Text(entry.answer)],
+        ]))),
+  ];
+  @override
+  Widget build(BuildContext context){
+    if(!_scope||!_current){
+      return ListView(padding:const EdgeInsets.all(16),children:[
+        const _Heading('Homepage publication review closed','No reviewed content or confirmation is available.'),
+        TextButton(onPressed:_close,child:const Text('Return to homepage snapshot preview')),
+      ]);
+    }
+    final review=_review,busy=_request!=null,outcome=_outcome;
+    return ListView(padding:const EdgeInsets.all(16),children:[
+      _Heading('Review exact homepage publication',_school.displayName),
+      const Text('Publish only the reviewed saved draft once, if the native service confirms independent publisher authority. This does not verify current public visibility, delivery or domains.'),
+      if(busy)const LinearProgressIndicator(semanticsLabel:'Checking exact homepage publication'),
+      if(review!=null&&outcome==null)...[
+        Text('Reviewed publication revision: ${review.revision}'),
+        const Text('Exact draft selected for publication'),..._summary(review.draft),
+        const Text('Current stored published snapshot'),..._summary(review.published),
+        CheckboxListTile(value:_confirmed,onChanged:busy?null:(value)=>setState(()=>_confirmed=value==true),
+          title:const Text('Confirm this exact saved homepage draft for publication once')),
+        FilledButton(onPressed:_confirmed&&!busy&&_runtime.directory.canConfirmHomepagePublication(_school,review)
+          ?()=>_submit(check:false):null,child:const Text('Publish exact reviewed homepage draft once')),
+      ],
+      if(outcome!=null)...[
+        Semantics(liveRegion:true,child:Text(switch(outcome){
+          HomepagePublishOutcome.recorded=>'Exact publication receipt and stored pointer readback matched. Public visibility was not verified.',
+          HomepagePublishOutcome.observed=>'Exact known publication receipt matched a current stored pointer. Public visibility was not verified.',
+          HomepagePublishOutcome.notSent=>'No publication request was sent. Return for fresh review.',
+          HomepagePublishOutcome.uncertain=>'Publication could not be confirmed. Do not repeat the request.',
+        })),
+        if(outcome==HomepagePublishOutcome.uncertain&&review?.mayCheck==true&&!busy)
+          OutlinedButton(onPressed:()=>_submit(check:true),child:const Text('Check known homepage publication receipt only')),
+      ],
+      TextButton(onPressed:_close,child:const Text('Return to homepage snapshot preview')),
+    ]);
+  }
 }

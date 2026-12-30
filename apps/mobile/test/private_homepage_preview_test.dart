@@ -60,10 +60,11 @@ void main(){
   int status=200;
   bool allowWrites=false,dropReceipt=false,pointUnavailable=false,lateWriteLoss=false,changedPublished=false;
   Object? receiptFault;
+  bool allowPublish=false;
   int baseRevision=3;
   Completer<void>? hold,started;
   setUp(()async{
-    allowWrites=false;dropReceipt=false;pointUnavailable=false;lateWriteLoss=false;changedPublished=false;receiptFault=null;baseRevision=3;
+    allowPublish=false;allowWrites=false;dropReceipt=false;pointUnavailable=false;lateWriteLoss=false;changedPublished=false;receiptFault=null;baseRevision=3;
     publisher=false;denied=false;duplicate=false;disabled=false;lateLoss=false;lateDisabled=false;rotate=false;
     wireFault=null;faultPath=null;raw=null;status=200;hold=null;started=null;clock=now;
     final auth=FakeAuth()..onRefresh=(_)=>issued('access-rotated',expires:600);
@@ -86,6 +87,15 @@ void main(){
       h.next(r);
     }));
     adapter=_PreviewAdapter((r)async{
+      if(r.method=='PUT'&&r.path=='$_path/publish'){
+        expect(allowPublish,isTrue);expect(r.queryParameters,isEmpty);
+        expect(r.followRedirects,isFalse);expect(r.headers['Cache-Control'],'no-store');
+        expect(r.data,{'expectedRevision':3,'snapshotId':_draftId});
+        raw={..._workspace(publisher:true,same:true),'revision':4,
+          if(changedPublished)'published':_snapshot(_publicId,[_admissions])};
+        if(lateWriteLoss){denied=true;}
+        return dropReceipt?(503,null):(200,receiptFault??{'revision':4,'snapshotId':_draftId});
+      }
       if(r.method=='PUT'){
         expect(allowWrites,isTrue);expect(r.path,_write);expect(r.queryParameters,isEmpty);
         expect(r.followRedirects,isFalse);expect(r.headers['Cache-Control'],'no-store');
@@ -493,5 +503,132 @@ void main(){
     await tester.pumpWidget(const SizedBox.shrink());
   });
   }
+
+  Future<HomepagePublicationReview> publication()async{
+    publisher=true;allowPublish=true;
+    return directory.openHomepagePublicationReview(_publisherSchool,cancel:CancelToken());
+  }
+  Future<HomepagePublishOutcome> publish(HomepagePublicationReview review,{bool confirmed=true})=>
+    directory.confirmHomepagePublication(_publisherSchool,review,confirmed:confirmed,cancel:CancelToken());
+  Future<HomepagePublishOutcome> checkPublication(HomepagePublicationReview review)=>
+    directory.checkHomepagePublication(_publisherSchool,review,cancel:CancelToken());
+  test('independent publisher reviews exact existing draft, confirms once and observes exact pointer',()async{
+    final review=await publication();
+    expect(review.revision,3);
+    expect(review.draft!.map((r)=>r.kind),[PrivateHomepageKind.faq,PrivateHomepageKind.about]);
+    expect(review.published!.single.kind,PrivateHomepageKind.admissions);
+    expect(await publish(review,confirmed:false),HomepagePublishOutcome.notSent);
+    expect(writes(),isEmpty);
+    expect(await publish(review),HomepagePublishOutcome.recorded);
+    expect(writes().single.path,'$_path/publish');
+    expect(writes().single.data,{'expectedRevision':3,'snapshotId':_draftId});
+    expect(gets(),3);
+    expect(await publish(review),HomepagePublishOutcome.notSent);
+    expect(writes(),hasLength(1));
+    review.forget();expect(review.draft,isNull);
+  });
+  test('publisher cannot review when native exact publication proof is unavailable',()async{
+    publisher=true;raw={..._workspace(publisher:true),'canPublish':false};
+    await expectLater(directory.openHomepagePublicationReview(_publisherSchool,cancel:CancelToken()),throwsA(anything));
+    expect(writes(),isEmpty);
+  });
+  for(final change in ['revision','grant','module','publish proof']){
+    test('fresh publication review no longer matches $change and does not send',()async{
+      final review=await publication();
+      if(change=='revision'){raw={..._workspace(publisher:true),'revision':4};}
+      else if(change=='grant'){denied=true;}
+      else if(change=='module'){disabled=true;}
+      else{raw={..._workspace(publisher:true),'canPublish':false};}
+      expect(await publish(review),HomepagePublishOutcome.notSent);
+      expect(writes(),isEmpty);
+    });
+  }
+  for(final loss in ['missing receipt','wrong receipt','changed pointer','late grant']){
+    test('publication $loss remains unconfirmed with no repeated request',()async{
+      final review=await publication();
+      if(loss=='missing receipt'){dropReceipt=true;}
+      else if(loss=='wrong receipt'){receiptFault={'revision':4,'snapshotId':_publicId};}
+      else if(loss=='changed pointer'){changedPublished=true;}
+      else{lateWriteLoss=true;}
+      expect(await publish(review),HomepagePublishOutcome.uncertain);
+      expect(review.mayCheck,isFalse);
+      expect(await checkPublication(review),HomepagePublishOutcome.uncertain);
+      expect(await publish(review),HomepagePublishOutcome.notSent);
+      expect(writes(),hasLength(1));
+    });
+  }
+  test('known exact publication receipt permits explicit current readback only',()async{
+    final review=await publication();pointUnavailable=true;
+    expect(await publish(review),HomepagePublishOutcome.uncertain);
+    expect(review.mayCheck,isTrue);
+    pointUnavailable=false;
+    final before=adapter.requests.length;
+    expect(await checkPublication(review),HomepagePublishOutcome.observed);
+    expect(adapter.requests.skip(before).every((r)=>r.method=='GET'),isTrue);
+    expect(await publish(review),HomepagePublishOutcome.notSent);
+    expect(writes(),hasLength(1));
+  });
+  test('relocking retires publisher review and cancels its pending read without publication',()async{
+    final review=await publication();
+    hold=Completer<void>();started=Completer<void>();
+    final pending=publish(review);
+    try{
+      await started!.future.timeout(const Duration(seconds:2));
+      session.suspendProtectedReads();
+      hold!.complete();
+      expect(await pending.timeout(const Duration(seconds:2)),HomepagePublishOutcome.notSent);
+      expect(review.draft,isNull);expect(review.published,isNull);
+      expect(await publish(review),HomepagePublishOutcome.notSent);
+      expect(writes(),isEmpty);
+    }finally{if(!hold!.isCompleted){hold!.complete();}}
+  });
+
+  testWidgets('independent homepage publisher sees exact review and confirms only once',(tester)async{
+    publisher=true;allowPublish=true;
+    await tester.pumpWidget(ProviderScope(overrides:[
+      workspaceProvider.overrideWithValue(WorkspaceRuntime(session,directory)),
+    ],child:const EduverseApp(initialLocation:'/workspace')));
+    await tester.pumpAndSettle();await tester.tap(find.text(_publisherSchool.displayName));await tester.pumpAndSettle();
+    Future<Finder> visible(Finder target)async{
+      if(target.hitTestable().evaluate().isEmpty){
+        await tester.scrollUntilVisible(target,140,scrollable:find.byType(Scrollable).first);
+        await tester.pump();
+      }
+      expect(target.hitTestable(),findsOneWidget);return target.hitTestable();
+    }
+    Future<void> shown(String text)async{
+      for(var attempt=0;attempt<100;attempt++){
+        await tester.runAsync(()async{await Future<void>.delayed(const Duration(milliseconds:10));});
+        await tester.pump(const Duration(milliseconds:20));
+        if(find.text(text).evaluate().isNotEmpty)break;
+      }
+      expect(find.text(text),findsOneWidget);
+    }
+    await tester.tap(await visible(find.text('Preview private homepage snapshots')));await tester.pumpAndSettle();
+    expect(find.text('Author exact private homepage draft'),findsNothing);
+    final open=await visible(find.text('Review exact homepage publication'));
+    await tester.runAsync(()async{await tester.tap(open);});
+    await shown('Reviewed publication revision: 3');
+    expect(find.text('Questions'),findsOneWidget);
+    final disabledSend=find.widgetWithText(FilledButton,'Publish exact reviewed homepage draft once');
+    await tester.scrollUntilVisible(disabledSend,140,scrollable:find.byType(Scrollable).first);
+    await tester.pump();
+    expect(disabledSend,findsOneWidget);
+    expect(tester.widget<FilledButton>(disabledSend).onPressed,isNull);
+    expect(writes(),isEmpty);
+    final confirmation=find.text('Confirm this exact saved homepage draft for publication once');
+    if(confirmation.hitTestable().evaluate().isEmpty){
+      await tester.scrollUntilVisible(confirmation,-140,scrollable:find.byType(Scrollable).first);
+      await tester.pump();
+    }
+    await tester.tap(await visible(confirmation));
+    await tester.pumpAndSettle();
+    final send=await visible(find.text('Publish exact reviewed homepage draft once'));
+    await tester.runAsync(()async{await tester.tap(send);});
+    await shown('Exact publication receipt and stored pointer readback matched. Public visibility was not verified.');
+    expect(writes().single.data,{'expectedRevision':3,'snapshotId':_draftId});
+    expect(find.text('Publish exact reviewed homepage draft once'),findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
 }

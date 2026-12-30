@@ -543,3 +543,262 @@ final class _HomepageAuthorReader {
     }
   }
 }
+
+ 
+// Independent publisher scope; the native exact canPublish proof includes
+// different actor, current public branding, current grant and snapshot.
+extension HomepagePublishReviewGrant on SchoolMembership {
+  bool get canReviewHomepagePublication=>permissions.contains(_homepagePublishGrant);
+}
+enum HomepagePublishOutcome { notSent, uncertain, recorded, observed }
+typedef _HomepagePublishPoint=({
+  int revision,_PrivateHomepageSnapshot? draft,_PrivateHomepageSnapshot? published,
+  bool canPublish,bool canWithdraw,bool author,
+});
+final _homepagePublishFences=Expando<_ReportTemplateVersionFence>();
+bool _sameHomepagePublishPoint(_HomepagePublishPoint a,_HomepagePublishPoint b)=>
+  a.revision==b.revision&&a.canPublish==b.canPublish&&a.canWithdraw==b.canWithdraw&&
+  a.author==b.author&&_sameHomepageSnapshot(a.draft,b.draft)&&
+  _sameHomepageSnapshot(a.published,b.published);
+
+final class HomepagePublicationReview {
+  HomepagePublicationReview._(this._directory,this._school,this._lease,this._fence);
+  final SchoolDirectory _directory;
+  SchoolMembership? _school;
+  AccessLease? _lease;
+  final _ReportTemplateVersionFence _fence;
+  _HomepagePublishPoint? _homepagePublishPoint;
+  int? _claim;
+  CancelToken? _operation;
+  void Function()? _cleanup,_detachLifetime;
+  bool _attempted=false,_busy=false,_finished=false,_contradiction=false,_receipt=false;
+  bool get isCurrent{
+    final lease=_lease;
+    if(lease==null||!_directory._session.isCurrentBearer(lease)){forget();}
+    return _school!=null&&_lease!=null;
+  }
+  int? get revision=>isCurrent?_homepagePublishPoint?.revision:null;
+  List<PrivateHomepageBlock>? get draft=>isCurrent?_homepagePublishPoint?.draft?.$2:null;
+  List<PrivateHomepageBlock>? get published=>isCurrent?_homepagePublishPoint?.published?.$2:null;
+  bool get mayCheck=>isCurrent&&_attempted&&!_busy&&!_finished&&!_contradiction&&_receipt;
+  void forget(){
+    _cleanup?.call();_cleanup=null;_detachLifetime?.call();_detachLifetime=null;
+    _school=null;_lease=null;_homepagePublishPoint=null;_claim=null;_receipt=false;
+    _operation?.cancel();_operation=null;
+  }
+  Future<T> _run<T>(CancelToken caller,Future<T> Function(CancelToken) run)async{
+    if(!isCurrent||caller.isCancelled||_operation!=null)throw _forbidden;
+    final request=_operation=CancelToken();
+    CancelToken? forward=request;
+    unawaited(caller.whenCancel.then<void>((_)=>forward?.cancel()));
+    try{
+      return await Future.any<T>([
+        run(request),request.whenCancel.then<T>((_)=>throw _signedOut),
+      ]).timeout(const Duration(seconds:30),onTimeout:(){request.cancel();throw _unavailable;});
+    }finally{
+      forward=null;
+      if(identical(_operation,request)){_operation=null;}
+    }
+  }
+}
+
+extension HomepagePublicationDirectory on SchoolDirectory{
+  _ReportTemplateVersionFence _homepagePublishFence(){
+    var fence=_homepagePublishFences[this];
+    if(fence==null||fence.generation!=_session.generation){
+      fence=_ReportTemplateVersionFence(_session.generation);
+      _homepagePublishFences[this]=fence;
+    }
+    return fence;
+  }
+  bool _homepagePublishCurrent(SchoolMembership school,HomepagePublicationReview review)=>
+    identical(review._directory,this)&&identical(review._school,school)&&review.isCurrent&&
+    school.canReviewHomepagePublication&&identical(review._fence,_homepagePublishFence());
+  bool canConfirmHomepagePublication(SchoolMembership school,HomepagePublicationReview review)=>
+    _homepagePublishCurrent(school,review)&&review._homepagePublishPoint?.canPublish==true&&
+    review._claim!=null&&review._fence.available(review._claim!)&&!review._attempted&&!review._busy&&!review._finished&&!review._contradiction;
+
+  Future<HomepagePublicationReview> openHomepagePublicationReview(SchoolMembership school,{required CancelToken cancel})async{
+    if(!school.canReviewHomepagePublication||cancel.isCancelled)throw _forbidden;
+    final lease=await _session.access();
+    if(!_session.isCurrentBearer(lease)||cancel.isCancelled)throw _signedOut;
+    final fence=_homepagePublishFence(),review=HomepagePublicationReview._(this,school,lease,fence);
+    try{
+      review._cleanup=_session.registerAccessCleanup(lease,review.forget);
+      HomepagePublicationReview? lifetime=review;
+      review._detachLifetime=()=>lifetime=null;
+      unawaited(cancel.whenCancel.then<void>((_)=>lifetime?.forget()));
+      final point=await review._run(cancel,(request)=>_HomepagePublishReader(this,school,lease,request).point());
+      if(cancel.isCancelled||!_homepagePublishCurrent(school,review)||!point.canPublish||
+          point.draft==null||point.revision>=_homepageMaxRevision){throw _forbidden;}
+      final claim=Object.hash(fence.salt,school.id,point.revision);
+      if(!fence.available(claim))throw _forbidden;
+      review._homepagePublishPoint=point;review._claim=claim;
+      return review;
+    }catch(_){review.forget();rethrow;}
+  }
+  Future<void> _observeHomepagePublication(SchoolMembership school,HomepagePublicationReview review,_HomepagePublishReader reader)async{
+    if(!_homepagePublishCurrent(school,review)||!review._receipt)throw _forbidden;
+    final before=review._homepagePublishPoint;
+    if(before==null||before.draft==null)throw _invalid;
+    final point=await reader.point();
+    if(!_homepagePublishCurrent(school,review))throw _signedOut;
+    if(point.revision!=before.revision+1||point.author!=before.author||point.canPublish||!point.canWithdraw||
+        !_sameHomepageSnapshot(before.draft,point.draft)||!_sameHomepageSnapshot(before.draft,point.published)){
+      review._contradiction=true;throw _invalid;
+    }
+  }
+  Future<HomepagePublishOutcome> confirmHomepagePublication(SchoolMembership school,HomepagePublicationReview review,
+    {required bool confirmed,required CancelToken cancel})async{
+    final before=review._homepagePublishPoint,lease=review._lease,claim=review._claim;
+    final draft=before?.draft;
+    if(!confirmed||cancel.isCancelled||before==null||lease==null||draft==null||claim==null||
+        !canConfirmHomepagePublication(school,review)){return HomepagePublishOutcome.notSent;}
+    review._busy=true;
+    try{
+      await review._run(cancel,(request)async{
+        final reader=_HomepagePublishReader(this,school,lease,request);
+        final fresh=await reader.point();
+        if(!_sameHomepagePublishPoint(before,fresh))throw _invalid;
+        final raw=await reader.read('${reader.path}/publish',1024,body:{
+          'expectedRevision':before.revision,'snapshotId':draft.$1,
+        },beforeSend:(){
+          reader.current();
+          if(!_homepagePublishCurrent(school,review)||review._attempted||!review._fence.claim(claim)){
+            throw _forbidden;
+          }
+          review._attempted=true;
+        });
+        final wire=_StaffCategoryWire(raw);
+        final row=wire._object(2,(key)=>switch(key){
+          'revision'=>wire._revision(),'snapshotId'=>wire._string(),_=>throw _invalid,
+        });
+        wire._end();
+        if(row['revision']!=before.revision+1||_comparisonId(row['snapshotId'])!=draft.$1){throw _invalid;}
+        if(!_homepagePublishCurrent(school,review))throw _signedOut;
+        review._receipt=true;
+        await _observeHomepagePublication(school,review,reader);
+      });
+      if(cancel.isCancelled||!_homepagePublishCurrent(school,review)||review._contradiction)return HomepagePublishOutcome.uncertain;
+      review._finished=true;return HomepagePublishOutcome.recorded;
+    }on DirectoryFailure catch(error){
+      if(!review._attempted||error.kind==DirectoryFailureKind.forbidden||error.kind==DirectoryFailureKind.signInRequired){
+        review.forget();
+      }else if(error.kind!=DirectoryFailureKind.unavailable){review._contradiction=true;}
+      return review._attempted?HomepagePublishOutcome.uncertain:HomepagePublishOutcome.notSent;
+    }catch(_){
+      if(!review._attempted){review.forget();}else{review._contradiction=true;}
+      return review._attempted?HomepagePublishOutcome.uncertain:HomepagePublishOutcome.notSent;
+    }
+    finally{review._busy=false;}
+  }
+  Future<HomepagePublishOutcome> checkHomepagePublication(SchoolMembership school,HomepagePublicationReview review,
+    {required CancelToken cancel})async{
+    final lease=review._lease;
+    if(lease==null||cancel.isCancelled||!review.mayCheck||!_homepagePublishCurrent(school,review)){
+      return HomepagePublishOutcome.uncertain;
+    }
+    review._busy=true;
+    try{
+      await review._run(cancel,(request)=>_observeHomepagePublication(school,review,
+        _HomepagePublishReader(this,school,lease,request)));
+      if(cancel.isCancelled||!_homepagePublishCurrent(school,review)||review._contradiction)return HomepagePublishOutcome.uncertain;
+      review._finished=true;return HomepagePublishOutcome.observed;
+    }on DirectoryFailure catch(error){
+      if(error.kind==DirectoryFailureKind.forbidden||error.kind==DirectoryFailureKind.signInRequired){
+        review.forget();
+      }else if(error.kind!=DirectoryFailureKind.unavailable){review._contradiction=true;}
+      return HomepagePublishOutcome.uncertain;
+    }catch(_){review._contradiction=true;return HomepagePublishOutcome.uncertain;}
+    finally{review._busy=false;}
+  }
+}
+final class _HomepagePublishReader {
+  _HomepagePublishReader(this.directory,this.school,this.lease,this.request);
+  final SchoolDirectory directory;
+  final SchoolMembership school;
+  final AccessLease lease;
+  final CancelToken request;
+  String get path=>'/api/v1/schools/${_comparisonId(school.id)}/website/homepage';
+  void current(){
+    if(request.isCancelled||!directory._session.isCurrentBearer(lease)||!school.canReviewHomepagePublication){
+      throw _signedOut;
+    }
+  }
+  Future<bool> _member()async{
+    current();
+    final rows=await directory._readMemberships(cancel:request,retryUnauthorized:false,
+      requireCompleteResponse:true,exactPrivateJson:true);
+    current();
+    final exact=rows.where((r)=>r.id==school.id);
+    if(rows.map((r)=>r.id).toSet().length!=rows.length||exact.length!=1||
+        exact.single.slug.value!=school.slug.value||exact.single.displayName!=school.displayName||
+        !exact.single.canReviewHomepagePublication){throw _forbidden;}
+    return exact.single.permissions.contains(_homepageDraftGrant);
+  }
+  Future<void> _capability()async{
+    final wire=_StaffCategoryWire(await read('$path/capabilities',512));
+    final row=wire._object(1,(key)=>key=='enabled'?wire._boolean():throw _invalid);
+    wire._end();if(row['enabled']!=true)throw _forbidden;
+  }
+  Future<_HomepagePublishPoint> point()async{
+    final author=await _member();
+    await _capability();
+    final wire=_StaffCategoryWire(await read(path,_privateHomepageLimit));
+    final row=wire._object(6,(key)=>switch(key){
+      'revision'=>wire._revision(),'draft'||'published'=>wire._privateHomepageSnapshot(),
+      'canDraft'||'canPublish'||'canWithdraw'=>wire._boolean(),_=>throw _invalid,
+    });
+    wire._end();
+    final revision=row['revision'] as int;
+    final draftValue=row['draft'],publishedValue=row['published'];
+    final draft=identical(draftValue,_noHomepageSnapshot)?null:draftValue as _PrivateHomepageSnapshot;
+    final published=identical(publishedValue,_noHomepageSnapshot)?null:publishedValue as _PrivateHomepageSnapshot;
+    final same=draft!=null&&published!=null&&draft.$1==published.$1;
+    if(row['canDraft']!=author)throw _invalid;
+    if((revision==0)!=(draft==null)||(published!=null&&(draft==null||published.$2.isEmpty))||
+        (draft!=null&&published!=null&&same&&!_samePrivateHomepageBlocks(draft.$2,published.$2))||
+        row['canWithdraw']!=(published!=null)||
+        (row['canPublish']==true&&(draft==null||draft.$2.isEmpty||same))){
+      throw _invalid;
+    }
+    await _capability();
+    if(await _member()!=author)throw _forbidden;
+    current();
+    return (revision:revision,draft:draft,published:published,canPublish:row['canPublish'] as bool,
+      canWithdraw:row['canWithdraw'] as bool,author:author);
+  }
+  Future<String> read(String exactPath,int bound,{Map<String,Object?>? body,void Function()? beforeSend})async{
+    ResponseBody? remaining;
+    try{
+      current();
+      if(body!=null){
+        if(exactPath!='$path/publish'||beforeSend==null)throw _invalid;
+        beforeSend();
+      }else if(exactPath!=path&&exactPath!='$path/capabilities'){
+        throw _invalid;
+      }
+      final reply=await directory._dio.request<ResponseBody>(exactPath,data:body,cancelToken:request,
+        options:Options(method:body==null?'GET':'PUT',responseType:ResponseType.stream,
+          followRedirects:false,receiveDataWhenStatusError:false,validateStatus:(code)=>code==200,
+          contentType:body==null?null:Headers.jsonContentType,
+          headers:{'Authorization':'Bearer ${lease.token}','Accept':'application/json','Cache-Control':'no-store'}));
+      remaining=reply.data;current();
+      final received=remaining,envelope=_privateHomepageEnvelope(reply.headers,bound);
+      if(received==null||reply.statusCode!=200)throw _invalid;
+      remaining=null;
+      final raw=await readBoundedUtf8Body(received.stream,maxBytes:bound,ensureCurrent:current,
+        abort:request.cancel,cancellation:request.whenCancel);
+      if(envelope.identity&&envelope.length!=null&&utf8.encode(raw).length!=envelope.length)throw _invalid;
+      current();return raw;
+    }on DioException catch(error){
+      current();
+      throw switch(error.response?.statusCode){401=>_signedOut,403||404=>_forbidden,_=>_unavailable};
+    }finally{
+      if(remaining case final body?){
+        if(!request.isCancelled)request.cancel();
+        unawaited(_detachClassNoticeCreationBody(body));
+      }
+    }
+  }
+}
