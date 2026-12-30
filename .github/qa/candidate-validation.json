@@ -1,9 +1,9 @@
 {
   "version": 1,
   "lane": "flutter",
-  "base": "22b2f6104c2f8fb102cf680f451a804b3c88afd1",
-  "candidate": "966eef884727e9c4dd7babfe0dfb239950cb6c1e",
-  "tree": "ad5d06899f01a31404154dc6f0f6a21ceb3ac372",
+  "base": "96183bde3c5694c505dfc6f9582a897f875e6418",
+  "candidate": "f4fedbceab00003ef7333b8b83e32390cb87ba75",
+  "tree": "acb00b710fc906cdc21ab01801283b3b3ecf7f56",
   "paths": [
     "apps/mobile/lib/features/schools/presentation/public_admission_forms_screen.dart",
     "apps/mobile/lib/features/workspace/data/staff_leave_category_labels.dart",
