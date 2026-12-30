@@ -34,10 +34,10 @@ export default async function PublicAdmissionCatalogue({ params, searchParams }:
   const { canSwitch, englishOverride, copy } = publicHomepageLanguage(school.locale, query.language);
   const home = '/schools/' + school.slug;
   const catalogue = home + '/admission-forms';
-  const href = (cursor?: string) => {
+  const href = (cursor?: string, useEnglish = englishOverride) => {
     const params = new URLSearchParams();
     if (cursor) params.set('after', cursor);
-    if (englishOverride) params.set('language', 'en');
+    if (useEnglish) params.set('language', 'en');
     return catalogue + (params.size ? '?' + params : '');
   };
   const authoredLang = canSwitch ? '' : undefined;
@@ -48,6 +48,10 @@ export default async function PublicAdmissionCatalogue({ params, searchParams }:
 
   return <main id="content" tabIndex={-1} className="page-shell" lang={copy.lang}>
     <p><a href={home + (englishOverride ? '?language=en' : '')}>{copy.backHome}</a></p>
+    {canSwitch && <nav className="workspace-tools" aria-label={copy.languageOptions}>
+      <a className="text-link" href={href(after.data, false)} lang="hi" aria-current={copy.lang === 'hi' ? 'true' : undefined}>हिन्दी</a>
+      <a className="text-link" href={href(after.data, true)} lang="en" aria-current={copy.lang === 'en' ? 'true' : undefined}>English</a>
+    </nav>}
     <h1>{copy.catalogueTitle}</h1>
     <p lang={authoredLang}>{school.displayName}</p>
     {page !== null && <Suspense fallback={null}>

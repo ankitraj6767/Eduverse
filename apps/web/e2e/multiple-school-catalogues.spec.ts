@@ -148,6 +148,28 @@ test('Hindi homepage visitors can switch locale without changing school routes o
     await expect(shell).toHaveAttribute('lang','hi');
     await page.goto(river+'?language=en&language=en');
     await expect(shell).toHaveAttribute('lang','hi');
+
+    const cursorPage = river+'/admission-forms?after=new-intake';
+    await page.goto(cursorPage+'&preview=unused');
+    await expect(page.getByRole('heading',{level:1})).toHaveText('प्रकाशित प्रवेश फ़ॉर्म');
+    await expect(hindi).toHaveAttribute('href',cursorPage);
+    await expect(hindi).toHaveAttribute('aria-current','true');
+    await expect(english).toHaveAttribute('href',cursorPage+'&language=en');
+    await expect(english).toHaveAttribute('lang','en');
+    await english.click();
+    await expect(page).toHaveURL(cursorPage+'&language=en');
+    await expect(shell).toHaveAttribute('lang','en');
+    await expect(page.getByRole('heading',{level:1})).toHaveText('Published admission forms');
+    await expect(english).toHaveAttribute('aria-current','true');
+    await expect(page.getByRole('link',{name:'First page of published forms',exact:true})).toHaveAttribute('href',river+'/admission-forms?language=en');
+    await hindi.click();
+    await expect(page).toHaveURL(cursorPage);
+    await expect(shell).toHaveAttribute('lang','hi');
+    await expect(hindi).toHaveAttribute('aria-current','true');
+    await page.goto(sky+'/admission-forms?language=en');
+    await expect(page.getByRole('heading',{level:1})).toHaveText('Published admission forms');
+    await expect(english).toHaveCount(0);
+    await expect(hindi).toHaveCount(0);
     await page.goto(sky+'?language=en');
     await expect(shell).toHaveAttribute('lang','en');
     await expect(english).toHaveCount(0);

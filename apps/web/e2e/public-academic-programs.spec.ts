@@ -24,6 +24,23 @@ test('anonymous published programs keep authored text and locale scoped to the e
     await expect(page.getByRole('heading',{level:3})).toHaveText(['First authored program','Second authored program']);
     await expect(page.getByText('Fictional **plain** description https://school.example.test/program',{exact:true})).toBeVisible();
     await expect(page.locator('a[href^="http"]')).toHaveCount(0);
+    const switchEnglish = page.getByRole('link',{name:'English',exact:true});
+    const switchHindi = page.getByRole('link',{name:'हिन्दी',exact:true});
+    await expect(switchHindi).toHaveAttribute('aria-current','true');
+    await expect(switchHindi).toHaveAttribute('lang','hi');
+    await expect(switchEnglish).toHaveAttribute('href',path(hindi)+'?language=en');
+    await expect(switchEnglish).toHaveAttribute('lang','en');
+    await switchEnglish.click();
+    await expect(page).toHaveURL(path(hindi)+'?language=en');
+    await expect(page.locator('main')).toHaveAttribute('lang','en');
+    await expect(switchEnglish).toHaveAttribute('aria-current','true');
+    await expect(page.getByRole('heading',{level:1})).toHaveText('River Learning');
+    await expect(page.getByRole('heading',{level:1})).toHaveAttribute('lang','');
+    await expect(page.getByRole('heading',{level:2})).toHaveText(['Learning first','Program choices']);
+    await expect(switchHindi).toHaveAttribute('href',path(hindi));
+    await switchHindi.click();
+    await expect(page).toHaveURL(path(hindi));
+    await expect(page.locator('main')).toHaveAttribute('lang','hi');
 
     await page.goto(hindi+'/admission-forms?language=en');
     await expect(page.getByRole('heading',{level:1})).toHaveText('Published admission forms');
@@ -45,6 +62,8 @@ test('anonymous published programs keep authored text and locale scoped to the e
     await expect(englishLink).toHaveAttribute('href',path(english));
     await englishLink.click();
     await expect(page.getByRole('heading',{level:1})).toHaveText('Sky Learning');
+    await expect(switchEnglish).toHaveCount(0);
+    await expect(switchHindi).toHaveCount(0);
     await expect(page.getByRole('heading',{name:'River Learning Revised',exact:true})).toHaveCount(0);
     await expect(page.getByRole('link',{name:'Back to school home',exact:true})).toHaveAttribute('href',english);
     const calls = (await (await request.get(fixture)).json()) as {slug:string;query:string;credential:boolean}[];

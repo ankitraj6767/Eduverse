@@ -39,6 +39,10 @@ test('assigned teacher reviews exact draft edits, publishes without notification
   await page.getByRole('link',{name:'Open announcements for Write Class section A, Fixture Year'}).click();
   const create=page.getByRole('form',{name:'Create announcement draft'});
   await expect(create.getByText('Write Class · Section A · Fixture Year',{exact:false})).toBeVisible();
+  await expect(create.getByLabel('Announcement title')).toHaveAccessibleDescription('Maximum 160 characters.');
+  await expect(create.getByLabel('Announcement title')).toHaveAttribute('maxlength','160');
+  await expect(create.getByLabel('Announcement text')).toHaveAccessibleDescription('Maximum 8,000 characters. Use plain text.');
+  await expect(create.getByLabel('Announcement text')).toHaveAttribute('maxlength','8000');
   await create.getByLabel('Announcement title').fill('Fictional class update');
   await create.getByLabel('Announcement text').fill('<em>Plain class text</em>\nSecond line.');
   await create.getByRole('button',{name:'Save private announcement draft'}).click();
@@ -70,6 +74,10 @@ test('assigned teacher reviews exact draft edits, publishes without notification
   const draftText=page.getByLabel('Draft text');
   await expect(draftTitle).toBeEditable();
   await expect(draftText).toBeEditable();
+  await expect(draftTitle).toHaveAccessibleDescription('Maximum 160 characters.');
+  await expect(draftTitle).toHaveAttribute('maxlength','160');
+  await expect(draftText).toHaveAccessibleDescription('Maximum 8,000 characters. Use plain text.');
+  await expect(draftText).toHaveAttribute('maxlength','8000');
   await draftTitle.fill('Fictional class update revised');
   await draftText.fill('Text after revision.');
   await expect(publish).toHaveCount(0);

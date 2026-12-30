@@ -2,6 +2,7 @@ import type {Metadata} from 'next';
 import {notFound} from 'next/navigation';
 import {customPublicPagesEnabled,publicPageScope,readPublishedPage} from '../../../../../lib/custom-public-page-api';
 import {CustomPublicPageRenderer} from '../../../../../lib/custom-public-page-renderer';
+import {customPageLinkPath} from '../../../../../lib/custom-public-page-contracts';
 
 // No discovery, indexing, static pre-generation, canonical redirect or
 // fallback to a homepage, draft, earlier publication, or another school.
@@ -16,5 +17,7 @@ export default async function PublicCustomPage({params,searchParams}:{
   if(!scope.success)notFound();
   const published=await readPublishedPage(scope.data);
   if(!published||!customPublicPagesEnabled())notFound();
-  return <main><CustomPublicPageRenderer verifiedSchoolSlug={scope.data.slug} document={published}/></main>;
+  const home=customPageLinkPath(scope.data.slug,'HOME');
+  if(!home)notFound();
+  return <main><nav aria-label="School website"><a href={home}>Return to school website</a></nav><CustomPublicPageRenderer verifiedSchoolSlug={scope.data.slug} document={published}/></main>;
 }

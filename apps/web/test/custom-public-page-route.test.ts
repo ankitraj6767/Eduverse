@@ -48,7 +48,8 @@ function fixture(){
   const renderer=compile('../lib/custom-public-page-renderer.tsx',{'./custom-public-page-contracts.ts':model},env,fetcher) as typeof import('../lib/custom-public-page-renderer');
   const page=compile('../app/schools/[slug]/pages/[pageKey]/page.tsx',{
     'next/navigation':{notFound:()=>{throw missing;}},
-    '../../../../../lib/custom-public-page-api':api,'../../../../../lib/custom-public-page-renderer':renderer
+    '../../../../../lib/custom-public-page-api':api,'../../../../../lib/custom-public-page-renderer':renderer,
+    '../../../../../lib/custom-public-page-contracts':model
   },env,fetcher) as typeof import('../app/schools/[slug]/pages/[pageKey]/page');
   return {api,page,calls,flag:(value:string)=>{env.EDUVERSE_CUSTOM_PUBLIC_PAGES_PUBLIC_ENABLED=value;},
     disableOnRead:()=>{disableOnRead=true;},override:(f:(scope:typeof cedar)=>Response)=>{override=f;},

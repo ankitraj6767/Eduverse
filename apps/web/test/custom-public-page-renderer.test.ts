@@ -92,3 +92,56 @@ test('closed typed shapes, content bounds, ordering, uniqueness, wrong version a
     assert.equal(render(bad),'','case '+index);
   }
 });
+
+test('verified public custom page has an exact school return link independent of document blocks',async()=>{
+  const compile=(relative:string,deps:Record<string,unknown>)=>{
+    const f=new URL(relative,import.meta.url);
+    const {outputText,diagnostics}=ts.transpileModule(readFileSync(f,'utf8'),{fileName:f.pathname,reportDiagnostics:true,
+      compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,target:ts.ScriptTarget.ES2022,esModuleInterop:true,ignoreDeprecations:'6.0'}});
+    assert.deepEqual(diagnostics,[]);const m={exports:{}};
+    compileFunction(outputText,['require','module','exports'],{filename:f.pathname})((name:string)=>{
+      if(name in deps)return deps[name];if(!name.startsWith('.'))return external(name);assert.fail('Unexpected dependency '+name);
+    },m,m.exports);
+    return m.exports;
+  };
+  const api=compile('../lib/custom-public-page-api.ts',{
+    'server-only':{},'./custom-public-page-contracts.ts':model,
+    './custom-page-private-wire.ts':{readPrivatePageJson:()=>assert.fail('No network in route test')},
+  }) as typeof import('../lib/custom-public-page-api');
+  const unavailable=new Error('Synthetic unavailable');
+  const contentOnly={schemaVersion:1,title:'Synthetic school information',blocks:[{kind:'TEXT',heading:'Welcome',body:'Learning and discovery'}]};
+  const fixture=(slug='cedar-school',direction:'valid'|'missing'|'mismatch'|'version'|'withdrawn'|'off'='valid',pageKey='school-information',query:Record<string,string>={})=>{
+    let enabled=direction!=='off';const calls:unknown[]=[];
+    const route=compile('../app/schools/[slug]/pages/[pageKey]/page.tsx',{
+      'next/navigation':{notFound:()=>{throw unavailable;}},
+      '../../../../../lib/custom-public-page-api':{publicPageScope:api.publicPageScope,customPublicPagesEnabled:()=>enabled,
+        readPublishedPage:async(scope:Parameters<typeof api.verifyPublishedPage>[1])=>{
+          calls.push(scope);
+          if(direction==='missing')return null;
+          if(direction==='withdrawn')enabled=false;
+          try{return api.verifyPublishedPage({...contentOnly,slug:direction==='mismatch'?'other-school':slug,pageKey,
+            schemaVersion:direction==='version'?2:1},scope);}catch{return null;}
+        }},
+      '../../../../../lib/custom-public-page-renderer':{CustomPublicPageRenderer},
+      '../../../../../lib/custom-public-page-contracts':model,
+    }) as typeof import('../app/schools/[slug]/pages/[pageKey]/page');
+    return {calls,render:async()=>renderToStaticMarkup(await route.default({
+      params:Promise.resolve({slug,pageKey}),searchParams:Promise.resolve(query)}))};
+  };
+  for(const slug of ['cedar-school','willow-school']){
+    const f=fixture(slug);const html=await f.render();
+    assert.match(html,new RegExp('<nav aria-label="School website"><a href="/schools/'+slug+'">Return to school website</a></nav>'));
+    assert.match(html,/<h1>Synthetic school information<\/h1>/);
+    assert.deepEqual(f.calls,[{slug,pageKey:'school-information'}]);
+    assert.doesNotMatch(html,new RegExp('/schools/'+(slug==='cedar-school'?'willow-school':'cedar-school')));
+  }
+  for(const state of ['missing','mismatch','version','withdrawn','off'] as const){
+    const f=fixture('cedar-school',state);await assert.rejects(f.render(),unavailable);
+    assert.equal(f.calls.length,state==='off'?0:1);
+  }
+  for(const f of [fixture('../willow'),fixture('cedar-school','valid','home'),fixture('cedar-school','valid','school-information',{page:'other'})]){
+    await assert.rejects(f.render(),unavailable);assert.deepEqual(f.calls,[]);
+  }
+  // Shared renderer remains the private-preview presentation, without route chrome.
+  assert.doesNotMatch(render(contentOnly),/Return to school website|<nav|<a\b/);
+});

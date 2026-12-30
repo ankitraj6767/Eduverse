@@ -1,6 +1,6 @@
 'use client';
 import Link from 'next/link';
-import {useActionState,useState,useSyncExternalStore} from 'react';
+import {useActionState,useId,useState,useSyncExternalStore} from 'react';
 import {scopedAnnouncementPath,type AnnouncementScope,type StaffAnnouncement} from '../../../../lib/staff-announcement-contracts';
 import styles from '../homework/homework.module.css';
 import {makeAnnouncementDraft,reviewAnnouncementPublication,reviseAnnouncementDraft,type AnnouncementSave} from './actions';
@@ -9,6 +9,8 @@ const idle:AnnouncementSave={kind:'idle'};
 const subscribe=()=>()=>{};
 const hydrated=()=>true;
 const server=()=>false;
+const titleLimit='Maximum 160 characters.';
+const bodyLimit='Maximum 8,000 characters. Use plain text.';
 function Result({state,url,reloadLabel='Reload current announcement (discards unsaved text)'}:{
   state:AnnouncementSave;url:string;reloadLabel?:string;
 }){
@@ -18,13 +20,16 @@ function Result({state,url,reloadLabel='Reload current announcement (discards un
   </>;
 }
 export function AnnouncementDraft({scope,audience,listAfter}:{scope:AnnouncementScope;audience:string;listAfter?:string}){
+  const hintId=useId();
   const [state,send,busy]=useActionState<AnnouncementSave,FormData>((_prior,form)=>makeAnnouncementDraft(scope,form),idle);
   return <form action={send} onReset={(e)=>e.preventDefault()} className={styles.form} aria-label="Create announcement draft">
     <p><strong>Exact audience:</strong> {audience}</p>
     <p className="hint">Do not include private learner information. Drafts do not send emails, SMS or push notifications.</p>
     <fieldset className={styles.form} disabled={busy||state.kind==='stale'||state.kind==='success'}>
-      <label>Announcement title<input name="title" maxLength={160} required/></label>
-      <label>Announcement text<textarea name="body" maxLength={8000} required/></label>
+      <label>Announcement title<input name="title" maxLength={160} required aria-describedby={hintId+'-title'}/></label>
+      <p className="hint" id={hintId+'-title'}>{titleLimit}</p>
+      <label>Announcement text<textarea name="body" maxLength={8000} required aria-describedby={hintId+'-body'}/></label>
+      <p className="hint" id={hintId+'-body'}>{bodyLimit}</p>
       <div><button type="submit" className="button primary">{busy?'Saving draft…':'Save private announcement draft'}</button></div>
     </fieldset>
     <Result state={state} url={scopedAnnouncementPath(scope,undefined,listAfter)}
@@ -35,6 +40,7 @@ export function AnnouncementDraft({scope,audience,listAfter}:{scope:Announcement
 export function EditAnnouncementDraft({scope,announcement,editUrl,savedUrl}:{
   scope:AnnouncementScope;announcement:StaffAnnouncement;editUrl:string;savedUrl:string;
 }){
+  const hintId=useId();
   const ready=useSyncExternalStore(subscribe,hydrated,server);
   const [draft,setDraft]=useState<{title:string;body:string;revision:number}>();
   const [state,send,busy]=useActionState<AnnouncementSave,FormData>(async(_prior,form)=>{
@@ -54,9 +60,11 @@ export function EditAnnouncementDraft({scope,announcement,editUrl,savedUrl}:{
       <p className="hint">The audience cannot be changed here. Publication can only be reviewed from the saved draft.</p>
       <input type="hidden" name="expectedRevision" value={display.revision}/>
       <label>Draft title<input name="title" maxLength={160} value={display.title} required readOnly={!!locked}
-        onChange={(e)=>edit('title',e.target.value)}/></label>
+        aria-describedby={hintId+'-title'} onChange={(e)=>edit('title',e.target.value)}/></label>
+      <p className="hint" id={hintId+'-title'}>{titleLimit}</p>
       <label>Draft text<textarea name="body" maxLength={8000} value={display.body} required readOnly={!!locked}
-        onChange={(e)=>edit('body',e.target.value)}/></label>
+        aria-describedby={hintId+'-body'} onChange={(e)=>edit('body',e.target.value)}/></label>
+      <p className="hint" id={hintId+'-body'}>{bodyLimit}</p>
       <div><button type="submit" className="button secondary" disabled={!changed||!!locked}>{busy?'Saving…':'Save announcement text'}</button></div>
       {old&&state.kind!=='stale'&&<Result state={{kind:'stale',message:'The exact draft changed while you were editing. Copy your unsaved text.'}} url={editUrl}/>}
       <Result state={state} url={editUrl}/>

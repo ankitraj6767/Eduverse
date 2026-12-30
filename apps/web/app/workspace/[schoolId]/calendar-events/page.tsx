@@ -62,26 +62,28 @@ export default async function SchoolCalendarEvents({ params, searchParams }: {
     : calendarEventUrl(school.id, { ...view, after });
   const from = calendarDay.safeParse(query.from);
   const to = calendarDay.safeParse(query.to);
+  const dateError = !parsed.success && !monthRequested ? 'calendar-date-error' : undefined;
+  const monthError = monthRequested && !parsed.success ? 'calendar-month-error' : undefined;
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="School calendar" title="School calendar events">
     <p className="lead">View school events and closures by school-local date. A closure affects only its academic year, audience, and listed dates. Existing records stay unchanged.</p>
     {canManage && <p><Link className="button" href={base + '/new'} prefetch={false}>Create a calendar draft</Link></p>}
     <section className={'panel ' + styles.panel} aria-labelledby="calendar-filter-heading">
       <h2 id="calendar-filter-heading">Date window</h2>
-      <form className={styles.form + ' ' + styles.filters} action={base} method="get" aria-label="Filter calendar dates">
-        <label>From<input type="date" name="from" defaultValue={from.success ? from.data : view.from} min="1900-01-01" max="9999-12-31" required /></label>
-        <label>To<input type="date" name="to" defaultValue={to.success ? to.data : view.to} min="1900-01-01" max="9999-12-31" required /></label>
+      <form className={styles.form + ' ' + styles.filters} action={base} method="get" aria-label="Filter calendar dates" aria-describedby={dateError}>
+        <label>From<input type="date" name="from" aria-describedby={dateError} defaultValue={from.success ? from.data : view.from} min="1900-01-01" max="9999-12-31" required /></label>
+        <label>To<input type="date" name="to" aria-describedby={dateError} defaultValue={to.success ? to.data : view.to} min="1900-01-01" max="9999-12-31" required /></label>
         <button className="button secondary" type="submit">Filter dates</button>
       </form>
-      {!parsed.success && !monthRequested && <p role="alert" className="alert">Enter a valid start and end date that are no more than 366 days apart, with the start first.</p>}
+      {dateError && <p id={dateError} role="alert" className="alert">Enter a valid start and end date that are no more than 366 days apart, with the start first.</p>}
     </section>
     <section className={'panel ' + styles.panel} aria-labelledby="calendar-month-heading">
       <h2 id="calendar-month-heading">Monthly agenda</h2>
-      <form className={styles.form + ' ' + styles.filters} action={base} method="get" aria-label="Select calendar month">
-        <label>Month<input type="month" name="month" defaultValue={month?.month ?? view.from.slice(0, 7)}
+      <form className={styles.form + ' ' + styles.filters} action={base} method="get" aria-label="Select calendar month" aria-describedby={monthError}>
+        <label>Month<input type="month" name="month" aria-describedby={monthError} defaultValue={month?.month ?? view.from.slice(0, 7)}
           min="1900-01" max="9999-12" required /></label>
         <button className="button secondary" type="submit">Show month</button>
       </form>
-      {monthRequested && !parsed.success && <p role="alert" className="alert">Choose a valid calendar month on its own; changing month starts on its first page.</p>}
+      {monthError && <p id={monthError} role="alert" className="alert">Choose a valid calendar month on its own; changing month starts on its first page.</p>}
       {month && parsed.success && <>
         <p className="hint"><time dateTime={month.from}>{month.from}</time> to <time dateTime={month.to}>{month.to}</time> · School local dates</p>
         <nav className="pagination" aria-label="Adjacent calendar months">

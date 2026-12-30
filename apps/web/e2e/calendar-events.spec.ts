@@ -18,6 +18,11 @@ test('calendar manager explicitly publishes, withdraws and cancels a school-wide
   await filter.getByLabel('To').fill(date);
   await filter.getByRole('button', { name: 'Filter dates' }).click();
   await expect(page.getByText('Enter a valid start and end date', { exact: false })).toBeVisible();
+  const dateError = 'Enter a valid start and end date that are no more than 366 days apart, with the start first.';
+  await expect(filter).toHaveAccessibleDescription(dateError);
+  await expect(filter.getByLabel('From')).toHaveAccessibleDescription(dateError);
+  await expect(filter.getByLabel('To')).toHaveAccessibleDescription(dateError);
+  await expect(page.getByRole('form', { name: 'Select calendar month' })).not.toHaveAttribute('aria-describedby', /.*/);
   await page.getByRole('link', { name: 'Create a calendar draft' }).click();
   await page.getByRole('link', { name: 'Choose calendar year 2025–26' }).click();
   const form = page.getByRole('form', { name: 'New calendar draft' });
@@ -103,12 +108,19 @@ test('staff month navigation uses the existing read scope and clears cursors acr
   await page.goto(maple + '?month=2025-11&from=2025-11-05&to=2025-11-05');
   const invalidMonthAlert = page.getByRole('main').getByRole('alert');
   await expect(invalidMonthAlert).toBeVisible();
-  await expect(invalidMonthAlert).toHaveText('Choose a valid calendar month on its own; changing month starts on its first page.');
+  const monthError = 'Choose a valid calendar month on its own; changing month starts on its first page.';
+  await expect(invalidMonthAlert).toHaveText(monthError);
+  const monthForm = page.getByRole('form', { name: 'Select calendar month' });
+  await expect(monthForm).toHaveAccessibleDescription(monthError);
+  await expect(monthForm.getByLabel('Month')).toHaveAccessibleDescription(monthError);
+  await expect(page.getByRole('form', { name: 'Filter calendar dates' })).not.toHaveAttribute('aria-describedby', /.*/);
   await expect(page.getByRole('heading', { name: 'Fixture read-only event' })).toHaveCount(0);
 
   const cursor = 'cc4a9913-00c8-4eb4-9800-d72258d39ea7';
   await page.goto(maple + '?month=2025-11&after=' + cursor);
   await expect(page.getByRole('heading', { name: 'Calendar records for 2025-11' })).toBeVisible();
+  await expect(monthForm).not.toHaveAttribute('aria-describedby', /.*/);
+  await expect(monthForm.getByLabel('Month')).not.toHaveAttribute('aria-describedby', /.*/);
   await expect(page.getByText('2025-11-01 to 2025-11-30 · School local dates')).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Fixture read-only event' })).toHaveCount(0);
   await expect(page.getByRole('link', { name: 'First page' })).toHaveAttribute('href', maple + '?month=2025-11');

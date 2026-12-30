@@ -24,6 +24,10 @@ export default async function AcademicProgramsPage({params,searchParams}:{
   const authoredLang = canSwitch ? '' : undefined;
   return <main id="content" tabIndex={-1} className="page-shell" lang={copy.lang} style={schoolBrandStyle(brand.brandColor)}>
     <p><a href={home}>{copy.backHome}</a></p>
+    {canSwitch && <nav className="workspace-tools" aria-label={copy.languageOptions}>
+      <a className="text-link" href={'/schools/' + slug.data + '/academic-programs'} lang="hi" aria-current={copy.lang === 'hi' ? 'true' : undefined}>हिन्दी</a>
+      <a className="text-link" href={'/schools/' + slug.data + '/academic-programs?language=en'} lang="en" aria-current={copy.lang === 'en' ? 'true' : undefined}>English</a>
+    </nav>}
     <p className="eyebrow">{copy.programs}</p>
     <p lang={authoredLang}>{brand.displayName}</p>
     <h1 lang={authoredLang}>{programs.title}</h1>
