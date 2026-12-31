@@ -56,6 +56,10 @@ class SchoolCanteen {
         body.exact("code","label");
         return created(service.createCategory(SchoolDirectory.subject(jwt),school,body.code(),body.label()));
     }
+    @GetMapping(CAT)
+    ResponseEntity<CanteenCategory> exactCategory(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID category){
+        return ok(service.exactCategory(SchoolDirectory.subject(jwt),school,category));
+    }
     @PutMapping(CAT)
     ResponseEntity<CanteenCategoryReceipt> editCategory(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID category,
         @RequestBody CanteenInput body) {
@@ -302,6 +306,11 @@ class SchoolCanteenService {
         schools.require(actor,school,CAT_MANAGE);
         if(recorded.isEmpty()||!new CanteenCategory(id,code,label,true,0).equals(recorded.get()))throw conflict();
         return receipt;
+    }
+    @Transactional(isolation=Isolation.READ_COMMITTED)
+    CanteenCategory exactCategory(String actor,UUID school,UUID category){
+        access(actor,school,CAT_MANAGE);
+        return readCategory(school,category,()->schools.require(actor,school,CAT_MANAGE));
     }
     @Transactional
     CanteenCategoryReceipt editCategory(String actor,UUID school,UUID category,String label,boolean enabled,long expected){

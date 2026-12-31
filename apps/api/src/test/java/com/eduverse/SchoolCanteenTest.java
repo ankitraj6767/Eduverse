@@ -97,6 +97,18 @@ class SchoolCanteenTest {
         act(post(CATS),CAT,category("LUNCH","Duplicate lunch")).andExpect(status().isConflict());
         act(get(CATS),CAT,null).andExpect(status().isOk()).andExpect(jsonPath("$[?(@.code == 'LUNCH')].label").isArray());
         act(get(times),DRAFT,null).andExpect(status().isForbidden());
+        String categoryDetail=CATS+"/"+group;
+        long initialCategoryAudit=count("select count(*) from audit_event where school_id='"+CEDAR+"' and resource_id='"+group+"'");
+        var observedCategory=parse(act(get(categoryDetail),CAT,null).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control","no-store")));
+        assertThat(observedCategory).isEqualTo(json.readTree("""
+            {"id":"%s","code":"LUNCH","label":"Lunch","enabled":true,"revision":0}
+            """.formatted(group)));
+        assertThat(count("select count(*) from audit_event where school_id='"+CEDAR+"' and resource_id='"+group+"'"))
+            .isEqualTo(initialCategoryAudit);
+        for(String actor:List.of(READ,DRAFT,PUBLISH,MEMBER))
+            act(get(categoryDetail),actor,null).andExpect(status().isForbidden());
+        act(get(categoryDetail.replace(CEDAR.toString(),WILLOW.toString())),CAT,null).andExpect(status().isNotFound());
         String context=CATS+"/"+group+"/context";
         act(get(context),DRAFT,null).andExpect(status().isOk()).andExpect(jsonPath("$.id").value(group))
             .andExpect(jsonPath("$.label").value("Lunch")).andExpect(jsonPath("$.enabled").value(true))
@@ -187,6 +199,14 @@ class SchoolCanteenTest {
         var following=tomorrow.plusDays(1);
         String draftId=identifier(act(post(times),DRAFT,draft(following,"11:30","12:30","[\"Dal rice\"]")).andExpect(status().isCreated()));
         act(put(CATS+"/"+group),CAT,editCategory("Renamed Lunch",false,0)).andExpect(status().isOk());
+        long editedCategoryAudit=count("select count(*) from audit_event where school_id='"+CEDAR+"' and resource_id='"+group+"'");
+        var editedCategory=parse(act(get(categoryDetail),CAT,null).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control","no-store")));
+        assertThat(editedCategory).isEqualTo(json.readTree("""
+            {"id":"%s","code":"LUNCH","label":"Renamed Lunch","enabled":false,"revision":1}
+            """.formatted(group)));
+        assertThat(count("select count(*) from audit_event where school_id='"+CEDAR+"' and resource_id='"+group+"'"))
+            .isEqualTo(editedCategoryAudit);
         act(get(context),DRAFT,null).andExpect(jsonPath("$.enabled").value(false));
         act(get(times+"/"+draftId+"/actions"),DESK,null).andExpect(jsonPath("$.canPublish").value(false))
             .andExpect(jsonPath("$.canAbandon").value(true));

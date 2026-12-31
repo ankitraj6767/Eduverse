@@ -110,6 +110,29 @@ paths:
     parameters:
     - $ref: '#/components/parameters/school'
     - $ref: '#/components/parameters/category'
+    get:
+      operationId: readExactSchoolCanteenCategory
+      summary: Category manager reads one exact meal category and its stored revision
+      description: Requires canteen.categories.manage in the enabled exact school. Read-only current category metadata;
+        no menu records, write attribution or proof of publication.
+      responses:
+        '200':
+          description: Private no-store exact category metadata.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Category'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
     put:
       operationId: editSchoolCanteenCategory
       summary: Category manager updates label or enables new drafting/publication at reviewed revision
