@@ -35,6 +35,8 @@ class _AssignedQuizAuthorViewState extends State<_AssignedQuizAuthorView> {
   bool _closed = false;
   bool _failed = false;
   bool _point = false;
+  bool _preview = false;
+  final Map<int, int> _previewChoices = {};
   bool _creation = false, _confirmed = false, _attempted = false, _invalidTitle = false;
   final _newTitle = TextEditingController();
   ReviewedAssignedQuizCreation? _creationReview;
@@ -69,7 +71,11 @@ class _AssignedQuizAuthorViewState extends State<_AssignedQuizAuthorView> {
       // Expiry may occur without a session notification; do not wait for the
       // next tap to remove an already visible private answer key.
       _expiryCheck = Timer.periodic(const Duration(seconds: 1), (_) {
-        if (!_current) _invalidate();
+        if (!_current) {
+          _invalidate();
+        } else if (_preview && !(_paper?.isCurrent ?? false)) {
+          _backToList();
+        }
       });
     } on NoWorkspaceSession {
       _closed = true;
@@ -90,6 +96,8 @@ class _AssignedQuizAuthorViewState extends State<_AssignedQuizAuthorView> {
     _page?.dispose();
     _page = null;
     _point = false;
+    _preview = false;
+    _previewChoices.clear();
     _creation = false; _confirmed = false; _attempted = false; _invalidTitle = false;
     _creationReview?.forget(); _creationReview = null; _creationOutcome = null;
     _newTitle.clear();
@@ -497,6 +505,62 @@ class _AssignedQuizAuthorViewState extends State<_AssignedQuizAuthorView> {
     null => 'Unverified',
   };
 
+  void _enterPreview() {
+    final paper = _paper;
+    if (!_current || _pending != null || !_point || paper == null ||
+        !paper.isCurrent || paper.state == StaffQuizAuthorState.archived) {
+      return;
+    }
+    setState(() {
+      _previewChoices.clear();
+      _preview = true;
+    });
+  }
+
+  void _leavePreview() {
+    if (!_current) return;
+    setState(() {
+      _previewChoices.clear();
+      _preview = false;
+    });
+  }
+
+  Widget _previewView(StaffQuizAuthorPaper paper) => ListView(
+    padding: const EdgeInsets.all(16),
+    children: [
+      OutlinedButton(onPressed: _leavePreview,
+        child: const Text('Return to private answer key')),
+      _Heading('Private quiz question preview', paper.title ?? ''),
+      const Text('Try choices as staff only. Nothing is submitted or scored.'),
+      if (paper.questions.isEmpty) const Text('No questions to preview.'),
+      for (final question in paper.questions)
+        Card(child: Column(children: [
+          Padding(padding: const EdgeInsets.all(16),
+            child: Text('Question ${question.position}: ${question.prompt ?? ''}')),
+          for (var i = 0; i < (question.choiceCount ?? 0); i++)
+            CheckboxListTile(
+              key: ValueKey('quiz-preview-choice-${question.position}-$i'),
+              title: Text(question.choiceAt(i) ?? ''),
+              value: _previewChoices[question.position] == i,
+              onChanged: (checked) {
+                final position = question.position;
+                if (!_current || !_preview || !identical(_paper, paper) ||
+                    !paper.isCurrent || position == null) {
+                  return;
+                }
+                setState(() {
+                  if (checked == true) {
+                    _previewChoices[position] = i;
+                  } else {
+                    _previewChoices.remove(position);
+                  }
+                });
+              },
+            ),
+        ])),
+    ],
+  );
+
   @override
   Widget build(BuildContext context) {
     if (!_current) {
@@ -510,6 +574,13 @@ class _AssignedQuizAuthorViewState extends State<_AssignedQuizAuthorView> {
     if (_creation) return _creationView();
     final page = _page;
     final paper = _paper;
+    if (_preview) {
+      if (paper != null && paper.isCurrent) return _previewView(paper);
+      return ListView(children: [
+        const Text('The private quiz preview is no longer current.'),
+        TextButton(onPressed: _backToList, child: const Text('Back to private quiz list')),
+      ]);
+    }
     final children = <Widget>[
       const _Heading('Private quiz author review',
         'Assigned course · Read-only · Author access only'),
@@ -536,6 +607,8 @@ class _AssignedQuizAuthorViewState extends State<_AssignedQuizAuthorView> {
               ),
             ),
           ),
+        OutlinedButton(onPressed: _enterPreview,
+          child: const Text('Preview questions without the answer key')),
         if (_runtime.directory.canReviewAssignedQuizAppend(_school, _course, paper, _lease))
           OutlinedButton(onPressed: _enterAppend, child: const Text('Review append one private question')),
         if (_runtime.directory.canReviewAssignedQuizPublication(_school, _course, paper, _lease))

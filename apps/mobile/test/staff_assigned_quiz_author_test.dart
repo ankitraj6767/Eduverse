@@ -9,7 +9,7 @@ import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
 import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart' show AppLifecycleState, FilledButton, Offset, Scrollable, SizedBox, TextField;
+import 'package:material_ui/material_ui.dart' show AppLifecycleState, CheckboxListTile, FilledButton, Offset, Scrollable, SizedBox, TextField, ValueKey;
 
 import 'academic_browse_test.dart' show firstId;
 import 'assigned_classes_test.dart' show firstAssignment, membershipPath, myClassesPath;
@@ -545,6 +545,41 @@ void main() {
     expect(fixture.paths.where((path) => path == _paper), hasLength(1));
     await tapText(tester, 'Return to class courses');
     expect(find.text('Load fresh course page'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('private staff question preview hides key and never sends a request',
+      (tester) async {
+    await openAuthorList(tester);
+    await tapText(tester, 'Synthetic quiz');
+    final before = List<String>.of(fixture.paths);
+    await tapText(tester, 'Preview questions without the answer key');
+    expect(find.text('Private quiz question preview'), findsOneWidget);
+    expect(find.text('Private quiz answer key'), findsNothing);
+    expect(find.textContaining('Correct answer'), findsNothing);
+    expect(find.text('Question 1: Synthetic question'), findsOneWidget);
+    final first = find.byKey(const ValueKey('quiz-preview-choice-1-0'));
+    final second = find.byKey(const ValueKey('quiz-preview-choice-1-1'));
+    expect(tester.widget<CheckboxListTile>(first).value, isFalse);
+    await tapText(tester, 'Choice one');
+    expect(tester.widget<CheckboxListTile>(first).value, isTrue);
+    await tapText(tester, 'Choice two');
+    expect(tester.widget<CheckboxListTile>(first).value, isFalse);
+    expect(tester.widget<CheckboxListTile>(second).value, isTrue);
+    expect(find.textContaining('Correct answer'), findsNothing);
+    expect(fixture.paths, before);
+    await tapText(tester, 'Return to private answer key');
+    expect(find.text('Choice two · Correct answer'), findsOneWidget);
+    await tapText(tester, 'Preview questions without the answer key');
+    expect(tester.widget<CheckboxListTile>(second).value, isFalse);
+    await session.access(rejected: await session.access());
+    await tester.pumpAndSettle();
+    expect(find.text('Private quiz question preview'), findsNothing);
+    expect(find.text('Synthetic quiz'), findsNothing);
+    expect(find.text('Choice one'), findsNothing);
+    expect(find.textContaining('Correct answer'), findsNothing);
+    expect(fixture.paths, before);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpAndSettle();
   });
