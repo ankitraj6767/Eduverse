@@ -1,15 +1,11 @@
 {
   "version": 1,
-  "lane": "web",
-  "base": "61f5cb9f49ba7d4fb6791f123e2657710e209f33",
-  "candidate": "aaccb5bdb171a4bd406a6cad2f8d1c817748e172",
-  "tree": "e6cbc5266414e500ca0581b0cfb67305279b3e8a",
+  "lane": "flutter",
+  "base": "2c919dfc7ba2e216747dd35cac6082475757cbdc",
+  "candidate": "fc23731800cd9951cb3da66c3a01366f4b24e22c",
+  "tree": "c8dbd38560674393d18958e94e684ba8558dfdd4",
   "paths": [
-    "apps/web/app/workspace/[schoolId]/staff-canteen/[categoryId]/recorded-settings/page.tsx",
-    "apps/web/app/workspace/[schoolId]/staff-canteen/forms.tsx",
-    "apps/web/e2e/staff-canteen-fixture.mjs",
-    "apps/web/e2e/staff-canteen.spec.ts",
-    "apps/web/lib/staff-canteen-api.ts",
-    "apps/web/test/staff-canteen-revision-review.test.ts"
+    "apps/mobile/lib/features/workspace/presentation/staff_assigned_quiz_author_view.dart",
+    "apps/mobile/test/staff_assigned_quiz_author_test.dart"
   ]
 }
