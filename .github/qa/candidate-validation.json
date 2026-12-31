@@ -1,14 +1,12 @@
 {
   "version": 1,
-  "lane": "flutter",
-  "base": "54d12e97b7cac0ed811cbc86d8d4109e8231d658",
-  "candidate": "e65ba19f99a27f74901692a8aed518bdefdd1c21",
-  "tree": "e77a68cc3dcbabdef5a6f73f03bb729b74e3c5e2",
+  "lane": "api",
+  "base": "c0ace6c1e486c097bd5ae8abd0b5dea36ee66ab1",
+  "candidate": "f0b9e97339413d9af5bf9c51fd5d9aa514d9d0b5",
+  "tree": "52ef065317b8cf304254a9b13a7374306d1af4ab",
   "paths": [
-    "apps/mobile/lib/features/workspace/data/staff_library_catalog.dart",
-    "apps/mobile/lib/features/workspace/presentation/own_teacher_day_timetable_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/staff_library_catalog_view.dart",
-    "apps/mobile/test/assigned_timetable_test.dart",
-    "apps/mobile/test/staff_library_catalog_test.dart"
+    "apps/api/src/main/java/com/eduverse/SchoolCanteen.java",
+    "apps/api/src/test/java/com/eduverse/SchoolCanteenTest.java",
+    "contracts/openapi/canteen-menus.yaml"
   ]
 }
