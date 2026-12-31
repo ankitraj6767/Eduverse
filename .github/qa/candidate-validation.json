@@ -1,12 +1,15 @@
 {
   "version": 1,
-  "lane": "api",
-  "base": "c0ace6c1e486c097bd5ae8abd0b5dea36ee66ab1",
-  "candidate": "f0b9e97339413d9af5bf9c51fd5d9aa514d9d0b5",
-  "tree": "52ef065317b8cf304254a9b13a7374306d1af4ab",
+  "lane": "web",
+  "base": "61f5cb9f49ba7d4fb6791f123e2657710e209f33",
+  "candidate": "aaccb5bdb171a4bd406a6cad2f8d1c817748e172",
+  "tree": "e6cbc5266414e500ca0581b0cfb67305279b3e8a",
   "paths": [
-    "apps/api/src/main/java/com/eduverse/SchoolCanteen.java",
-    "apps/api/src/test/java/com/eduverse/SchoolCanteenTest.java",
-    "contracts/openapi/canteen-menus.yaml"
+    "apps/web/app/workspace/[schoolId]/staff-canteen/[categoryId]/recorded-settings/page.tsx",
+    "apps/web/app/workspace/[schoolId]/staff-canteen/forms.tsx",
+    "apps/web/e2e/staff-canteen-fixture.mjs",
+    "apps/web/e2e/staff-canteen.spec.ts",
+    "apps/web/lib/staff-canteen-api.ts",
+    "apps/web/test/staff-canteen-revision-review.test.ts"
   ]
 }
