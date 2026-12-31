@@ -103,6 +103,7 @@ class _StaffInventoryWire extends DirectoryAdapter {
         _other,
       ],
       _member => {'enabled': true},
+      _books when request.queryParameters['search'] == 'Synthetic staff title 2' => [_book(2)],
       _books when request.queryParameters['state'] == 'ARCHIVED' => [_book(2)],
       _books when request.queryParameters['after'] == _id(16) => [_book(17)],
       _books => List.generate(16, (index) => _book(index + 1)),
@@ -590,6 +591,69 @@ void main() {
     expect(find.text('Synthetic staff title 1'), findsOneWidget);
     expect(api.requests.where((r) => r.path == _books).single.queryParameters,
         {'limit': 16});
+    expect(api.requests.every((r) => r.method == 'GET'), isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('unchanged blank title search and title state preserve the current staff register page', (tester) async {
+    final api = _StaffInventoryWire();
+    await openInventoryRegister(tester, api);
+    await queueTap(tester, 'Next page');
+    expect(find.text('Synthetic staff title 17'), findsOneWidget);
+    api.requests.clear();
+    await tester.tap(find.text('Find staff titles'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Search staff register'));
+    await tester.pumpAndSettle();
+    expect(find.text('Synthetic staff title 17'), findsOneWidget);
+    expect(find.text('Synthetic staff title 1'), findsNothing);
+    expect(api.requests.where((r) => r.path == _books), isEmpty);
+    await tester.tap(find.text('Find staff titles'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Clear title search'));
+    await tester.pumpAndSettle();
+    expect(find.text('Synthetic staff title 17'), findsOneWidget);
+    expect(api.requests.where((r) => r.path == _books), isEmpty);
+    await tester.tap(find.text('Title state: All'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('All title states'));
+    await tester.pumpAndSettle();
+    expect(find.text('Synthetic staff title 17'), findsOneWidget);
+    expect(api.requests.where((r) => r.path == _books), isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('staff title search restarts the register and composes with the selected state', (tester) async {
+    final api = _StaffInventoryWire();
+    await openInventoryRegister(tester, api);
+    await queueTap(tester, 'Next page');
+    expect(find.text('Synthetic staff title 17'), findsOneWidget);
+    api.requests.clear();
+    await tester.tap(find.text('Find staff titles'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byWidgetPredicate((widget) => widget is TextField && widget.decoration?.labelText == 'Staff title, author or ISBN'), 'Synthetic staff title 2');
+    await tester.tap(find.text('Search staff register'));
+    await tester.pumpAndSettle();
+    expect(find.text('Synthetic staff title 2'), findsOneWidget);
+    expect(find.text('Synthetic staff title 17'), findsNothing);
+    expect(api.requests.where((r) => r.path == _books).single.queryParameters,
+        {'limit': 16, 'search': 'Synthetic staff title 2'});
+    api.requests.clear();
+    await tester.tap(find.text('Title state: All'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Only archived titles'));
+    await tester.pumpAndSettle();
+    expect(find.text('Synthetic staff title 2'), findsOneWidget);
+    expect(api.requests.where((r) => r.path == _books).single.queryParameters,
+        {'limit': 16, 'state': 'ARCHIVED', 'search': 'Synthetic staff title 2'});
+    api.requests.clear();
+    await tester.tap(find.text('Change title search'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Clear title search'));
+    await tester.pumpAndSettle();
+    expect(find.text('Synthetic staff title 2'), findsOneWidget);
+    expect(api.requests.where((r) => r.path == _books).single.queryParameters,
+        {'limit': 16, 'state': 'ARCHIVED'});
     expect(api.requests.every((r) => r.method == 'GET'), isTrue);
     expect(tester.takeException(), isNull);
   });

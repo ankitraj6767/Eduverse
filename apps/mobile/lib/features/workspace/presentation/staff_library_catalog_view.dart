@@ -101,6 +101,30 @@ class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
   bool _freshMutationRegister=false;
   StaffCatalogBookState? _titleState;
   bool _showTitleStates = false;
+  final _titleSearchEntry = TextEditingController();
+  LibraryCatalogSearch? _titleSearch;
+  String _titleSearchLiteral = '';
+  bool _showTitleSearch = false;
+  bool _invalidTitleSearch = false;
+
+  void _applyTitleSearch() {
+    final search = LibraryCatalogSearch.tryParse(_titleSearchEntry.text);
+    if (search == null) {
+      setState(() => _invalidTitleSearch = true);
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _showTitleSearch = false;
+      _invalidTitleSearch = false;
+      final literal = _titleSearchEntry.text.trim();
+      if (_titleSearchLiteral == literal) return;
+      _titleSearchLiteral = literal;
+      _titleSearch = search.isEmpty ? null : search;
+      _bookPosition = null;
+      _creationEntryLease = null;
+    });
+  }
   void _chooseTitleState(StaffCatalogBookState? state) {
     setState(() {
       _showTitleStates = false;
@@ -167,7 +191,7 @@ class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
   }
 
   Future<StaffCatalogPage<StaffCatalogBook>> _readTitleRegister(SchoolMembership school,
-      WorkspaceRuntime runtime,StaffCatalogCursor? after,CancelToken cancel,StaffCatalogBookState? state)async{
+      WorkspaceRuntime runtime,StaffCatalogCursor? after,CancelToken cancel,StaffCatalogBookState? state,LibraryCatalogSearch? search)async{
     AccessLease? lease;
     _creationEntryLease=null;
     if(runtime.directory.canReviewLibraryTitleCreation(school)){
@@ -175,9 +199,9 @@ class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
         // The ordinary catalogue remains available without a creation lease.
       }
     }
-    final page=await _readPage(cancel,()=>runtime.directory.staffLibraryBooks(school,after:after,cancel:cancel,state:state));
+    final page=await _readPage(cancel,()=>runtime.directory.staffLibraryBooks(school,after:after,cancel:cancel,state:state,search:search));
     if(mounted&&!cancel.isCancelled&&identical(widget.school,school)&&identical(widget.runtime,runtime)&&
-        !_creatingTitle&&!_freshTitleRegister&&_book==null&&_titleState==state&&lease!=null&&runtime.session.isCurrentBearer(lease)){
+        !_creatingTitle&&!_freshTitleRegister&&_book==null&&_titleState==state&&identical(_titleSearch,search)&&lease!=null&&runtime.session.isCurrentBearer(lease)){
       _creationEntryLease=lease;
     }
     return page;
@@ -231,6 +255,11 @@ class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
       _forgetTitleCreation(fresh:false);
       _titleState = null;
       _showTitleStates = false;
+      _titleSearchEntry.clear();
+      _titleSearch = null;
+      _titleSearchLiteral = '';
+      _showTitleSearch = false;
+      _invalidTitleSearch = false;
       _book = null;
       _publishingTitle=false;
       _forgetQueue();
@@ -257,6 +286,7 @@ class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
 
   @override
   void dispose(){
+    _titleSearchEntry.dispose();
     _mutationPane.currentState?._retire();
     _mutationSeed=null;_mutationLease=null;_detailBook=null;_detailLease=null;
     _creationUnregister?.call();_creationUnregister=null;
@@ -617,10 +647,11 @@ class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
     final Widget content;
     if (selected == null) {
       final state = _titleState;
+      final search = _titleSearch;
       content = _WorkspacePager<StaffCatalogPage<StaffCatalogBook>, StaffCatalogCursor>(
-        key: ValueKey(state),
+        key: ValueKey((state, search)),
         initialPosition: _bookPosition,
-        load: (after, cancel) => _readTitleRegister(school,runtime,after,cancel,state),
+        load: (after, cancel) => _readTitleRegister(school,runtime,after,cancel,state,search),
         signOut: runtime.session.signOut,
         errorTitle: 'Staff book register could not be verified',
         content: (page, number, first, next) => SingleChildScrollView(
@@ -808,10 +839,43 @@ class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
             child: Text(_showCopies ? 'Back to exact book' : 'Back to books'),
           ),
         if (selected == null) ...[
-          OutlinedButton(
-            onPressed: () => setState(() => _showTitleStates = !_showTitleStates),
-            child: Text('Title state: ${_titleState?.label ?? 'All'}'),
-          ),
+          Wrap(spacing: 8, children: [
+            OutlinedButton(
+              onPressed: () => setState(() {
+                _showTitleStates = !_showTitleStates;
+                _showTitleSearch = false;
+              }),
+              child: Text('Title state: ${_titleState?.label ?? 'All'}'),
+            ),
+            OutlinedButton(
+              onPressed: () => setState(() {
+                _showTitleSearch = !_showTitleSearch;
+                _showTitleStates = false;
+              }),
+              child: Text(_titleSearch == null ? 'Find staff titles' : 'Change title search'),
+            ),
+          ]),
+          if (_showTitleSearch) ...[
+            TextField(
+              controller: _titleSearchEntry,
+              maxLength: 80,
+              textInputAction: TextInputAction.search,
+              onSubmitted: (_) => _applyTitleSearch(),
+              autocorrect: false,
+              enableSuggestions: false,
+              autofillHints: null,
+              decoration: const InputDecoration(labelText: 'Staff title, author or ISBN'),
+            ),
+            if (_invalidTitleSearch)
+              Semantics(liveRegion: true, child: const Text('Use at most 80 characters without hidden formatting.')),
+            Wrap(spacing: 8, children: [
+              OutlinedButton(onPressed: _applyTitleSearch, child: const Text('Search staff register')),
+              OutlinedButton(onPressed: () {
+                _titleSearchEntry.clear();
+                _applyTitleSearch();
+              }, child: const Text('Clear title search')),
+            ]),
+          ],
           if (_showTitleStates)
             Wrap(spacing: 8, children: [
               OutlinedButton(onPressed: () => _chooseTitleState(null), child: const Text('All title states')),

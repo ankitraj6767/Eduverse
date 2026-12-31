@@ -433,6 +433,91 @@ void main() {
     expect(adapter.requests.where((r) => r.path == dayPath), hasLength(1));
   });
 
+  testWidgets('own dated recurrence overlap hint distinguishes adjacent periods',
+      (tester) async {
+    const dayPath = '$_ownRegular/day';
+    const hint = 'Some recorded periods overlap in school wall time for this '
+        'selected class, term and date. This is only a recurrence '
+        'overlap hint; it does not confirm or resolve schedule changes.';
+    var adjacent = false;
+    final adapter = DirectoryAdapter((r) => switch (r.path) {
+      '/api/v1/me/schools' => (200, [staffMember]),
+      myClassesPath => (200, [firstAssignment]),
+      termsPath => (200, [earlyTerm, laterTerm]),
+      _ownRegular => (200, _ownRegularEnvelope),
+      dayPath => (200, {
+        'schoolId': schoolId,
+        'yearId': firstId,
+        'classId': firstClassId,
+        'termId': firstTermId,
+        'termStartsOn': '2028-02-28',
+        'termEndsOn': '2028-02-28',
+        'on': '2028-02-28',
+        'regularPeriods': [
+          _ownRegularRow,
+          {
+            ..._ownRegularRow,
+            'id': '335d2c0e-65e7-4388-bfcd-1764479bcba5',
+            'subjectCode': 'LIT',
+            'subjectLabel': 'Synthetic second recorded period',
+            'startsAt': adjacent ? '09:45' : '09:30',
+            'endsAt': '10:15',
+          },
+        ],
+      }),
+      _ => (404, null),
+    });
+    _coverPrivateFixture(dio);
+    await openTimetable(tester, adapter);
+    Finder pageScroll() => find.descendant(
+      of: find.byType(ListView).first,
+      matching: find.byType(Scrollable),
+    ).first;
+    Future<void> press(String label, {double step = 140}) async {
+      final target = find.text(label);
+      if (target.hitTestable().evaluate().isEmpty) {
+        await tester.scrollUntilVisible(target, step, scrollable: pageScroll());
+        await tester.pump();
+      }
+      expect(target.hitTestable(), findsOneWidget);
+      await tester.tap(target.hitTestable());
+      await tester.pumpAndSettle();
+    }
+    await press('My regular periods: Early term');
+    await press('Check my recorded regular periods on a date');
+    expect(adapter.requests.where((r) => r.path == dayPath), isEmpty);
+    final input = find.byType(TextField);
+    await tester.scrollUntilVisible(input, 130, scrollable: pageScroll());
+    await tester.pump();
+    await tester.enterText(input, '2028-02-28');
+    await press('Check my recorded regular periods');
+    await tester.scrollUntilVisible(find.text(hint), 140, scrollable: pageScroll());
+    await tester.pump();
+    expect(find.text(hint), findsOneWidget);
+    final second = find.text('Synthetic second recorded period');
+    await tester.scrollUntilVisible(second, 140, scrollable: pageScroll());
+    await tester.pump();
+    expect(second, findsOneWidget);
+    adjacent = true;
+    await press('Check my recorded regular periods', step: -140);
+    await tester.scrollUntilVisible(
+      find.text('Recorded regular periods ready for this exact selection.'),
+      140, scrollable: pageScroll(),
+    );
+    await tester.pump();
+    expect(find.text(hint), findsNothing);
+    await tester.scrollUntilVisible(second, 140, scrollable: pageScroll());
+    await tester.pump();
+    expect(second, findsOneWidget);
+    expect(find.textContaining('09:45 to 10:15'), findsOneWidget);
+    expect(find.text(hint), findsNothing);
+    final reads = adapter.requests.where((r) => r.path == dayPath);
+    expect(reads, hasLength(2));
+    expect(reads.every((r) => r.method == 'GET' &&
+        r.queryParameters['on'] == '2028-02-28'), isTrue);
+    expect(adapter.requests.where((r) => r.path == firstTable), isEmpty);
+  });
+
   testWidgets('explicit teacher Today selection clears manual result and unavailable is not empty',
       (tester) async {
     const dayPath = '$_ownRegular/day', todayPath = '$dayPath/today';

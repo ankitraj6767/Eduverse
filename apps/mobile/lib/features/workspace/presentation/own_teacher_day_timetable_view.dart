@@ -95,6 +95,20 @@ class _OwnTeacherDayTimetableViewState extends State<_OwnTeacherDayTimetableView
     }
   }
 
+  // The native response already validates canonical school wall times and
+  // orders rows by start time. Adjacent half-open periods do not overlap.
+  bool _hasRecordedOverlap(List<OwnTeacherDatedPeriodChoice> rows) {
+    String? previousEnd;
+    for (final choice in rows) {
+      final period = choice.period;
+      if (previousEnd != null && period.startsAt.compareTo(previousEnd) < 0) {
+        return true;
+      }
+      previousEnd = period.endsAt;
+    }
+    return false;
+  }
+
   @override
   Widget build(BuildContext context){
     if(!_current)return const SizedBox.shrink();
@@ -128,6 +142,15 @@ class _OwnTeacherDayTimetableViewState extends State<_OwnTeacherDayTimetableView
         Semantics(liveRegion:true,child:Text(rows.isEmpty
           ?'No recorded regular periods were returned for this exact class, term and date.'
           :'Recorded regular periods ready for this exact selection.')),
+        if (_hasRecordedOverlap(rows))
+          Semantics(
+            liveRegion: true,
+            child: const Text(
+              'Some recorded periods overlap in school wall time for this '
+              'selected class, term and date. This is only a recurrence '
+              'overlap hint; it does not confirm or resolve schedule changes.',
+            ),
+          ),
         for(final choice in rows)
           Card(child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
             ListTile(title:Text(choice.period.subjectLabel),
